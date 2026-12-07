@@ -21,23 +21,144 @@ AI_CHEATSHEET = """=============================================================
 Начиная с этого момента, НЕ пиши файлы целиком (если не прошу).
 ОБЯЗАТЕЛЬНО оборачивай КАЖДЫЙ блок SEARCH/REPLACE в тройные кавычки (```код```), чтобы Markdown не ломал разметку!
 
-СПОСОБ А (Точечные правки через SEARCH/REPLACE):
-FILE: путь/к/файлу.cs
-```csharp
-<<<<<<< SEARCH
-(точные старые строчки кода из файла)
+(новые строчки кода)
 =======
 (новые строчки кода)
 >>>>>>> REPLACE
 ```
+СПОСОБ Б (Умная замена целого класса / функции):
+=======
 • Создать новый файл: оставь блок между SEARCH и ======= пустым.
 • Удалить код: оставь блок между ======= и REPLACE пустым.
 
+СПОСОБ Б (Умная замена целого класса / функции):
+
+=======
 СПОСОБ Б (Умная замена целого класса / функции):
 Просто напиши обновленный класс (class Name...) или функцию (def name...) целиком в блоке кода — программа сама найдет нужный файл проекта и заменит этот класс!
 ===================================================================
 Мое задание: """
 
+BROWSER_JS_SCRIPT = """// ==UserScript==
+// @name         AI Studio -> AutoReplacer Bridge
+// @namespace    http://tampermonkey.net/
+// @version      1.2
+// @description  Автоматически отправляет блоки SEARCH/REPLACE из Google AI Studio напрямую в программу AI Bridge
+// @match        https://aistudio.google.com/*
+// @grant        none
+// ==/UserScript==
+
+(function() {
+    'use strict';
+    let lastSentHash = "";
+    let idleTimer = null;
+
+    function showToast(msg, color = "#0e639c") {
+        let t = document.createElement("div");
+        t.textContent = msg;
+        t.style = `position:fixed;bottom:65px;right:20px;background:${color};color:#fff;padding:10px 18px;border-radius:8px;font-family:sans-serif;font-size:13px;font-weight:bold;z-index:999999;box-shadow:0 4px 12px rgba(0,0,0,0.4);transition:opacity 0.3s;`;
+        document.body.appendChild(t);
+        setTimeout(() => t.remove(), 3500);
+    }
+
+    function pushToApp(force = false) {
+        const turns = Array.from(document.querySelectorAll("ms-chat-turn"));
+        if (!turns.length) return;
+        const sLineRx = /^[ \\t]*<{5,12}[ \\t]*SEARCH[ \\t]*$/gm;
+        const rLineRx = /^[ \\t]*>{5,12}[ \\t]*REPLACE[ \\t]*$/gm;
+        let fullText = "";
+        for (let i = turns.length - 1; i >= 0; i--) {
+            const txt = (turns[i].innerText || "").replace(/\\r\\n/g, "\\n");
+            if (/^[ \\t]*<{5,12}[ \\t]*SEARCH[ \\t]*$/m.test(txt)) {
+                fullText = txt;
+                break;
+            }
+        }
+        if (!fullText) {
+            if (force) showToast("⚠️ В ответах не найдено блоков SEARCH/REPLACE", "#a86e20");
+            return;
+        }
+        const sMatches = [...fullText.matchAll(sLineRx)];
+        const rMatches = [...fullText.matchAll(rLineRx)];
+        if (rMatches.length === 0) {
+            if (force) showToast("⏳ ИИ ещё печатает первый блок...", "#a86e20");
+            return;
+        }
+        const lastS = sMatches[sMatches.length - 1].index;
+        const lastR = rMatches[rMatches.length - 1].index;
+        if (!force && (rMatches.length < sMatches.length || lastR < lastS)) return;
+        if (!force && fullText === lastSentHash) return;
+        lastSentHash = fullText;
+
+        fetch("http://127.0.0.1:17321/apply", {
+            method: "POST",
+            headers: { "Content-Type": "text/plain;charset=utf-8" },
+            body: fullText
+        }).then(() => {
+            showToast(`⚡ Авто-отправлено в AI Bridge (${rMatches.length} блок.)!`, "#2ea043");
+        }).catch(() => {
+            if (force) showToast("❌ Программа AI Bridge не запущена (порт 17321)!", "#c42b1c");
+        });
+    }
+
+    // Добавляем удобную кнопку в правый нижний угол AI Studio
+    const oldBtn = document.getElementById("ai-bridge-push-btn");
+    if (oldBtn) oldBtn.remove();
+    const btn = document.createElement("button");
+    btn.id = "ai-bridge-push-btn";
+    btn.textContent = "⚡ Отправить в AI Bridge";
+    btn.style = "position:fixed;bottom:18px;right:20px;background:#0e639c;color:#fff;border:none;padding:9px 16px;border-radius:8px;font-family:sans-serif;font-size:13px;font-weight:bold;cursor:pointer;z-index:999999;box-shadow:0 4px 12px rgba(0,0,0,0.4);";
+    btn.onclick = () => pushToApp(true);
+    document.body.appendChild(btn);
+
+    const observer = new MutationObserver(() => {
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => pushToApp(false), 1200);
+    });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    showToast("🟢 Мост с AI Bridge активирован!");
+})();"""
+
+BROWSER_JS_GUIDE = f"""===========================================================================
+🌐 ИНСТРУКЦИЯ: КАК ПОДКЛЮЧИТЬ АВТО-ОТПРАВКУ ИЗ БРАУЗЕРА В ПРОГРАММУ
+===========================================================================
+✅ САМ JS-СКРИПТ УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
+
+Этот скрипт соединяет вкладку Google AI Studio с вашей программой напрямую
+через локальный порт http://127.0.0.1:17321/apply.
+Как только ИИ допишет ответ с блоками SEARCH/REPLACE — браузер САМ через
+1 секунду перешлет код в программу, и файлы обновятся вообще без нажатия Copy!
+
+Также в правом нижнем углу сайта AI Studio появится синяя кнопка:
+[⚡ Отправить в AI Bridge] — на случай, если захотите отправить ответ вручную.
+
+---------------------------------------------------------------------------
+ВАРИАНТ 1 (ЛУЧШИЙ — НАСТРОИТЬ ОДИН РАЗ НАВСЕГДА ЧЕРЕЗ TAMPERMONKEY):
+---------------------------------------------------------------------------
+1. Установите в браузер (Chrome / Edge / Яндекс / Opera) бесплатное расширение
+   «Tampermonkey» из магазина расширений.
+2. Нажмите на иконку Tampermonkey в браузере -> «Создать новый скрипт...».
+3. Удалите всё, что там написано (`Ctrl + A` -> `Delete`).
+4. Нажмите `Ctrl + V` (скрипт уже в вашем буфере обмена!).
+5. Нажмите `Ctrl + S` (Сохранить) и обновите вкладку Google AI Studio (`F5`).
+   Готово! Теперь мост включается сам при каждом открытии AI Studio.
+
+---------------------------------------------------------------------------
+ВАРИАНТ 2 (БЫСТРЫЙ — БЕЗ РАСШИРЕНИЙ ЧЕРЕЗ КОНСОЛЬ F12):
+---------------------------------------------------------------------------
+1. На открытой вкладке Google AI Studio нажмите клавишу `F12` (откроется панель
+   разработчика) и перейдите на вкладку «Console» (Консоль).
+2. (Если вставляете впервые и браузер просит подтвердить вставку — напишите в
+   консоли `allow pasting` или `разрешить вставку` и нажмите Enter).
+3. Нажмите `Ctrl + V` и `Enter`.
+   В углу экрана появится зеленая надпись «🟢 Мост с AI Bridge активирован!».
+
+===========================================================================
+👇 ТЕКСТ САМОГО СКРИПТА (УЖЕ В БУФЕРЕ ОБМЕНА):
+===========================================================================
+
+{BROWSER_JS_SCRIPT}
+"""
 
 def find_indent_block_end(lines: list[str], start_idx: int) -> int:
     base_indent = len(lines[start_idx]) - len(lines[start_idx].lstrip())
@@ -196,6 +317,7 @@ class AIBridgeApp(tk.Tk):
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._last_seen_clipboard = self.get_clipboard()
+        self._start_browser_bridge_server()
         self.after(500, self._watch_clipboard)
 
     def get_clipboard(self) -> str:
@@ -297,6 +419,7 @@ class AIBridgeApp(tk.Tk):
         tk.Button(toolbar, text="📄 Копировать файл/класс", bg="#68217a", fg="white", activebackground="#823099", command=self.copy_selected_item, **bs).pack(side=tk.LEFT, padx=4)
         tk.Button(toolbar, text="📋 Весь проект + Шпаргалка", bg="#2ea043", fg="white", activebackground="#3fb950", command=self.copy_project_with_prompt, **bs).pack(side=tk.LEFT, padx=4)
         tk.Button(toolbar, text="📖 Шпаргалка", bg="#3a3d41", fg="#e0e0e0", activebackground="#4b4e52", command=self.copy_cheatsheet_only, **bs).pack(side=tk.LEFT, padx=4)
+        tk.Button(toolbar, text="🌐 Скрипт для браузера", bg="#2b5b84", fg="#ffffff", activebackground="#3773a6", command=self.show_and_copy_browser_script, **bs).pack(side=tk.LEFT, padx=4)
         tk.Button(toolbar, text="📜 Файл изменений", bg="#8a5a19", fg="white", activebackground="#a86e20", command=self.open_changes_log_here, **bs).pack(side=tk.LEFT, padx=4)
         tk.Button(toolbar, text="↗️ Открыть лог в Windows", bg="#4e4e52", fg="white", activebackground="#636368", command=self.open_changes_log_external, **bs).pack(side=tk.LEFT, padx=4)
         tk.Button(toolbar, text="↩️ Undo", bg="#6e3630", fg="#ffcccc", activebackground="#8a443c", command=self.undo_last_apply, **bs).pack(side=tk.LEFT, padx=4)
@@ -1237,6 +1360,13 @@ class AIBridgeApp(tk.Tk):
         self.set_clipboard(AI_CHEATSHEET)
         self.status_var.set("📖 Шпаргалка скопирована в буфер!")
 
+    def show_and_copy_browser_script(self):
+        self.view_mode_lbl.config(text="🌐 Инструкция и JS-скрипт авто-отправки из браузера (скрипт уже скопирован в буфер!)")
+        self.editor.delete("1.0", tk.END)
+        self.editor.insert(tk.END, BROWSER_JS_GUIDE)
+        self.set_clipboard(BROWSER_JS_SCRIPT)
+        self.status_var.set("🌐 Чистый JS-скрипт для браузера скопирован в буфер обмена! Следуйте инструкции на экране.")
+
     def copy_project_with_prompt(self):
         if not self.files_cache:
             return
@@ -1314,26 +1444,70 @@ class AIBridgeApp(tk.Tk):
         self.modified_methods.clear()
         self.file_diffs.clear()
 
-        pattern = r'(?:(?:FILE|# === FILE):\s*([^\n]+)\n\s*(?:```[a-zA-Z0-9_+#-]*\n)?)?^<{5,}\s*SEARCH[ \t]*\n(.*?)^={5,}[ \t]*\n(.*?)^>{5,}\s*REPLACE'
-        blocks = re.findall(pattern, raw_clip, re.DOTALL | re.MULTILINE)
+        block_rx = re.compile(r'^<{5,12}\s*SEARCH[ \t]*\n(.*?)^={5,12}[ \t]*\n(.*?)^>{5,12}\s*REPLACE', re.DOTALL | re.MULTILINE)
+        file_rx = re.compile(r'(?:FILE|#\s*===\s*FILE)\s*:\s*([^\n\r`*#]+)', re.IGNORECASE)
+
+        blocks = []
+        prev_end = 0
+        for m in block_rx.finditer(raw_clip):
+            # Ищем FILE: в тексте перед блоком (до 350 символов вверх) или на первой строке внутри SEARCH
+            prefix_chunk = raw_clip[max(prev_end, m.start() - 350):m.start()]
+            f_matches = file_rx.findall(prefix_chunk)
+            hint_file = f_matches[-1].strip() if f_matches else ""
+            search_body, replace_body = m.group(1), m.group(2)
+
+            if not hint_file and search_body.lstrip().upper().startswith("FILE:"):
+                first_ln, _, rest_s = search_body.lstrip().partition('\n')
+                fm = file_rx.search(first_ln)
+                if fm:
+                    hint_file = fm.group(1).strip()
+                    search_body = rest_s
+
+            blocks.append((hint_file, search_body, replace_body))
+            prev_end = m.end()
+
         applied, already, failed, log_entries, failed_files = 0, 0, 0, [], set()
 
         if blocks:
             log_entries.append((f"⚡ ПРИМЕНЕНИЕ БЛОКОВ SEARCH/REPLACE ({len(blocks)} шт.)\n", "log_head"))
+            proj_name = os.path.basename(self.active_project.rstrip("/\\")) if self.active_project else ""
+
             for i, (hint_file, search, replace) in enumerate(blocks, 1):
                 s_clean, r_clean = search.strip(), replace.strip()
                 hint = hint_file.strip().strip('`*# ').replace('\\', '/') if hint_file else None
+
+                # Если SEARCH пустой и FILE: не захватился — сами вычисляем путь из namespace и имени класса C#!
+                if not s_clean and not hint and r_clean:
+                    m_ns = re.search(r'\bnamespace\s+([A-Za-z0-9_.]+)', r_clean)
+                    m_cl = re.search(r'\b(?:class|struct|interface|record)\s+([A-Za-z_][A-Za-z0-9_]*)', r_clean)
+                    if m_cl:
+                        cls_n = m_cl.group(1)
+                        if m_ns:
+                            ns_parts = m_ns.group(1).split('.')
+                            if proj_name and ns_parts[0].casefold() == proj_name.casefold():
+                                ns_parts = ns_parts[1:]
+                            hint = "/".join(ns_parts + [f"{cls_n}.cs"]) if ns_parts else f"{cls_n}.cs"
+                        else:
+                            hint = f"{cls_n}.cs"
+
                 order = list(files_content.keys())
-                if hint and hint in files_content:
-                    order.remove(hint)
-                    order.insert(0, hint)
-                elif hint and not s_clean and hint not in files_content:
+                if hint and not s_clean:
+                    if hint in files_content and files_content[hint].strip() == r_clean:
+                        already += 1
+                        log_entries.append((f"ℹ️ #{i} -> [{hint}] — УЖЕ СУЩЕСТВУЕТ С ЭТИМ КОДОМ\n", "log_info"))
+                        continue
+                    is_new = hint not in files_content
+                    old_c = files_content.get(hint, "")
                     files_content[hint] = r_clean + '\n'
                     self.modified_files.add(hint)
-                    self.file_diffs.setdefault(hint, []).append(("", r_clean))
+                    self.file_diffs.setdefault(hint, []).append((old_c, r_clean))
                     applied += 1
-                    log_entries.append((f"✅ #{i} -> [{hint}] — СОЗДАН НОВЫЙ ФАЙЛ!\n", "log_ok"))
+                    act = "СОЗДАН НОВЫЙ ФАЙЛ!" if is_new else "ФАЙЛ ПЕРЕЗАПИСАН!"
+                    log_entries.append((f"✅ #{i} -> [{hint}] — {act}\n", "log_ok"))
                     continue
+                elif hint and hint in files_content:
+                    order.remove(hint)
+                    order.insert(0, hint)
 
                 found_in = None
                 for fname in order:
