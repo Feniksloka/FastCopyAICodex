@@ -1,3 +1,763 @@
+## ⚡ Изменения от 2026-12-07 15:36:25
+**Файлы (1):** main.py | **Применено:** 2 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self.sticky_target_line = None
+-         self._code_start_ed_line = 1
+-         self._saved_layout = {}
++ self.sticky_target_line = None
++         self._code_start_ed_line = 1
++         self._saved_layout = {}
++         self._processed_signatures = set()
+```
+
+```diff
+@@ Изменение #2 @@
+- self.reload_project()
+-         self.log_write(f"\n↩️ ОТКАТ: возвращено файлов: {cnt} шт.\n", "log_info")
++ self._processed_signatures.clear()
++         self.reload_project()
++         self.log_write(f"\n↩️ ОТКАТ: возвращено файлов: {cnt} шт.\n", "log_info")
+```
+
+---
+
+## ⚡ Изменения от 2026-12-07 15:36:24
+**Файлы (1):** main.py | **Применено:** 2 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self.sticky_target_line = None
+-         self._code_start_ed_line = 1
+-         self._saved_layout = {}
++ self.sticky_target_line = None
++         self._code_start_ed_line = 1
++         self._saved_layout = {}
++         self._processed_signatures = set()
+```
+
+```diff
+@@ Изменение #2 @@
+- self.reload_project()
+-         self.log_write(f"\n↩️ ОТКАТ: возвращено файлов: {cnt} шт.\n", "log_info")
++ self._processed_signatures.clear()
++         self.reload_project()
++         self.log_write(f"\n↩️ ОТКАТ: возвращено файлов: {cnt} шт.\n", "log_info")
+```
+
+---
+
+## ⚡ Изменения от 2026-12-07 15:36:24
+**Файлы (1):** main.py | **Применено:** 2 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self.sticky_target_line = None
+-         self._code_start_ed_line = 1
+-         self._saved_layout = {}
++ self.sticky_target_line = None
++         self._code_start_ed_line = 1
++         self._saved_layout = {}
++         self._processed_signatures = set()
+```
+
+```diff
+@@ Изменение #2 @@
+- self.reload_project()
+-         self.log_write(f"\n↩️ ОТКАТ: возвращено файлов: {cnt} шт.\n", "log_info")
++ self._processed_signatures.clear()
++         self.reload_project()
++         self.log_write(f"\n↩️ ОТКАТ: возвращено файлов: {cnt} шт.\n", "log_info")
+```
+
+---
+
+## ⚡ Изменения от 2026-12-07 15:36:24
+**Файлы (1):** main.py | **Применено:** 2 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self.sticky_target_line = None
+-         self._code_start_ed_line = 1
+-         self._saved_layout = {}
++ self.sticky_target_line = None
++         self._code_start_ed_line = 1
++         self._saved_layout = {}
++         self._processed_signatures = set()
+```
+
+```diff
+@@ Изменение #2 @@
+- self.reload_project()
+-         self.log_write(f"\n↩️ ОТКАТ: возвращено файлов: {cnt} шт.\n", "log_info")
++ self._processed_signatures.clear()
++         self.reload_project()
++         self.log_write(f"\n↩️ ОТКАТ: возвращено файлов: {cnt} шт.\n", "log_info")
+```
+
+---
+
+## ⚡ Изменения от 2026-12-07 15:36:24
+**Файлы (1):** main.py | **Применено:** 2 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self.sticky_target_line = None
+-         self._code_start_ed_line = 1
+-         self._saved_layout = {}
++ self.sticky_target_line = None
++         self._code_start_ed_line = 1
++         self._saved_layout = {}
++         self._processed_signatures = set()
+```
+
+```diff
+@@ Изменение #2 @@
+- self.reload_project()
+-         self.log_write(f"\n↩️ ОТКАТ: возвращено файлов: {cnt} шт.\n", "log_info")
++ self._processed_signatures.clear()
++         self.reload_project()
++         self.log_write(f"\n↩️ ОТКАТ: возвращено файлов: {cnt} шт.\n", "log_info")
+```
+
+---
+
+## ⚡ Изменения от 2026-12-07 15:36:23
+**Файлы (1):** main.py | **Применено:** 2 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self.sticky_target_line = None
+-         self._code_start_ed_line = 1
+-         self._saved_layout = {}
++ self.sticky_target_line = None
++         self._code_start_ed_line = 1
++         self._saved_layout = {}
++         self._processed_signatures = set()
+```
+
+```diff
+@@ Изменение #2 @@
+- self.reload_project()
+-         self.log_write(f"\n↩️ ОТКАТ: возвращено файлов: {cnt} шт.\n", "log_info")
++ self._processed_signatures.clear()
++         self.reload_project()
++         self.log_write(f"\n↩️ ОТКАТ: возвращено файлов: {cnt} шт.\n", "log_info")
+```
+
+---
+
+## ⚡ Изменения от 2026-12-07 15:36:20
+**Файлы (1):** main.py | **Применено:** 2 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self.sticky_target_line = None
+-         self._code_start_ed_line = 1
+-         self._saved_layout = {}
++ self.sticky_target_line = None
++         self._code_start_ed_line = 1
++         self._saved_layout = {}
++         self._processed_signatures = set()
+```
+
+```diff
+@@ Изменение #2 @@
+- self.reload_project()
+-         self.log_write(f"\n↩️ ОТКАТ: возвращено файлов: {cnt} шт.\n", "log_info")
++ self._processed_signatures.clear()
++         self.reload_project()
++         self.log_write(f"\n↩️ ОТКАТ: возвращено файлов: {cnt} шт.\n", "log_info")
+```
+
+---
+
+## ⚡ Изменения от 2026-12-07 15:36:19
+**Файлы (1):** main.py | **Применено:** 2 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self.sticky_target_line = None
+-         self._code_start_ed_line = 1
+-         self._saved_layout = {}
++ self.sticky_target_line = None
++         self._code_start_ed_line = 1
++         self._saved_layout = {}
++         self._processed_signatures = set()
+```
+
+```diff
+@@ Изменение #2 @@
+- self.reload_project()
+-         self.log_write(f"\n↩️ ОТКАТ: возвращено файлов: {cnt} шт.\n", "log_info")
++ self._processed_signatures.clear()
++         self.reload_project()
++         self.log_write(f"\n↩️ ОТКАТ: возвращено файлов: {cnt} шт.\n", "log_info")
+```
+
+---
+
+## ⚡ Изменения от 2026-12-07 15:36:18
+**Файлы (1):** main.py | **Применено:** 2 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self.sticky_target_line = None
+-         self._code_start_ed_line = 1
+-         self._saved_layout = {}
++ self.sticky_target_line = None
++         self._code_start_ed_line = 1
++         self._saved_layout = {}
++         self._processed_signatures = set()
+```
+
+```diff
+@@ Изменение #2 @@
+- self.reload_project()
+-         self.log_write(f"\n↩️ ОТКАТ: возвращено файлов: {cnt} шт.\n", "log_info")
++ self._processed_signatures.clear()
++         self.reload_project()
++         self.log_write(f"\n↩️ ОТКАТ: возвращено файлов: {cnt} шт.\n", "log_info")
+```
+
+---
+
+## ⚡ Изменения от 2026-12-07 15:36:14
+**Файлы (1):** main.py | **Применено:** 2 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self.sticky_target_line = None
+-         self._code_start_ed_line = 1
+-         self._saved_layout = {}
++ self.sticky_target_line = None
++         self._code_start_ed_line = 1
++         self._saved_layout = {}
++         self._processed_signatures = set()
+```
+
+```diff
+@@ Изменение #2 @@
+- self.reload_project()
+-         self.log_write(f"\n↩️ ОТКАТ: возвращено файлов: {cnt} шт.\n", "log_info")
++ self._processed_signatures.clear()
++         self.reload_project()
++         self.log_write(f"\n↩️ ОТКАТ: возвращено файлов: {cnt} шт.\n", "log_info")
+```
+
+---
+
+## ⚡ Изменения от 2026-12-07 15:36:12
+**Файлы (1):** main.py | **Применено:** 2 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self.sticky_target_line = None
+-         self._code_start_ed_line = 1
+-         self._saved_layout = {}
++ self.sticky_target_line = None
++         self._code_start_ed_line = 1
++         self._saved_layout = {}
++         self._processed_signatures = set()
+```
+
+```diff
+@@ Изменение #2 @@
+- self.reload_project()
+-         self.log_write(f"\n↩️ ОТКАТ: возвращено файлов: {cnt} шт.\n", "log_info")
++ self._processed_signatures.clear()
++         self.reload_project()
++         self.log_write(f"\n↩️ ОТКАТ: возвращено файлов: {cnt} шт.\n", "log_info")
+```
+
+---
+
+## ⚡ Изменения от 2026-12-07 15:36:08
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- def _watch_clipboard(self):
+-         if self.auto_apply_var.get():
+-             clip = self.get_clipboard()
+-             if clip and clip != self._last_seen_clipboard:
+-                 self._last_seen_clipboard = clip
+-                 norm = clip.replace('\r\n', '\n')
+-                 if "ШПАРГАЛКА-ИНСТРУКЦИЯ ДЛЯ ИИ" not in norm:
+-                     if re.search(r'^<{5,}\s*SEARCH[ \t]*\n.*?^={5,}[ \t]*\n.*?^>{5,}\s*REPLACE', norm, re.DOTALL | re.MULTILINE):
+-                         self.apply_from_clipboard()
+-                         if self.modified_files:
+-                             self.bell()
+-                             self.status_var.set("🟢 [АВТО-ПРИМЕНЕНИЕ] " + self.status_var.get())
+-         self.after(500, self._watch_clipboard)
++ def _get_blocks_signature(self, text: str) -> str:
++         """Возвращает уникальный отпечаток блоков SEARCH/REPLACE, игнорируя мусор вокруг них."""
++         norm = text.replace('\r\n', '\n')
++         rx = re.compile(r'^<{5,12}\s*SEARCH[ \t]*\n(.*?)^={5,12}[ \t]*\n(.*?)^>{5,12}\s*REPLACE', re.DOTALL | re.MULTILINE)
++         pairs = [(m.group(1).strip(), m.group(2).strip()) for m in rx.finditer(norm)]
++         if not pairs:
++             return ""
++         return json.dumps(pairs, ensure_ascii=False)
++     def _read_project_files_quick(self, proj_path: str) -> dict:
++         res = {}
++         if not proj_path or not os.path.isdir(proj_path):
++             return res
++         for root, dirs, files in os.walk(proj_path):
++             dirs[:] = [d for d in dirs if d not in IGNORE_DIRS and not d.startswith('.')]
++             for file in files:
++                 if file in IGNORE_FILES or not file.endswith(CODE_EXTS):
++                     continue
++                 abs_p = os.path.join(root, file)
++                 try:
++                     if os.path.getsize(abs_p) > MAX_FILE_SIZE:
++                         continue
++                     rel_p = os.path.relpath(abs_p, proj_path).replace('\\', '/')
++                     with open(abs_p, 'r', encoding='utf-8') as f:
++                         res[rel_p] = f.read().replace('\r\n', '\n')
++                 except Exception:
++                     pass
++         return res
++     def _auto_select_matching_project(self, blocks: list) -> str | None:
++         """Если открыта не та вкладка проекта — автоматически находит нужный проект среди вкладок и переключается на него!"""
++         if len(self.projects) <= 1 or not blocks:
++             return None
++         def score_project(proj_path: str, p_files: dict) -> int:
++             score = 0
++             p_name = os.path.basename(proj_path.rstrip("/\\")).casefold()
++             for hint_file, search_body, replace_body in blocks:
++                 s_c, r_c = search_body.strip(), replace_body.strip()
++                 h_c = hint_file.strip().strip('`*# ').replace('\\', '/').lstrip('/').casefold() if hint_file else ""
++                 if s_c and any(s_c in content or re.search(make_flexible_regex(s_c), content) for content in p_files.values()):
++                     score += 20
++                     continue
++                 if h_c and any(k.casefold() == h_c or k.casefold().endswith("/" + h_c) for k in p_files):
++                     score += 10
++                     continue
++                 if r_c and any(r_c in content for content in p_files.values()):
++                     score += 5
++                     continue
++                 if p_name and (p_name in h_c or f"namespace {p_name}" in r_c.casefold()):
++                     score += 8
++             return score
++         active_score = score_project(self.active_project, self.files_cache)
++         # Если все блоки идеально нашлись в текущем проекте — никуда не переключаемся
++         if active_score >= 20 * len(blocks):
++             return None
++         best_proj = self.active_project
++         best_score = active_score
++         for proj_path in self.projects:
++             if proj_path == self.active_project:
++                 continue
++             p_files = self._read_project_files_quick(proj_path)
++             sc = score_project(proj_path, p_files)
++             if sc > best_score:
++                 best_score = sc
++                 best_proj = proj_path
++         if best_proj != self.active_project and best_score > active_score:
++             self.switch_project(best_proj)
++             return os.path.basename(best_proj.rstrip("/\\"))
++         return None
++     def _watch_clipboard(self):
++         if self.auto_apply_var.get():
++             clip = self.get_clipboard()
++             if clip and clip != self._last_seen_clipboard:
++                 self._last_seen_clipboard = clip
++                 norm = clip.replace('\r\n', '\n')
++                 if "ШПАРГАЛКА-ИНСТРУКЦИЯ ДЛЯ ИИ" not in norm:
++                     sig = self._get_blocks_signature(norm)
++                     # Применяем ТОЛЬКО если такой набор блоков ещё не применялся!
++                     if sig and sig not in self._processed_signatures:
++                         self._processed_signatures.add(sig)
++                         self.apply_from_clipboard(is_auto=True)
++                         if self.modified_files:
++                             self.bell()
++                             self.status_var.set("🟢 [АВТО-ПРИМЕНЕНИЕ] " + self.status_var.get())
++         self.after(500, self._watch_clipboard)
+```
+
+---
+
+## ⚡ Изменения от 2026-12-07 15:36:04
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self.sticky_target_line = None
+-         self._code_start_ed_line = 1
+-         self._saved_layout = {}
++ self.sticky_target_line = None
++         self._code_start_ed_line = 1
++         self._saved_layout = {}
++         self._processed_signatures = set()
+```
+
+---
+
+## ⚡ Изменения от 2026-12-07 15:35:54
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- def apply_from_clipboard(self):
+-         raw_clip = self.get_clipboard().replace('\r\n', '\n')
+-         if not raw_clip.strip():
+-             return
+-         self.reload_project()
+-         files_content = dict(self.files_cache)
+-         orig_snapshot = dict(files_content)
+-         self.last_backups.clear()
+-         self.modified_files.clear()
+-         self.modified_methods.clear()
+-         self.file_diffs.clear()
+-         block_rx = re.compile(r'^<{5,12}\s*SEARCH[ \t]*\n(.*?)^={5,12}[ \t]*\n(.*?)^>{5,12}\s*REPLACE', re.DOTALL | re.MULTILINE)
+-         file_rx = re.compile(r'(?:FILE|#\s*===\s*FILE)\s*:\s*([^\n\r`*#]+)', re.IGNORECASE)
+-         blocks = []
+-         prev_end = 0
+-         for m in block_rx.finditer(raw_clip):
+-             # Ищем FILE: в тексте перед блоком (до 350 символов вверх) или на первой строке внутри SEARCH
+-             prefix_chunk = raw_clip[max(prev_end, m.start() - 350):m.start()]
+-             f_matches = file_rx.findall(prefix_chunk)
+-             hint_file = f_matches[-1].strip() if f_matches else ""
+-             search_body, replace_body = m.group(1), m.group(2)
+-             if not hint_file and search_body.lstrip().upper().startswith("FILE:"):
+-                 first_ln, _, rest_s = search_body.lstrip().partition('\n')
+-                 fm = file_rx.search(first_ln)
+-                 if fm:
+-                     hint_file = fm.group(1).strip()
+-                     search_body = rest_s
+-             blocks.append((hint_file, search_body, replace_body))
+-             prev_end = m.end()
+-         applied, already, failed, log_entries, failed_files = 0, 0, 0, [], set()
++ def apply_from_clipboard(self, is_auto: bool = False):
++         raw_clip = self.get_clipboard().replace('\r\n', '\n')
++         if not raw_clip.strip():
++             return
++         sig = self._get_blocks_signature(raw_clip)
++         if sig:
++             self._processed_signatures.add(sig)
++         self.reload_project()
++         block_rx = re.compile(r'^<{5,12}\s*SEARCH[ \t]*\n(.*?)^={5,12}[ \t]*\n(.*?)^>{5,12}\s*REPLACE', re.DOTALL | re.MULTILINE)
++         file_rx = re.compile(r'(?:FILE|#\s*===\s*FILE)\s*:\s*([^\n\r`*#]+)', re.IGNORECASE)
++         blocks = []
++         prev_end = 0
++         for m in block_rx.finditer(raw_clip):
++             prefix_chunk = raw_clip[max(prev_end, m.start() - 350):m.start()]
++             f_matches = file_rx.findall(prefix_chunk)
++             hint_file = f_matches[-1].strip() if f_matches else ""
++             search_body, replace_body = m.group(1), m.group(2)
++             if not hint_file and search_body.lstrip().upper().startswith("FILE:"):
++                 first_ln, _, rest_s = search_body.lstrip().partition('\n')
++                 fm = file_rx.search(first_ln)
++                 if fm:
++                     hint_file = fm.group(1).strip()
++                     search_body = rest_s
++             blocks.append((hint_file, search_body, replace_body))
++             prev_end = m.end()
++         # Автоматически переключаемся на нужную вкладку проекта, если сейчас открыт другой проект!
++         switched_to = self._auto_select_matching_project(blocks)
++         files_content = dict(self.files_cache)
++         orig_snapshot = dict(files_content)
++         self.last_backups.clear()
++         self.modified_files.clear()
++         self.modified_methods.clear()
++         self.file_diffs.clear()
++         applied, already, failed, log_entries, failed_files = 0, 0, 0, [], set()
++         if switched_to:
++             log_entries.append((f"🔀 АВТО-ПЕРЕКЛЮЧЕНИЕ ВКЛАДКИ ПРОЕКТА НА: [{switched_to}]\n", "log_info"))
+```
+
+---
+
+## ⚡ Изменения от 2026-12-07 15:35:49
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self.reload_project()
+-         self.log_write(f"\n↩️ ОТКАТ: возвращено файлов: {cnt} шт.\n", "log_info")
++ self._processed_signatures.clear()
++         self.reload_project()
++         self.log_write(f"\n↩️ ОТКАТ: возвращено файлов: {cnt} шт.\n", "log_info")
+```
+
+---
+
+## ⚡ Изменения от 2026-12-07 15:30:17
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- for fname in self.modified_files:
+-             abs_p = os.path.join(self.active_project, fname)
+-             if fname in orig_snapshot:
+-                 self.last_backups[abs_p] = orig_snapshot[fname]
+-             os.makedirs(os.path.dirname(abs_p) or '.', exist_ok=True)
+-             with open(abs_p, 'w', encoding='utf-8') as f:
+-                 f.write(files_content[fname])
+-         if self.modified_files:
+-             self._append_to_changes_file(applied, failed)
++ for fname in self.modified_files:
++             abs_p = os.path.join(self.active_project, fname)
++             if fname in orig_snapshot:
++                 self.last_backups[abs_p] = orig_snapshot[fname]
++             os.makedirs(os.path.dirname(abs_p) or '.', exist_ok=True)
++             with open(abs_p, 'w', encoding='utf-8') as f:
++                 f.write(files_content[fname])
++         if self.modified_files:
++             # Обновляем метку времени .csproj, чтобы Visual Studio мгновенно увидела все новые папки и .cs файлы!
++             for k in files_content:
++                 if k.endswith(".csproj"):
++                     try:
++                         os.utime(os.path.join(self.active_project, k), None)
++                     except Exception:
++                         pass
++             self._append_to_changes_file(applied, failed)
+```
+
+---
+
+## ⚡ Изменения от 2026-12-07 15:27:33
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- if blocks:
+-             log_entries.append((f"⚡ ПРИМЕНЕНИЕ БЛОКОВ SEARCH/REPLACE ({len(blocks)} шт.)\n", "log_head"))
+-             proj_name = os.path.basename(self.active_project.rstrip("/\\")) if self.active_project else ""
+-             for i, (hint_file, search, replace) in enumerate(blocks, 1):
+-                 s_clean, r_clean = search.strip(), replace.strip()
+-                 hint = hint_file.strip().strip('`*# ').replace('\\', '/') if hint_file else None
+-                 # Если SEARCH пустой и FILE: не захватился — сами вычисляем путь из namespace и имени класса C#!
+-                 if not s_clean and not hint and r_clean:
+-                     m_ns = re.search(r'\bnamespace\s+([A-Za-z0-9_.]+)', r_clean)
+-                     m_cl = re.search(r'\b(?:class|struct|interface|record)\s+([A-Za-z_][A-Za-z0-9_]*)', r_clean)
+-                     if m_cl:
+-                         cls_n = m_cl.group(1)
+-                         if m_ns:
+-                             ns_parts = m_ns.group(1).split('.')
+-                             if proj_name and ns_parts[0].casefold() == proj_name.casefold():
+-                                 ns_parts = ns_parts[1:]
+-                             hint = "/".join(ns_parts + [f"{cls_n}.cs"]) if ns_parts else f"{cls_n}.cs"
+-                         else:
+-                             hint = f"{cls_n}.cs"
+-                 order = list(files_content.keys())
+-                 if hint and not s_clean:
+-                     if hint in files_content and files_content[hint].strip() == r_clean:
+-                         already += 1
+-                         log_entries.append((f"ℹ️ #{i} -> [{hint}] — УЖЕ СУЩЕСТВУЕТ С ЭТИМ КОДОМ\n", "log_info"))
+-                         continue
+-                     is_new = hint not in files_content
+-                     old_c = files_content.get(hint, "")
+-                     files_content[hint] = r_clean + '\n'
+-                     self.modified_files.add(hint)
+-                     self.file_diffs.setdefault(hint, []).append((old_c, r_clean))
+-                     applied += 1
+-                     act = "СОЗДАН НОВЫЙ ФАЙЛ!" if is_new else "ФАЙЛ ПЕРЕЗАПИСАН!"
+-                     log_entries.append((f"✅ #{i} -> [{hint}] — {act}\n", "log_ok"))
+-                     continue
+-                 elif hint and hint in files_content:
+-                     order.remove(hint)
+-                     order.insert(0, hint)
++ if blocks:
++             log_entries.append((f"⚡ ПРИМЕНЕНИЕ БЛОКОВ SEARCH/REPLACE ({len(blocks)} шт.)\n", "log_head"))
++             proj_name = os.path.basename(self.active_project.rstrip("/\\")) if self.active_project else ""
++             # Находим настоящую папку проекта (где лежит .csproj / Program.cs), если открыта верхняя папка решения (.sln)
++             root_has_csproj = any("/" not in k and k.endswith(".csproj") for k in files_content)
++             code_root_prefix = ""
++             if not root_has_csproj:
++                 csproj_dirs = sorted({os.path.dirname(k).replace('\\', '/') for k in files_content if k.endswith(".csproj") and "/" in k})
++                 if len(csproj_dirs) == 1:
++                     code_root_prefix = csproj_dirs[0]
++                 elif proj_name and any(k.casefold().startswith(proj_name.casefold() + "/") for k in files_content):
++                     code_root_prefix = proj_name
++             for i, (hint_file, search, replace) in enumerate(blocks, 1):
++                 s_clean, r_clean = search.strip(), replace.strip()
++                 hint = hint_file.strip().strip('`*# ').replace('\\', '/').lstrip('/') if hint_file else None
++                 # Если SEARCH пустой и FILE: не захватился — сами вычисляем путь из namespace и имени класса C#!
++                 if not s_clean and not hint and r_clean:
++                     m_ns = re.search(r'\bnamespace\s+([A-Za-z0-9_.]+)', r_clean)
++                     m_cl = re.search(r'\b(?:class|struct|interface|record)\s+([A-Za-z_][A-Za-z0-9_]*)', r_clean)
++                     if m_cl:
++                         cls_n = m_cl.group(1)
++                         if m_ns:
++                             ns_parts = m_ns.group(1).split('.')
++                             if proj_name and ns_parts[0].casefold() == proj_name.casefold():
++                                 ns_parts = ns_parts[1:]
++                             hint = "/".join(ns_parts + [f"{cls_n}.cs"]) if ns_parts else f"{cls_n}.cs"
++                         else:
++                             hint = f"{cls_n}.cs"
++                 # Авто-привязка пути к папке проекта (.csproj), чтобы файлы не создавались в корне решения (.sln)
++                 if hint:
++                     if code_root_prefix and not hint.casefold().startswith(code_root_prefix.casefold() + "/"):
++                         # Если ранее этот файл был ошибочно создан в корне решения — удаляем ошибочный дубликат!
++                         wrong_abs = os.path.join(self.active_project, hint)
++                         if os.path.isfile(wrong_abs):
++                             try:
++                                 os.remove(wrong_abs)
++                                 files_content.pop(hint, None)
++                                 os.removedirs(os.path.dirname(wrong_abs))
++                             except Exception:
++                                 pass
++                         hint = f"{code_root_prefix}/{hint}"
++                     # Ищем точное совпадение с существующим файлом без учета регистра
++                     for existing_k in list(files_content.keys()):
++                         if existing_k.casefold() == hint.casefold() or existing_k.casefold().endswith("/" + hint.casefold()):
++                             if not code_root_prefix or existing_k.casefold().startswith(code_root_prefix.casefold() + "/"):
++                                 hint = existing_k
++                                 break
++                 order = list(files_content.keys())
++                 if hint and not s_clean:
++                     if hint in files_content and files_content[hint].strip() == r_clean:
++                         already += 1
++                         log_entries.append((f"ℹ️ #{i} -> [{hint}] — УЖЕ СУЩЕСТВУЕТ С ЭТИМ КОДОМ\n", "log_info"))
++                         continue
++                     is_new = hint not in files_content
++                     old_c = files_content.get(hint, "")
++                     files_content[hint] = r_clean + '\n'
++                     self.modified_files.add(hint)
++                     self.file_diffs.setdefault(hint, []).append((old_c, r_clean))
++                     applied += 1
++                     act = "СОЗДАН НОВЫЙ ФАЙЛ!" if is_new else "ФАЙЛ ПЕРЕЗАПИСАН!"
++                     log_entries.append((f"✅ #{i} -> [{hint}] — {act}\n", "log_ok"))
++                     continue
++                 elif hint and hint in files_content:
++                     order.remove(hint)
++                     order.insert(0, hint)
+```
+
+---
+
+## ⚡ Изменения от 2026-12-07 14:44:36
+**Файлы (1):** main.py | **Применено:** 3 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- def _diagnose_failure(self, hint: str | None, s_clean: str, files_content: dict) -> str:
+-         if not s_clean:
+-             return "Блок SEARCH пустой и не указан новый файл FILE:."
+-         if hint and hint not in files_content:
+-             return f"Файл '{hint}' не существует в папке проекта."
+-         first_line = next((l.strip() for l in s_clean.split('\n') if l.strip()), "")
+-         for fname in ([hint] if (hint and hint in files_content) else list(files_content.keys())):
+-             for ln, line in enumerate(files_content[fname].split('\n'), 1):
+-                 if first_line and first_line in line:
+-                     return f"1-я строка найдена в [{fname}] (стр. {ln}), но код внутри блока отличается от файла."
+-         return f"Строка «{first_line[:50]}» не найдена ни в одном файле проекта."
++ def _diagnose_failure(self, hint: str | None, s_clean: str, r_clean: str, files_content: dict) -> str:
++         s_preview = "\n      ".join(s_clean.split('\n')[:8])
++         if s_clean.count('\n') >= 8:
++             s_preview += f"\n      ... (ещё {s_clean.count(chr(10)) - 7} стр.)"
++         r_preview = "\n      ".join(r_clean.split('\n')[:8]) if r_clean else "(удаление блока)"
++         if r_clean.count('\n') >= 8:
++             r_preview += f"\n      ... (ещё {r_clean.count(chr(10)) - 7} стр.)"
++         debug_tail = (
++             f"\n   ┌── 🔍 ЧТО ИСКАЛ (SEARCH):\n      {s_preview}"
++             f"\n   └── ✏️ НА ЧТО ПЫТАЛСЯ ПОМЕНЯТЬ (REPLACE):\n      {r_preview}"
++         )
++         if not s_clean:
++             return "Блок SEARCH пустой и не указан новый файл FILE:." + debug_tail
++         if hint and hint not in files_content:
++             return f"Файл '{hint}' не существует в папке проекта." + debug_tail
++         s_lines = [l.strip() for l in s_clean.split('\n') if l.strip()]
++         first_line = s_lines[0] if s_lines else ""
++         for fname in ([hint] if (hint and hint in files_content) else list(files_content.keys())):
++             f_lines = files_content[fname].split('\n')
++             for ln, line in enumerate(f_lines, 1):
++                 if first_line and first_line in line:
++                     # Ищем точную первую строчку, на которой блок SEARCH разошелся с файлом
++                     f_idx = ln - 1
++                     for s_i, s_ln in enumerate(s_lines):
++                         while f_idx < len(f_lines) and not f_lines[f_idx].strip():
++                             f_idx += 1
++                         if f_idx >= len(f_lines):
++                             return f"1-я строка найдена в [{fname}] (стр. {ln}), но файл закончился раньше конца блока SEARCH." + debug_tail
++                         if f_lines[f_idx].strip() != s_ln:
++                             return (
++                                 f"1-я строка найдена в [{fname}] (стр. {ln}), но на стр. {f_idx + 1} код отличается!\n"
++                                 f"      ❗ Искал строку #{s_i + 1}: «{s_ln[:85]}»\n"
++                                 f"      ❗ А в файле (стр. {f_idx + 1}): «{f_lines[f_idx].strip()[:85]}»"
++                                 + debug_tail
++                             )
++                         f_idx += 1
++                     return f"1-я строка найдена в [{fname}] (стр. {ln}), но код внутри блока отличается от файла." + debug_tail
++         return f"Строка «{first_line[:60]}» не найдена ни в одном файле проекта." + debug_tail
+```
+
+```diff
+@@ Изменение #2 @@
+- log_entries.append((f"❌ #{i} {f'[{hint}] ' if hint else ''}— НЕ ПРИМЕНЕН!\n", "log_err"))
+-                         log_entries.append((f"   ↳ Причина: {self._diagnose_failure(hint, s_clean, files_content)}\n", "log_reason"))
++ log_entries.append((f"❌ #{i} {f'[{hint}] ' if hint else ''}— НЕ ПРИМЕНЕН!\n", "log_err"))
++                         log_entries.append((f"   ↳ Причина: {self._diagnose_failure(hint, s_clean, r_clean, files_content)}\n", "log_reason"))
+```
+
+```diff
+@@ Изменение #3 @@
+- fetch("http://127.0.0.1:17321/apply", {
+-             method: "POST",
+-             headers: { "Content-Type": "text/plain;charset=utf-8" },
+-             body: fullText
+-         }).then(() => {
+-             showToast(`⚡ Авто-отправлено в AI Bridge (${rMatches.length} блок.)!`, "#2ea043");
+-         }).catch(() => {
+-             if (force) showToast("❌ Программа AI Bridge не запущена (порт 17321)!", "#c42b1c");
+-         });
++ const payload = force ? (fullText + `\\n<!-- push_${Date.now()} -->`) : fullText;
++         const ta = document.createElement("textarea");
++         ta.value = payload;
++         ta.style.position = "fixed";
++         ta.style.left = "-9999px";
++         document.body.appendChild(ta);
++         ta.focus();
++         ta.select();
++         const ok = document.execCommand("copy");
++         ta.remove();
++         if (ok) {
++             showToast(`⚡ Отправлено в AI Bridge (${rMatches.length} блок.)!`, "#2ea043");
++         } else if (navigator.clipboard && navigator.clipboard.writeText) {
++             navigator.clipboard.writeText(payload).then(() => {
++                 showToast(`⚡ Отправлено в AI Bridge (${rMatches.length} блок.)!`, "#2ea043");
++             });
++         }
+```
+
+---
+
+## ⚡ Изменения от 2026-12-07 14:37:41
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- if __name__ == "__main__":
+-     app = AIBridgeApp()
+-     app.mainloop()
++ //if __name__ == "__main__":
++ //    app = AIBridgeApp()
++ //    app.mainloop()
+```
+
+---
+
 ## ⚡ Изменения от 2026-12-07 14:27:39
 **Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
 

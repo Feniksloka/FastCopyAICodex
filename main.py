@@ -90,15 +90,23 @@ BROWSER_JS_SCRIPT = """// ==UserScript==
         if (!force && fullText === lastSentHash) return;
         lastSentHash = fullText;
 
-        fetch("http://127.0.0.1:17321/apply", {
-            method: "POST",
-            headers: { "Content-Type": "text/plain;charset=utf-8" },
-            body: fullText
-        }).then(() => {
-            showToast(`⚡ Авто-отправлено в AI Bridge (${rMatches.length} блок.)!`, "#2ea043");
-        }).catch(() => {
-            if (force) showToast("❌ Программа AI Bridge не запущена (порт 17321)!", "#c42b1c");
-        });
+        const payload = force ? (fullText + `\\n<!-- push_${Date.now()} -->`) : fullText;
+        const ta = document.createElement("textarea");
+        ta.value = payload;
+        ta.style.position = "fixed";
+        ta.style.left = "-9999px";
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        const ok = document.execCommand("copy");
+        ta.remove();
+        if (ok) {
+            showToast(`⚡ Отправлено в AI Bridge (${rMatches.length} блок.)!`, "#2ea043");
+        } else if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(payload).then(() => {
+                showToast(`⚡ Отправлено в AI Bridge (${rMatches.length} блок.)!`, "#2ea043");
+            });
+        }
     }
 
     // Добавляем удобную кнопку в правый нижний угол AI Studio
@@ -306,6 +314,18 @@ class AIBridgeApp(tk.Tk):
         self.sticky_target_line = None
         self._code_start_ed_line = 1
         self._saved_layout = {}
+        self._processed_signatures = set()
+        self._processed_signatures = set()
+        self._processed_signatures = set()
+        self._processed_signatures = set()
+        self._processed_signatures = set()
+        self._processed_signatures = set()
+        self._processed_signatures = set()
+        self._processed_signatures = set()
+        self._processed_signatures = set()
+        self._processed_signatures = set()
+        self._processed_signatures = set()
+        self._processed_signatures = set()
 
         self._setup_styles()
         self._build_ui()
@@ -379,6 +399,80 @@ class AIBridgeApp(tk.Tk):
             self.bell()
             self.status_var.set("🌐 [НАПРЯМУЮ ИЗ БРАУЗЕРА] " + self.status_var.get())
 
+    def _get_blocks_signature(self, text: str) -> str:
+        """Возвращает уникальный отпечаток блоков SEARCH/REPLACE, игнорируя мусор вокруг них."""
+        norm = text.replace('\r\n', '\n')
+        rx = re.compile(r'^<{5,12}\s*SEARCH[ \t]*\n(.*?)^={5,12}[ \t]*\n(.*?)^>{5,12}\s*REPLACE', re.DOTALL | re.MULTILINE)
+        pairs = [(m.group(1).strip(), m.group(2).strip()) for m in rx.finditer(norm)]
+        if not pairs:
+            return ""
+        return json.dumps(pairs, ensure_ascii=False)
+
+    def _read_project_files_quick(self, proj_path: str) -> dict:
+        res = {}
+        if not proj_path or not os.path.isdir(proj_path):
+            return res
+        for root, dirs, files in os.walk(proj_path):
+            dirs[:] = [d for d in dirs if d not in IGNORE_DIRS and not d.startswith('.')]
+            for file in files:
+                if file in IGNORE_FILES or not file.endswith(CODE_EXTS):
+                    continue
+                abs_p = os.path.join(root, file)
+                try:
+                    if os.path.getsize(abs_p) > MAX_FILE_SIZE:
+                        continue
+                    rel_p = os.path.relpath(abs_p, proj_path).replace('\\', '/')
+                    with open(abs_p, 'r', encoding='utf-8') as f:
+                        res[rel_p] = f.read().replace('\r\n', '\n')
+                except Exception:
+                    pass
+        return res
+
+    def _auto_select_matching_project(self, blocks: list) -> str | None:
+        """Если открыта не та вкладка проекта — автоматически находит нужный проект среди вкладок и переключается на него!"""
+        if len(self.projects) <= 1 or not blocks:
+            return None
+
+        def score_project(proj_path: str, p_files: dict) -> int:
+            score = 0
+            p_name = os.path.basename(proj_path.rstrip("/\\")).casefold()
+            for hint_file, search_body, replace_body in blocks:
+                s_c, r_c = search_body.strip(), replace_body.strip()
+                h_c = hint_file.strip().strip('`*# ').replace('\\', '/').lstrip('/').casefold() if hint_file else ""
+                if s_c and any(s_c in content or re.search(make_flexible_regex(s_c), content) for content in p_files.values()):
+                    score += 20
+                    continue
+                if h_c and any(k.casefold() == h_c or k.casefold().endswith("/" + h_c) for k in p_files):
+                    score += 10
+                    continue
+                if r_c and any(r_c in content for content in p_files.values()):
+                    score += 5
+                    continue
+                if p_name and (p_name in h_c or f"namespace {p_name}" in r_c.casefold()):
+                    score += 8
+            return score
+
+        active_score = score_project(self.active_project, self.files_cache)
+        # Если все блоки идеально нашлись в текущем проекте — никуда не переключаемся
+        if active_score >= 20 * len(blocks):
+            return None
+
+        best_proj = self.active_project
+        best_score = active_score
+        for proj_path in self.projects:
+            if proj_path == self.active_project:
+                continue
+            p_files = self._read_project_files_quick(proj_path)
+            sc = score_project(proj_path, p_files)
+            if sc > best_score:
+                best_score = sc
+                best_proj = proj_path
+
+        if best_proj != self.active_project and best_score > active_score:
+            self.switch_project(best_proj)
+            return os.path.basename(best_proj.rstrip("/\\"))
+        return None
+
     def _watch_clipboard(self):
         if self.auto_apply_var.get():
             clip = self.get_clipboard()
@@ -386,8 +480,11 @@ class AIBridgeApp(tk.Tk):
                 self._last_seen_clipboard = clip
                 norm = clip.replace('\r\n', '\n')
                 if "ШПАРГАЛКА-ИНСТРУКЦИЯ ДЛЯ ИИ" not in norm:
-                    if re.search(r'^<{5,}\s*SEARCH[ \t]*\n.*?^={5,}[ \t]*\n.*?^>{5,}\s*REPLACE', norm, re.DOTALL | re.MULTILINE):
-                        self.apply_from_clipboard()
+                    sig = self._get_blocks_signature(norm)
+                    # Применяем ТОЛЬКО если такой набор блоков ещё не применялся!
+                    if sig and sig not in self._processed_signatures:
+                        self._processed_signatures.add(sig)
+                        self.apply_from_clipboard(is_auto=True)
                         if self.modified_files:
                             self.bell()
                             self.status_var.set("🟢 [АВТО-ПРИМЕНЕНИЕ] " + self.status_var.get())
@@ -1420,29 +1517,60 @@ class AIBridgeApp(tk.Tk):
         self.log_box.insert(tk.END, msg, tag) if tag else self.log_box.insert(tk.END, msg)
         self.log_box.see(tk.END)
 
-    def _diagnose_failure(self, hint: str | None, s_clean: str, files_content: dict) -> str:
-        if not s_clean:
-            return "Блок SEARCH пустой и не указан новый файл FILE:."
-        if hint and hint not in files_content:
-            return f"Файл '{hint}' не существует в папке проекта."
-        first_line = next((l.strip() for l in s_clean.split('\n') if l.strip()), "")
-        for fname in ([hint] if (hint and hint in files_content) else list(files_content.keys())):
-            for ln, line in enumerate(files_content[fname].split('\n'), 1):
-                if first_line and first_line in line:
-                    return f"1-я строка найдена в [{fname}] (стр. {ln}), но код внутри блока отличается от файла."
-        return f"Строка «{first_line[:50]}» не найдена ни в одном файле проекта."
+    def _diagnose_failure(self, hint: str | None, s_clean: str, r_clean: str, files_content: dict) -> str:
+        s_preview = "\n      ".join(s_clean.split('\n')[:8])
+        if s_clean.count('\n') >= 8:
+            s_preview += f"\n      ... (ещё {s_clean.count(chr(10)) - 7} стр.)"
+        r_preview = "\n      ".join(r_clean.split('\n')[:8]) if r_clean else "(удаление блока)"
+        if r_clean.count('\n') >= 8:
+            r_preview += f"\n      ... (ещё {r_clean.count(chr(10)) - 7} стр.)"
 
-    def apply_from_clipboard(self):
+        debug_tail = (
+            f"\n   ┌── 🔍 ЧТО ИСКАЛ (SEARCH):\n      {s_preview}"
+            f"\n   └── ✏️ НА ЧТО ПЫТАЛСЯ ПОМЕНЯТЬ (REPLACE):\n      {r_preview}"
+        )
+
+        if not s_clean:
+            return "Блок SEARCH пустой и не указан новый файл FILE:." + debug_tail
+        if hint and hint not in files_content:
+            return f"Файл '{hint}' не существует в папке проекта." + debug_tail
+
+        s_lines = [l.strip() for l in s_clean.split('\n') if l.strip()]
+        first_line = s_lines[0] if s_lines else ""
+
+        for fname in ([hint] if (hint and hint in files_content) else list(files_content.keys())):
+            f_lines = files_content[fname].split('\n')
+            for ln, line in enumerate(f_lines, 1):
+                if first_line and first_line in line:
+                    # Ищем точную первую строчку, на которой блок SEARCH разошелся с файлом
+                    f_idx = ln - 1
+                    for s_i, s_ln in enumerate(s_lines):
+                        while f_idx < len(f_lines) and not f_lines[f_idx].strip():
+                            f_idx += 1
+                        if f_idx >= len(f_lines):
+                            return f"1-я строка найдена в [{fname}] (стр. {ln}), но файл закончился раньше конца блока SEARCH." + debug_tail
+                        if f_lines[f_idx].strip() != s_ln:
+                            return (
+                                f"1-я строка найдена в [{fname}] (стр. {ln}), но на стр. {f_idx + 1} код отличается!\n"
+                                f"      ❗ Искал строку #{s_i + 1}: «{s_ln[:85]}»\n"
+                                f"      ❗ А в файле (стр. {f_idx + 1}): «{f_lines[f_idx].strip()[:85]}»"
+                                + debug_tail
+                            )
+                        f_idx += 1
+                    return f"1-я строка найдена в [{fname}] (стр. {ln}), но код внутри блока отличается от файла." + debug_tail
+
+        return f"Строка «{first_line[:60]}» не найдена ни в одном файле проекта." + debug_tail
+
+    def apply_from_clipboard(self, is_auto: bool = False):
         raw_clip = self.get_clipboard().replace('\r\n', '\n')
         if not raw_clip.strip():
             return
+
+        sig = self._get_blocks_signature(raw_clip)
+        if sig:
+            self._processed_signatures.add(sig)
+
         self.reload_project()
-        files_content = dict(self.files_cache)
-        orig_snapshot = dict(files_content)
-        self.last_backups.clear()
-        self.modified_files.clear()
-        self.modified_methods.clear()
-        self.file_diffs.clear()
 
         block_rx = re.compile(r'^<{5,12}\s*SEARCH[ \t]*\n(.*?)^={5,12}[ \t]*\n(.*?)^>{5,12}\s*REPLACE', re.DOTALL | re.MULTILINE)
         file_rx = re.compile(r'(?:FILE|#\s*===\s*FILE)\s*:\s*([^\n\r`*#]+)', re.IGNORECASE)
@@ -1450,7 +1578,6 @@ class AIBridgeApp(tk.Tk):
         blocks = []
         prev_end = 0
         for m in block_rx.finditer(raw_clip):
-            # Ищем FILE: в тексте перед блоком (до 350 символов вверх) или на первой строке внутри SEARCH
             prefix_chunk = raw_clip[max(prev_end, m.start() - 350):m.start()]
             f_matches = file_rx.findall(prefix_chunk)
             hint_file = f_matches[-1].strip() if f_matches else ""
@@ -1466,15 +1593,37 @@ class AIBridgeApp(tk.Tk):
             blocks.append((hint_file, search_body, replace_body))
             prev_end = m.end()
 
+        # Автоматически переключаемся на нужную вкладку проекта, если сейчас открыт другой проект!
+        switched_to = self._auto_select_matching_project(blocks)
+
+        files_content = dict(self.files_cache)
+        orig_snapshot = dict(files_content)
+        self.last_backups.clear()
+        self.modified_files.clear()
+        self.modified_methods.clear()
+        self.file_diffs.clear()
+
         applied, already, failed, log_entries, failed_files = 0, 0, 0, [], set()
+        if switched_to:
+            log_entries.append((f"🔀 АВТО-ПЕРЕКЛЮЧЕНИЕ ВКЛАДКИ ПРОЕКТА НА: [{switched_to}]\n", "log_info"))
 
         if blocks:
             log_entries.append((f"⚡ ПРИМЕНЕНИЕ БЛОКОВ SEARCH/REPLACE ({len(blocks)} шт.)\n", "log_head"))
             proj_name = os.path.basename(self.active_project.rstrip("/\\")) if self.active_project else ""
 
+            # Находим настоящую папку проекта (где лежит .csproj / Program.cs), если открыта верхняя папка решения (.sln)
+            root_has_csproj = any("/" not in k and k.endswith(".csproj") for k in files_content)
+            code_root_prefix = ""
+            if not root_has_csproj:
+                csproj_dirs = sorted({os.path.dirname(k).replace('\\', '/') for k in files_content if k.endswith(".csproj") and "/" in k})
+                if len(csproj_dirs) == 1:
+                    code_root_prefix = csproj_dirs[0]
+                elif proj_name and any(k.casefold().startswith(proj_name.casefold() + "/") for k in files_content):
+                    code_root_prefix = proj_name
+
             for i, (hint_file, search, replace) in enumerate(blocks, 1):
                 s_clean, r_clean = search.strip(), replace.strip()
-                hint = hint_file.strip().strip('`*# ').replace('\\', '/') if hint_file else None
+                hint = hint_file.strip().strip('`*# ').replace('\\', '/').lstrip('/') if hint_file else None
 
                 # Если SEARCH пустой и FILE: не захватился — сами вычисляем путь из namespace и имени класса C#!
                 if not s_clean and not hint and r_clean:
@@ -1489,6 +1638,27 @@ class AIBridgeApp(tk.Tk):
                             hint = "/".join(ns_parts + [f"{cls_n}.cs"]) if ns_parts else f"{cls_n}.cs"
                         else:
                             hint = f"{cls_n}.cs"
+
+                # Авто-привязка пути к папке проекта (.csproj), чтобы файлы не создавались в корне решения (.sln)
+                if hint:
+                    if code_root_prefix and not hint.casefold().startswith(code_root_prefix.casefold() + "/"):
+                        # Если ранее этот файл был ошибочно создан в корне решения — удаляем ошибочный дубликат!
+                        wrong_abs = os.path.join(self.active_project, hint)
+                        if os.path.isfile(wrong_abs):
+                            try:
+                                os.remove(wrong_abs)
+                                files_content.pop(hint, None)
+                                os.removedirs(os.path.dirname(wrong_abs))
+                            except Exception:
+                                pass
+                        hint = f"{code_root_prefix}/{hint}"
+
+                    # Ищем точное совпадение с существующим файлом без учета регистра
+                    for existing_k in list(files_content.keys()):
+                        if existing_k.casefold() == hint.casefold() or existing_k.casefold().endswith("/" + hint.casefold()):
+                            if not code_root_prefix or existing_k.casefold().startswith(code_root_prefix.casefold() + "/"):
+                                hint = existing_k
+                                break
 
                 order = list(files_content.keys())
                 if hint and not s_clean:
@@ -1543,7 +1713,7 @@ class AIBridgeApp(tk.Tk):
                         if hint:
                             failed_files.add(hint)
                         log_entries.append((f"❌ #{i} {f'[{hint}] ' if hint else ''}— НЕ ПРИМЕНЕН!\n", "log_err"))
-                        log_entries.append((f"   ↳ Причина: {self._diagnose_failure(hint, s_clean, files_content)}\n", "log_reason"))
+                        log_entries.append((f"   ↳ Причина: {self._diagnose_failure(hint, s_clean, r_clean, files_content)}\n", "log_reason"))
         else:
             all_defs = [d for blk in extract_code_blocks_from_text(raw_clip) for d in extract_definitions_from_snippet(blk)]
             if not all_defs:
@@ -1588,6 +1758,13 @@ class AIBridgeApp(tk.Tk):
                 f.write(files_content[fname])
 
         if self.modified_files:
+            # Обновляем метку времени .csproj, чтобы Visual Studio мгновенно увидела все новые папки и .cs файлы!
+            for k in files_content:
+                if k.endswith(".csproj"):
+                    try:
+                        os.utime(os.path.join(self.active_project, k), None)
+                    except Exception:
+                        pass
             self._append_to_changes_file(applied, failed)
 
         now_t = datetime.now().strftime("%H:%M:%S")
@@ -1618,6 +1795,18 @@ class AIBridgeApp(tk.Tk):
         self.modified_files.clear()
         self.modified_methods.clear()
         self.file_diffs.clear()
+        self._processed_signatures.clear()
+        self._processed_signatures.clear()
+        self._processed_signatures.clear()
+        self._processed_signatures.clear()
+        self._processed_signatures.clear()
+        self._processed_signatures.clear()
+        self._processed_signatures.clear()
+        self._processed_signatures.clear()
+        self._processed_signatures.clear()
+        self._processed_signatures.clear()
+        self._processed_signatures.clear()
+        self._processed_signatures.clear()
         self.reload_project()
         self.log_write(f"\n↩️ ОТКАТ: возвращено файлов: {cnt} шт.\n", "log_info")
 
