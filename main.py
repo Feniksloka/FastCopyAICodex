@@ -3,6 +3,8 @@ import re
 import ast
 import json
 from datetime import datetime
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
@@ -180,11 +182,19 @@ class AIBridgeApp(tk.Tk):
         self.current_file = None
         self.current_line = 1
         self.nav_history = []
+        self.sticky_target_line = None
+        self._code_start_ed_line = 1
+        self._saved_layout = {}
 
         self._setup_styles()
         self._build_ui()
         self._load_config()
 
+        # Автосохранение галочек при любом переключении
+        for var in (self.auto_apply_var, self.search_case_var, self.search_whole_var, self.smart_search_var):
+            var.trace_add("write", lambda *_: self._save_config())
+
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._last_seen_clipboard = self.get_clipboard()
         self.after(500, self._watch_clipboard)
 
@@ -199,6 +209,53 @@ class AIBridgeApp(tk.Tk):
         self.clipboard_clear()
         self.clipboard_append(text)
         self.update()
+
+    def _start_browser_bridge_server(self):
+        """Локальный HTTP-мост (127.0.0.1:17321): принимает код напрямую из браузера без буфера обмена!"""
+        app_ref = self
+
+        class BridgeHandler(BaseHTTPRequestHandler):
+            def _send_cors(self, code=200):
+                self.send_response(code)
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type")
+                self.end_headers()
+
+            def do_OPTIONS(self):
+                self._send_cors(200)
+
+            def do_POST(self):
+                if self.path == "/apply":
+                    length = int(self.headers.get("Content-Length", 0))
+                    body = self.rfile.read(length).decode("utf-8", errors="replace")
+                    self._send_cors(200)
+                    self.wfile.write(b'{"status":"ok"}')
+                    if body.strip():
+                        app_ref.after(10, lambda t=body: app_ref._apply_from_browser_push(t))
+                else:
+                    self._send_cors(404)
+
+            def log_message(self, format, *args):
+                pass
+
+        def run_srv():
+            try:
+                srv = HTTPServer(("127.0.0.1", 17321), BridgeHandler)
+                srv.serve_forever()
+            except Exception:
+                pass
+
+        threading.Thread(target=run_srv, daemon=True).start()
+
+    def _apply_from_browser_push(self, text: str):
+        if not self.auto_apply_var.get():
+            return
+        self.set_clipboard(text)
+        self.apply_from_clipboard()
+        if self.modified_files:
+            self.bell()
+            self.status_var.set("🌐 [НАПРЯМУЮ ИЗ БРАУЗЕРА] " + self.status_var.get())
 
     def _watch_clipboard(self):
         if self.auto_apply_var.get():
@@ -247,7 +304,9 @@ class AIBridgeApp(tk.Tk):
 
         # 3. ТРЕХКОЛОНОЧНАЯ ОБЛАСТЬ: [СЛЕВА ДЕРЕВО VS] | [ЦЕНТР КОД + ЛОГ СНИЗУ] | [СПРАВА ПОИСК ПО КЛАССАМ]
         main_paned = tk.PanedWindow(self, orient=tk.HORIZONTAL, bg="#1e1e1e", sashwidth=5, bd=0)
+        self.main_paned = main_paned
         main_paned.pack(fill=tk.BOTH, expand=True)
+        main_paned.bind("<ButtonRelease-1>", lambda e: self.after(60, self._save_config))
 
         # --- КОЛОНКА 1 (СЛЕВА): ОБОЗРЕВАТЕЛЬ РЕШЕНИЙ VISUAL STUDIO ---
         left_frame = tk.Frame(main_paned, bg="#1f1f22")
@@ -281,7 +340,9 @@ class AIBridgeApp(tk.Tk):
 
         # --- КОЛОНКА 2 (ЦЕНТР): РЕДАКТОР КОДА С ПОДСВЕТКОЙ VS + НИЖНИЙ ЛОГ ---
         center_paned = tk.PanedWindow(main_paned, orient=tk.VERTICAL, bg="#1e1e1e", sashwidth=5, bd=0)
+        self.center_paned = center_paned
         main_paned.add(center_paned, minsize=450, width=780)
+        center_paned.bind("<ButtonRelease-1>", lambda e: self.after(60, self._save_config))
 
         editor_frame = tk.Frame(center_paned, bg="#1e1e1e")
         center_paned.add(editor_frame, minsize=260, height=520)
@@ -294,18 +355,31 @@ class AIBridgeApp(tk.Tk):
         self.view_mode_lbl.pack(side=tk.LEFT)
         tk.Button(ed_top, text="Шпаргалка", bg="#333337", fg="#cccccc", relief=tk.FLAT, font=("Segoe UI", 8), padx=8, pady=3, command=self.show_cheatsheet_in_editor, cursor="hand2").pack(side=tk.RIGHT, padx=8, pady=4)
 
+        # Одна прилипающая строка сверху (Sticky Line как в PyCharm: цикл -> метод -> класс)
+        self.sticky_var = tk.StringVar(value="")
+        self.sticky_btn = tk.Button(
+            editor_frame, textvariable=self.sticky_var,
+            bg="#26262a", fg="#dcdcaa", activebackground="#33333a", activeforeground="#ffffff",
+            relief=tk.FLAT, anchor="w", font=("Consolas", 9, "bold"),
+            padx=12, pady=3, cursor="hand2", command=self.on_sticky_click
+        )
+        self.sticky_btn.pack(side=tk.TOP, fill=tk.X)
+        tk.Frame(editor_frame, bg="#38383d", height=1).pack(side=tk.TOP, fill=tk.X)
+
         ed_scroll_y = ttk.Scrollbar(editor_frame)
         ed_scroll_y.pack(side=tk.RIGHT, fill=tk.Y)
+        self.ed_scroll_y = ed_scroll_y
         ed_scroll_x = ttk.Scrollbar(editor_frame, orient=tk.HORIZONTAL)
         ed_scroll_x.pack(side=tk.BOTTOM, fill=tk.X)
 
-        self.editor = tk.Text(editor_frame, bg="#1e1e1e", fg="#dcdcdc", insertbackground="white", font=("Consolas", 10), relief=tk.FLAT, padx=10, pady=8, yscrollcommand=ed_scroll_y.set, xscrollcommand=ed_scroll_x.set, wrap=tk.NONE)
+        self.editor = tk.Text(editor_frame, bg="#1e1e1e", fg="#dcdcdc", insertbackground="white", font=("Consolas", 10), relief=tk.FLAT, padx=10, pady=8, yscrollcommand=self._on_editor_yscroll, xscrollcommand=ed_scroll_x.set, wrap=tk.NONE)
         self.editor.pack(fill=tk.BOTH, expand=True)
         ed_scroll_y.config(command=self.editor.yview)
         ed_scroll_x.config(command=self.editor.xview)
 
         self.editor.bind("<Control-Button-1>", self.on_editor_ctrl_click)
         self.editor.bind("<Double-Button-1>", self.on_editor_double_click)
+        self.editor.bind("<Control-KeyPress>", self.on_editor_ctrl_key)
         self.editor.bind("<F12>", self.on_editor_f12)
         self.editor.bind("<Button-3>", self.on_editor_right_click)
         self.bind("<Alt-Left>", lambda e: self.navigate_back())
@@ -314,7 +388,7 @@ class AIBridgeApp(tk.Tk):
         self.editor_menu.add_command(label="➡️ Перейти к реализации (Ctrl+Клик / F12)", command=self.goto_definition_at_cursor)
         self.editor_menu.add_command(label="◀ Назад (Alt+←)", command=self.navigate_back)
         self.editor_menu.add_separator()
-        self.editor_menu.add_command(label="📋 Копировать выделенное", command=lambda: self.editor.event_generate("<<Copy>>"))
+        self.editor_menu.add_command(label="📋 Копировать выделенное (чистый код)", command=self.copy_editor_selection)
 
         # ВАЖНО: порядок tag_configure в Tkinter определяет приоритет подсветки (снизу = самый высокий приоритет!)
         self.editor.tag_configure("highlight_line", background="#264f78")
@@ -730,10 +804,11 @@ class AIBridgeApp(tk.Tk):
         else:
             self.view_mode_lbl.config(text=f"📄 {rel_path} (стр. {target_line})  |  Ctrl+Клик по методу — к реализации")
 
-        start_hl = int(self.editor.index(tk.END).split('.')[0])
-        target_idx = "1.0"
+        start_hl = int(self.editor.index("end-1c").split('.')[0])
+        self._code_start_ed_line = start_hl
+        target_idx = f"{start_hl}.0"
         for i, l in enumerate(content.split('\n'), 1):
-            curr = self.editor.index(tk.END)
+            curr = self.editor.index("end-1c")
             if i == target_line:
                 target_idx = curr
                 self.editor.insert(tk.END, f"{i:4d} | {l}\n", "highlight_line")
@@ -741,11 +816,107 @@ class AIBridgeApp(tk.Tk):
                 self.editor.insert(tk.END, f"{i:4d} | {l}\n")
 
         self._highlight_code_in_editor(start_line=start_hl)
-        # Прокручиваем так, чтобы нужная строка оказалась ближе к центру экрана
         t_ln = int(target_idx.split('.')[0])
         self.editor.see(f"{max(1, t_ln - 6)}.0")
         self.editor.see(f"{t_ln + 8}.0")
         self.editor.see(target_idx)
+        self.after(20, self._update_sticky_line)
+
+    # ================= ЧИСТОЕ КОПИРОВАНИЕ ВЫДЕЛЕНИЯ И STICKY-СТРОКА =================
+    def on_editor_ctrl_key(self, event):
+        # Работает и на английской, и на русской раскладке! (keycode 67 = C/С, 65 = A/Ф)
+        if event.keycode == 67:
+            return self.copy_editor_selection()
+        if event.keycode == 65:
+            self.editor.tag_add("sel", "1.0", "end-1c")
+            return "break"
+
+    def copy_editor_selection(self, event=None):
+        try:
+            raw_sel = self.editor.get("sel.first", "sel.last")
+        except tk.TclError:
+            return "break"
+        if not raw_sel:
+            return "break"
+        # Убираем префиксы номеров строк "  23 | ", чтобы копировался идеально чистый код
+        cleaned_lines = [re.sub(r'^\s*\d+\s*\|\s?', '', ln) for ln in raw_sel.split('\n')]
+        clean_text = '\n'.join(cleaned_lines)
+        self.set_clipboard(clean_text)
+        self.status_var.set(f"📋 Скопирован выделенный код ({len(cleaned_lines)} стр.) — без номеров строк!")
+        return "break"
+
+    def _on_editor_yscroll(self, first, last):
+        self.ed_scroll_y.set(first, last)
+        self._update_sticky_line()
+
+    def _update_sticky_line(self):
+        """Показывает 1 строку родительского блока (цикл -> условие -> метод -> класс) над видимой областью."""
+        if not self.current_file or self.current_file not in self.files_cache:
+            self.sticky_target_line = None
+            self.sticky_var.set("")
+            return
+
+        top_ed_ln = int(self.editor.index("@0,2").split('.')[0])
+        top_text = self.editor.get(f"{top_ed_ln}.0", f"{top_ed_ln}.end")
+        m_num = re.match(r'^\s*(\d+)\s*\|', top_text)
+        if not m_num:
+            self.sticky_target_line = None
+            self.sticky_var.set("")
+            return
+
+        file_ln = int(m_num.group(1))
+        lines = self.files_cache[self.current_file].split('\n')
+        if file_ln < 1 or file_ln > len(lines):
+            return
+
+        cur_line = lines[file_ln - 1]
+        cur_strip = cur_line.strip()
+        if cur_strip == "{":
+            cur_indent = len(cur_line) - len(cur_line.lstrip()) + 1
+        elif not cur_strip or cur_strip == "}":
+            cur_indent = 999
+            for j in range(file_ln, min(len(lines), file_ln + 12)):
+                if lines[j].strip() and lines[j].strip() not in ("{", "}"):
+                    cur_indent = len(lines[j]) - len(lines[j].lstrip())
+                    break
+        else:
+            cur_indent = len(cur_line) - len(cur_line.lstrip())
+
+        header_rx = re.compile(
+            r'^(?:namespace|class|struct|interface|record|def|async\s+def|if|elif|else|for|foreach|while|switch|try|catch|finally|except|with|using\s*\(|'
+            r'(?:public|private|protected|internal|static|partial|virtual|override|async|sealed)\b)'
+        )
+
+        found_ln = None
+        for idx in range(file_ln - 2, -1, -1):
+            cand = lines[idx]
+            s = cand.strip()
+            if not s or s.startswith(('//', '#', '/*', '*', '[', '@')) or s in ('{', '}'):
+                continue
+            cand_indent = len(cand) - len(cand.lstrip())
+            if cand_indent < cur_indent:
+                if not s.endswith(';') and (header_rx.match(s) or s.endswith(':') or s.endswith('{') or '(' in s):
+                    found_ln = idx + 1
+                    break
+
+        if found_ln:
+            self.sticky_target_line = found_ln
+            preview = lines[found_ln - 1].strip()
+            self.sticky_var.set(f"📌 ⬆ стр. {found_ln} | {preview[:120]}")
+        else:
+            self.sticky_target_line = None
+            self.sticky_var.set(f"📌 {self.current_file} (верхний уровень)")
+
+    def on_sticky_click(self):
+        """Прыжок в начало цикла -> затем в начало метода -> затем в начало класса по одному клику!"""
+        if not self.sticky_target_line or not self.current_file:
+            return
+        ed_ln = self._code_start_ed_line + self.sticky_target_line - 1
+        self.editor.tag_remove("highlight_line", "1.0", tk.END)
+        self.editor.tag_add("highlight_line", f"{ed_ln}.0", f"{ed_ln}.end+1c")
+        self.editor.yview(f"{ed_ln}.0")
+        self.current_line = self.sticky_target_line
+        self.after(20, self._update_sticky_line)
 
     # ================= ПЕРЕХОД К РЕАЛИЗАЦИИ МЕТОДА / КЛАССА (CTRL+КЛИК / F12) =================
     def _get_symbol_at_index(self, tk_index: str) -> tuple[str, int]:
@@ -905,22 +1076,87 @@ class AIBridgeApp(tk.Tk):
                     d = json.load(f)
                     self.projects = [p for p in d.get("projects", []) if os.path.isdir(p)]
                     self.active_project = d.get("active")
+                    self.auto_apply_var.set(d.get("auto_apply", True))
+                    self.search_case_var.set(d.get("search_case", False))
+                    self.search_whole_var.set(d.get("search_whole", False))
+                    self.smart_search_var.set(d.get("smart_search", True))
+                    self._saved_layout = {
+                        "geometry": d.get("geometry"),
+                        "zoomed": d.get("zoomed", False),
+                        "sash_main_0": d.get("sash_main_0"),
+                        "sash_main_1": d.get("sash_main_1"),
+                        "sash_center_0": d.get("sash_center_0"),
+                    }
             except Exception:
                 pass
         if not self.projects:
             self.projects.append(cur)
         if not self.active_project or self.active_project not in self.projects:
             self.active_project = self.projects[0]
-        self._save_config()
+
+        if self._saved_layout.get("geometry"):
+            try:
+                self.geometry(self._saved_layout["geometry"])
+            except Exception:
+                pass
+        if self._saved_layout.get("zoomed"):
+            try:
+                self.state("zoomed")
+            except Exception:
+                pass
+
         self._render_project_tabs()
         self.reload_project()
+        self.after(150, self._restore_sashes)
+
+    def _restore_sashes(self):
+        self.update_idletasks()
+        try:
+            s0 = self._saved_layout.get("sash_main_0")
+            s1 = self._saved_layout.get("sash_main_1")
+            sc = self._saved_layout.get("sash_center_0")
+            if isinstance(s0, int) and s0 > 120:
+                self.main_paned.sash_place(0, s0, 0)
+            if isinstance(s1, int) and s1 > 300:
+                self.main_paned.sash_place(1, s1, 0)
+            if isinstance(sc, int) and sc > 150:
+                self.center_paned.sash_place(0, 0, sc)
+        except Exception:
+            pass
 
     def _save_config(self):
         try:
+            data = {
+                "projects": self.projects,
+                "active": self.active_project,
+                "auto_apply": self.auto_apply_var.get(),
+                "search_case": self.search_case_var.get(),
+                "search_whole": self.search_whole_var.get(),
+                "smart_search": self.smart_search_var.get(),
+                "geometry": self._saved_layout.get("geometry"),
+                "zoomed": self._saved_layout.get("zoomed", False),
+                "sash_main_0": self._saved_layout.get("sash_main_0"),
+                "sash_main_1": self._saved_layout.get("sash_main_1"),
+                "sash_center_0": self._saved_layout.get("sash_center_0"),
+            }
+            if self.winfo_width() > 300:
+                is_zoomed = (self.state() == "zoomed")
+                data["zoomed"] = is_zoomed
+                if not is_zoomed:
+                    data["geometry"] = self.geometry()
+                data["sash_main_0"] = self.main_paned.sash_coord(0)[0]
+                data["sash_main_1"] = self.main_paned.sash_coord(1)[0]
+                data["sash_center_0"] = self.center_paned.sash_coord(0)[1]
+                self._saved_layout.update({k: data[k] for k in ("geometry", "zoomed", "sash_main_0", "sash_main_1", "sash_center_0")})
+
             with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-                json.dump({"projects": self.projects, "active": self.active_project}, f, ensure_ascii=False, indent=2)
+                json.dump(data, f, ensure_ascii=False, indent=2)
         except Exception:
             pass
+
+    def _on_close(self):
+        self._save_config()
+        self.destroy()
 
     def _render_project_tabs(self):
         for w in self.tabs_container.winfo_children():
@@ -1137,8 +1373,8 @@ class AIBridgeApp(tk.Tk):
         else:
             all_defs = [d for blk in extract_code_blocks_from_text(raw_clip) for d in extract_definitions_from_snippet(blk)]
             if not all_defs:
-                self.clear_log()
-                self.log_write("❌ В буфере нет ни блоков SEARCH/REPLACE, ни классов/функций.\n", "log_err")
+                now_t = datetime.now().strftime("%H:%M:%S")
+                self.log_write(f"\n🕒 [{now_t}] ❌ В буфере нет ни блоков SEARCH/REPLACE, ни классов/функций.\n", "log_err")
                 return
             log_entries.append(("🧠 УМНАЯ ЗАМЕНА ЦЕЛЫХ КЛАССОВ / ФУНКЦИЙ\n", "log_head"))
             for idx, d in enumerate(all_defs, 1):
@@ -1180,8 +1416,10 @@ class AIBridgeApp(tk.Tk):
         if self.modified_files:
             self._append_to_changes_file(applied, failed)
 
-        self.clear_log()
-        self.log_write(f"📊 ИТОГ: Изменено: {applied} | Уже были: {already} | Ошибок: {failed} | Записано в {CHANGES_LOG_FILE}\n", "log_head")
+        now_t = datetime.now().strftime("%H:%M:%S")
+        if self.log_box.get("1.0", tk.END).strip():
+            self.log_write("\n" + "═" * 70 + "\n", "log_head")
+        self.log_write(f"🕒 [{now_t}] 📊 ИТОГ: Изменено: {applied} | Уже были: {already} | Ошибок: {failed} | Записано в {CHANGES_LOG_FILE}\n", "log_head")
         self.log_write(f"🟢 Измененные файлы: {', '.join(sorted(self.modified_files)) or 'нет'}\n", "log_ok")
         if failed_files:
             self.log_write(f"🔴 Файлы с ошибками: {', '.join(sorted(failed_files))}\n", "log_err")
