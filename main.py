@@ -314,17 +314,7 @@ class AIBridgeApp(tk.Tk):
         self.sticky_target_line = None
         self._code_start_ed_line = 1
         self._saved_layout = {}
-        self._processed_signatures = set()
-        self._processed_signatures = set()
-        self._processed_signatures = set()
-        self._processed_signatures = set()
-        self._processed_signatures = set()
-        self._processed_signatures = set()
-        self._processed_signatures = set()
-        self._processed_signatures = set()
-        self._processed_signatures = set()
-        self._processed_signatures = set()
-        self._processed_signatures = set()
+        self._layout_restored = False
         self._processed_signatures = set()
 
         self._setup_styles()
@@ -530,7 +520,7 @@ class AIBridgeApp(tk.Tk):
 
         # --- КОЛОНКА 1 (СЛЕВА): ОБОЗРЕВАТЕЛЬ РЕШЕНИЙ VISUAL STUDIO ---
         left_frame = tk.Frame(main_paned, bg="#1f1f22")
-        main_paned.add(left_frame, minsize=250, width=310)
+        main_paned.add(left_frame, minsize=180, width=290, stretch="never")
 
         tk.Label(left_frame, text="Обозреватель решений", bg="#2d2d30", fg="#dcdcdc", font=("Segoe UI", 9, "bold"), anchor="w", padx=10, pady=6).pack(side=tk.TOP, fill=tk.X)
 
@@ -561,11 +551,11 @@ class AIBridgeApp(tk.Tk):
         # --- КОЛОНКА 2 (ЦЕНТР): РЕДАКТОР КОДА С ПОДСВЕТКОЙ VS + НИЖНИЙ ЛОГ ---
         center_paned = tk.PanedWindow(main_paned, orient=tk.VERTICAL, bg="#1e1e1e", sashwidth=5, bd=0)
         self.center_paned = center_paned
-        main_paned.add(center_paned, minsize=450, width=780)
+        main_paned.add(center_paned, minsize=400, width=830, stretch="always")
         center_paned.bind("<ButtonRelease-1>", lambda e: self.after(60, self._save_config))
 
         editor_frame = tk.Frame(center_paned, bg="#1e1e1e")
-        center_paned.add(editor_frame, minsize=260, height=520)
+        center_paned.add(editor_frame, minsize=240, height=540, stretch="always")
 
         ed_top = tk.Frame(editor_frame, bg="#252526")
         ed_top.pack(side=tk.TOP, fill=tk.X)
@@ -628,7 +618,7 @@ class AIBridgeApp(tk.Tk):
 
         # Нижняя панель логов
         log_frame = tk.Frame(center_paned, bg="#181818")
-        center_paned.add(log_frame, minsize=130, height=210)
+        center_paned.add(log_frame, minsize=110, height=210, stretch="never")
 
         log_top = tk.Frame(log_frame, bg="#2d2d2d")
         log_top.pack(side=tk.TOP, fill=tk.X)
@@ -649,7 +639,7 @@ class AIBridgeApp(tk.Tk):
 
         # --- КОЛОНКА 3 (СПРАВА): ПОИСК ПО КЛАССАМ (ВЫВОДЯТСЯ ТОЛЬКО КЛАССЫ СО СЛОВОМ) ---
         right_frame = tk.Frame(main_paned, bg="#252526")
-        main_paned.add(right_frame, minsize=260, width=340)
+        main_paned.add(right_frame, minsize=180, width=320, stretch="never")
 
         tk.Label(right_frame, text="🔍 ПОИСК ПО КЛАССАМ", bg="#2d2d30", fg="#4ec9b0", font=("Segoe UI", 9, "bold"), anchor="w", padx=10, pady=6).pack(side=tk.TOP, fill=tk.X)
 
@@ -1303,9 +1293,9 @@ class AIBridgeApp(tk.Tk):
                     self._saved_layout = {
                         "geometry": d.get("geometry"),
                         "zoomed": d.get("zoomed", False),
-                        "sash_main_0": d.get("sash_main_0"),
-                        "sash_main_1": d.get("sash_main_1"),
-                        "sash_center_0": d.get("sash_center_0"),
+                        "left_width": d.get("left_width", 290),
+                        "right_width": d.get("right_width", 320),
+                        "log_height": d.get("log_height", 210),
                     }
             except Exception:
                 pass
@@ -1327,20 +1317,22 @@ class AIBridgeApp(tk.Tk):
 
         self._render_project_tabs()
         self.reload_project()
-        self.after(150, self._restore_sashes)
+        self.after(120, self._restore_sashes)
+        self.after(400, self._restore_sashes)
 
     def _restore_sashes(self):
         self.update_idletasks()
         try:
-            s0 = self._saved_layout.get("sash_main_0")
-            s1 = self._saved_layout.get("sash_main_1")
-            sc = self._saved_layout.get("sash_center_0")
-            if isinstance(s0, int) and s0 > 120:
-                self.main_paned.sash_place(0, s0, 0)
-            if isinstance(s1, int) and s1 > 300:
-                self.main_paned.sash_place(1, s1, 0)
-            if isinstance(sc, int) and sc > 150:
-                self.center_paned.sash_place(0, 0, sc)
+            total_w = self.main_paned.winfo_width()
+            total_h = self.center_paned.winfo_height()
+            if total_w > 500 and total_h > 300:
+                lw = max(180, min(int(self._saved_layout.get("left_width") or 290), total_w - 500))
+                rw = max(180, min(int(self._saved_layout.get("right_width") or 320), total_w - lw - 350))
+                lh = max(110, min(int(self._saved_layout.get("log_height") or 210), total_h - 200))
+                self.main_paned.sash_place(0, lw, 0)
+                self.main_paned.sash_place(1, total_w - rw, 0)
+                self.center_paned.sash_place(0, 0, total_h - lh)
+                self._layout_restored = True
         except Exception:
             pass
 
@@ -1355,19 +1347,24 @@ class AIBridgeApp(tk.Tk):
                 "smart_search": self.smart_search_var.get(),
                 "geometry": self._saved_layout.get("geometry"),
                 "zoomed": self._saved_layout.get("zoomed", False),
-                "sash_main_0": self._saved_layout.get("sash_main_0"),
-                "sash_main_1": self._saved_layout.get("sash_main_1"),
-                "sash_center_0": self._saved_layout.get("sash_center_0"),
+                "left_width": self._saved_layout.get("left_width", 290),
+                "right_width": self._saved_layout.get("right_width", 320),
+                "log_height": self._saved_layout.get("log_height", 210),
             }
-            if self.winfo_width() > 300:
+            if self._layout_restored and self.winfo_width() > 500:
                 is_zoomed = (self.state() == "zoomed")
                 data["zoomed"] = is_zoomed
                 if not is_zoomed:
                     data["geometry"] = self.geometry()
-                data["sash_main_0"] = self.main_paned.sash_coord(0)[0]
-                data["sash_main_1"] = self.main_paned.sash_coord(1)[0]
-                data["sash_center_0"] = self.center_paned.sash_coord(0)[1]
-                self._saved_layout.update({k: data[k] for k in ("geometry", "zoomed", "sash_main_0", "sash_main_1", "sash_center_0")})
+                total_w = self.main_paned.winfo_width()
+                total_h = self.center_paned.winfo_height()
+                s0 = self.main_paned.sash_coord(0)[0]
+                s1 = self.main_paned.sash_coord(1)[0]
+                sc = self.center_paned.sash_coord(0)[1]
+                data["left_width"] = max(180, s0)
+                data["right_width"] = max(180, total_w - s1)
+                data["log_height"] = max(110, total_h - sc)
+                self._saved_layout.update({k: data[k] for k in ("geometry", "zoomed", "left_width", "right_width", "log_height")})
 
             with open(CONFIG_FILE, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
@@ -1795,17 +1792,6 @@ class AIBridgeApp(tk.Tk):
         self.modified_files.clear()
         self.modified_methods.clear()
         self.file_diffs.clear()
-        self._processed_signatures.clear()
-        self._processed_signatures.clear()
-        self._processed_signatures.clear()
-        self._processed_signatures.clear()
-        self._processed_signatures.clear()
-        self._processed_signatures.clear()
-        self._processed_signatures.clear()
-        self._processed_signatures.clear()
-        self._processed_signatures.clear()
-        self._processed_signatures.clear()
-        self._processed_signatures.clear()
         self._processed_signatures.clear()
         self.reload_project()
         self.log_write(f"\n↩️ ОТКАТ: возвращено файлов: {cnt} шт.\n", "log_info")
