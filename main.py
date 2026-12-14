@@ -2,8 +2,11 @@ import os
 import re
 import ast
 import json
+import sys
 from datetime import datetime
 import threading
+import subprocess
+import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
@@ -15,116 +18,236 @@ IGNORE_DIRS = {'.git', '.venv', 'venv', '__pycache__', '.idea', '.vscode', '.vs'
 CODE_EXTS = ('.py', '.cs', '.cshtml', '.razor', '.xaml', '.csproj', '.xml', '.cpp', '.h', '.hpp', '.java', '.js', '.ts', '.tsx', '.jsx', '.html', '.css', '.scss', '.json', '.sql', '.md')
 MAX_FILE_SIZE = 350_000  # Не читаем огромные минифицированные бандлы
 
-AI_CHEATSHEET = """===================================================================
-🤖 ШПАРГАЛКА-ИНСТРУКЦИЯ ДЛЯ ИИ (СКОПИРУЙ И ВСТАВЬ В AI STUDIO)
-===================================================================
-Начиная с этого момента, НЕ пиши файлы целиком (если не прошу).
-ОБЯЗАТЕЛЬНО оборачивай КАЖДЫЙ блок SEARCH/REPLACE в тройные кавычки (```код```), чтобы Markdown не ломал разметку!
-
-(новые строчки кода)
-=======
-(новые строчки кода)
->>>>>>> REPLACE
-```
-СПОСОБ Б (Умная замена целого класса / функции):
-=======
-• Создать новый файл: оставь блок между SEARCH и ======= пустым.
-• Удалить код: оставь блок между ======= и REPLACE пустым.
-
-СПОСОБ Б (Умная замена целого класса / функции):
-
-=======
-СПОСОБ Б (Умная замена целого класса / функции):
-Просто напиши обновленный класс (class Name...) или функцию (def name...) целиком в блоке кода — программа сама найдет нужный файл проекта и заменит этот класс!
-===================================================================
-Мое задание: """
-
-BROWSER_JS_SCRIPT = """// ==UserScript==
+BROWSER_JS_SCRIPT = r"""// ==UserScript==
 // @name         AI Studio -> AutoReplacer Bridge
 // @namespace    http://tampermonkey.net/
-// @version      1.2
-// @description  Автоматически отправляет блоки SEARCH/REPLACE из Google AI Studio напрямую в программу AI Bridge
+// @version      3.3
+// @description  Авто-мост из Google AI Studio в AI Studio Bridge (без ложных кликов по меню!)
 // @match        https://aistudio.google.com/*
-// @grant        none
+// @grant        GM_xmlhttpRequest
+// @grant        GM_setClipboard
+// @connect      127.0.0.1
+// @connect      localhost
 // ==/UserScript==
 
 (function() {
     'use strict';
-    let lastSentHash = "";
+    let lastSentSig = "";
     let idleTimer = null;
+    const expandedTurns = new WeakSet();
 
     function showToast(msg, color = "#0e639c") {
         let t = document.createElement("div");
         t.textContent = msg;
-        t.style = `position:fixed;bottom:65px;right:20px;background:${color};color:#fff;padding:10px 18px;border-radius:8px;font-family:sans-serif;font-size:13px;font-weight:bold;z-index:999999;box-shadow:0 4px 12px rgba(0,0,0,0.4);transition:opacity 0.3s;`;
+        t.style = `position:fixed;bottom:65px;right:20px;background:${color};color:#fff;padding:10px 18px;border-radius:8px;font-family:sans-serif;font-size:13px;font-weight:bold;z-index:999999;box-shadow:0 4px 12px rgba(0,0,0,0.4);`;
         document.body.appendChild(t);
         setTimeout(() => t.remove(), 3500);
     }
 
-    function pushToApp(force = false) {
-        const turns = Array.from(document.querySelectorAll("ms-chat-turn"));
-        if (!turns.length) return;
-        const sLineRx = /^[ \\t]*<{5,12}[ \\t]*SEARCH[ \\t]*$/gm;
-        const rLineRx = /^[ \\t]*>{5,12}[ \\t]*REPLACE[ \\t]*$/gm;
-        let fullText = "";
-        for (let i = turns.length - 1; i >= 0; i--) {
-            const txt = (turns[i].innerText || "").replace(/\\r\\n/g, "\\n");
-            if (/^[ \\t]*<{5,12}[ \\t]*SEARCH[ \\t]*$/m.test(txt)) {
-                fullText = txt;
-                break;
+    function isModelStillGenerating() {
+        const stopBtn = document.querySelector(
+            'button[aria-label*="Stop" i], button[aria-label*="Cancel" i], button[aria-label*="Остановить" i], ms-run-button .stoppable, ms-run-button button.stop'
+        );
+        return Boolean(stopBtn && stopBtn.offsetParent !== null);
+    }
+
+    function getLatestModelTurn() {
+        const selectors = [
+            "ms-chat-turn",
+            "[data-turn-role='model']",
+            ".chat-turn-container"
+        ];
+        for (const sel of selectors) {
+            const els = Array.from(document.querySelectorAll(sel));
+            for (let i = els.length - 1; i >= 0; i--) {
+                const txt = (els[i].textContent || "").trim();
+                if (txt.length > 5 && !els[i].querySelector("textarea")) {
+                    return els[i];
+                }
             }
         }
+        return null;
+    }
+
+    function isBlockCollapsed(blk) {
+        const pre = blk.querySelector("pre, code");
+        if (!pre) return true;
+        if (pre.offsetParent === null || pre.clientHeight < 5) return true;
+        return false;
+    }
+
+    function expandCollapsedCodeBlocks(turnEl) {
+        if (!turnEl) return 0;
+        let clicked = 0;
+
+        // Ищем СТРОГО теги ms-code-block, не трогая кнопки меню чата (⋮)
+        const codeBlocks = turnEl.querySelectorAll("ms-code-block");
+        for (const blk of codeBlocks) {
+            if (!isBlockCollapsed(blk)) continue;
+
+            const btns = Array.from(blk.querySelectorAll("button"));
+            for (const b of btns) {
+                // Никогда не нажимаем кнопки с выпадающим меню (⋮)
+                if (b.hasAttribute("aria-haspopup") || b.classList.contains("mat-mdc-menu-trigger")) continue;
+
+                const label = ((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")).toLowerCase();
+                if (
+                    label.includes("more_vert") ||
+                    label.includes("download") ||
+                    label.includes("copy") ||
+                    label.includes("run") ||
+                    label.includes("play") ||
+                    label.includes("скачат") ||
+                    label.includes("копир")
+                ) continue;
+
+                if (
+                    label.includes("expand") ||
+                    label.includes("arrow_down") ||
+                    label.includes("expand_more") ||
+                    label.includes("chevron") ||
+                    label.includes("разверн")
+                ) {
+                    b.click();
+                    clicked++;
+                    break;
+                }
+            }
+        }
+        return clicked;
+    }
+
+    function extractTextSmart(turnEl) {
+        if (!turnEl) return "";
+        const chunks = [];
+        const walker = document.createTreeWalker(turnEl, NodeFilter.SHOW_ELEMENT);
+        let node;
+        while ((node = walker.nextNode())) {
+            if (node.tagName === "PRE") {
+                chunks.push((node.textContent || "").replace(/\r\n/g, "\n"));
+            } else if (/^(P|H1|H2|H3|H4|DIV|SPAN)$/.test(node.tagName) && node.children.length <= 2) {
+                const t = (node.innerText || node.textContent || "").trim();
+                if (/^FILE\s*:/i.test(t) && t.length < 250) chunks.push(t);
+            }
+        }
+        const combined = chunks.join("\n\n");
+        const sLineTest = /^[ \t]*<{5,12}[ \t]*SEARCH[ \t]*$/m;
+        if (sLineTest.test(combined)) return combined;
+
+        const visText = (turnEl.innerText || "").replace(/\r\n/g, "\n");
+        if (sLineTest.test(visText)) return visText;
+
+        const rawText = (turnEl.textContent || "").replace(/\r\n/g, "\n");
+        return sLineTest.test(rawText) ? rawText : "";
+    }
+
+    function computeBlocksSignature(text) {
+        const rx = /^[ \t]*<{5,12}[ \t]*SEARCH[ \t]*\n([\s\S]*?)^[ \t]*={5,12}[ \t]*\n([\s\S]*?)^[ \t]*>{5,12}[ \t]*REPLACE[ \t]*$/gm;
+        const parts = [];
+        let m;
+        while ((m = rx.exec(text)) !== null) {
+            parts.push(m[1].trim() + ":::" + m[2].trim());
+        }
+        return parts.join("|||");
+    }
+
+    function fallbackClipboard(payload, blockCount) {
+        if (typeof GM_setClipboard === "function") {
+            try {
+                GM_setClipboard(payload, "text");
+                showToast(`⚡ Отправлено через буфер (${blockCount} блок.)!`, "#2ea043");
+                return;
+            } catch (e) {}
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(payload).then(() => {
+                showToast(`⚡ Отправлено через буфер (${blockCount} блок.)!`, "#2ea043");
+            }).catch(() => {});
+        }
+    }
+
+    function pushToApp(force = false, alreadyExpanded = false) {
+        if (!force && isModelStillGenerating()) return;
+
+        const latestTurn = getLatestModelTurn();
+        if (!latestTurn) return;
+
+        // Раскрываем свернутые ms-code-block ТОЛЬКО 1 раз для каждого ответа (или по кнопке force)
+        if (!alreadyExpanded && (force || !expandedTurns.has(latestTurn))) {
+            expandedTurns.add(latestTurn);
+            const openedNow = expandCollapsedCodeBlocks(latestTurn);
+            if (openedNow > 0) {
+                if (force) showToast(`📂 Раскрываю блоки кода (${openedNow} шт.)...`, "#0e639c");
+                setTimeout(() => pushToApp(force, true), 500);
+                return;
+            }
+        }
+
+        let fullText = extractTextSmart(latestTurn);
         if (!fullText) {
-            if (force) showToast("⚠️ В ответах не найдено блоков SEARCH/REPLACE", "#a86e20");
+            if (force) showToast("⚠️ В последнем ответе не найдено блоков SEARCH/REPLACE", "#a86e20");
             return;
         }
-        const sMatches = [...fullText.matchAll(sLineRx)];
-        const rMatches = [...fullText.matchAll(rLineRx)];
+
+        const sMatches = [...fullText.matchAll(/^[ \t]*<{5,12}[ \t]*SEARCH[ \t]*$/gm)];
+        const rMatches = [...fullText.matchAll(/^[ \t]*>{5,12}[ \t]*REPLACE[ \t]*$/gm)];
+
         if (rMatches.length === 0) {
             if (force) showToast("⏳ ИИ ещё печатает первый блок...", "#a86e20");
             return;
         }
+
         const lastS = sMatches[sMatches.length - 1].index;
         const lastR = rMatches[rMatches.length - 1].index;
         if (!force && (rMatches.length < sMatches.length || lastR < lastS)) return;
-        if (!force && fullText === lastSentHash) return;
-        lastSentHash = fullText;
 
-        const payload = force ? (fullText + `\\n<!-- push_${Date.now()} -->`) : fullText;
-        const ta = document.createElement("textarea");
-        ta.value = payload;
-        ta.style.position = "fixed";
-        ta.style.left = "-9999px";
-        document.body.appendChild(ta);
-        ta.focus();
-        ta.select();
-        const ok = document.execCommand("copy");
-        ta.remove();
-        if (ok) {
-            showToast(`⚡ Отправлено в AI Bridge (${rMatches.length} блок.)!`, "#2ea043");
-        } else if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(payload).then(() => {
-                showToast(`⚡ Отправлено в AI Bridge (${rMatches.length} блок.)!`, "#2ea043");
+        const sig = computeBlocksSignature(fullText);
+        if (!sig) return;
+        if (!force && sig === lastSentSig) return;
+        lastSentSig = sig;
+
+        const payload = force ? (fullText + `\n<!-- push_${Date.now()} -->`) : fullText;
+
+        if (typeof GM_xmlhttpRequest === "function") {
+            GM_xmlhttpRequest({
+                method: "POST",
+                url: "http://127.0.0.1:17321/apply",
+                headers: { "Content-Type": "text/plain;charset=utf-8" },
+                data: payload,
+                timeout: 5000,
+                onload: () => showToast(`⚡ Отправлено в AI Bridge (${rMatches.length} блок.)!`, "#2ea043"),
+                onerror: () => fallbackClipboard(payload, rMatches.length),
+                ontimeout: () => fallbackClipboard(payload, rMatches.length)
             });
+        } else {
+            fallbackClipboard(payload, rMatches.length);
         }
     }
 
-    // Добавляем удобную кнопку в правый нижний угол AI Studio
+    setTimeout(() => {
+        const t = getLatestModelTurn();
+        if (t) {
+            expandedTurns.add(t);
+            const initText = extractTextSmart(t);
+            if (initText) lastSentSig = computeBlocksSignature(initText);
+        }
+    }, 1500);
+
     const oldBtn = document.getElementById("ai-bridge-push-btn");
     if (oldBtn) oldBtn.remove();
     const btn = document.createElement("button");
     btn.id = "ai-bridge-push-btn";
     btn.textContent = "⚡ Отправить в AI Bridge";
     btn.style = "position:fixed;bottom:18px;right:20px;background:#0e639c;color:#fff;border:none;padding:9px 16px;border-radius:8px;font-family:sans-serif;font-size:13px;font-weight:bold;cursor:pointer;z-index:999999;box-shadow:0 4px 12px rgba(0,0,0,0.4);";
-    btn.onclick = () => pushToApp(true);
+    btn.onclick = () => pushToApp(true, false);
     document.body.appendChild(btn);
 
     const observer = new MutationObserver(() => {
         clearTimeout(idleTimer);
-        idleTimer = setTimeout(() => pushToApp(false), 1200);
+        idleTimer = setTimeout(() => pushToApp(false, false), 1800);
     });
     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
-    showToast("🟢 Мост с AI Bridge активирован!");
+    showToast("🟢 Авто-мост AI Bridge v3.3 активен!");
 })();"""
 
 BROWSER_JS_GUIDE = f"""===========================================================================
@@ -168,17 +291,58 @@ BROWSER_JS_GUIDE = f"""=========================================================
 {BROWSER_JS_SCRIPT}
 """
 
-def find_indent_block_end(lines: list[str], start_idx: int) -> int:
-    base_indent = len(lines[start_idx]) - len(lines[start_idx].lstrip())
-    last_valid = start_idx
-    for i in range(start_idx + 1, len(lines)):
-        if not lines[i].strip():
-            continue
-        if (len(lines[i]) - len(lines[i].lstrip())) <= base_indent:
-            break
-        last_valid = i
-    return last_valid + 1
+_S_TAG = "<" * 7 + " SEARCH"
+_D_TAG = "=" * 7
+_R_TAG = ">" * 7 + " REPLACE"
+_BT = "`" * 3
 
+_S_TAG = "<" * 7 + " SEARCH"
+_D_TAG = "=" * 7
+_R_TAG = ">" * 7 + " REPLACE"
+_BT = "`" * 3
+
+AI_CHEATSHEET = f"""-------------------------------------------------------------------
+🤖 СТРОГИЕ ПРАВИЛА ОТВЕТА (ТОЛЬКО КОД — БЕЗ РУССКОГО ТЕКСТА И ОБЪЯСНЕНИЙ!)
+-------------------------------------------------------------------
+1. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО писать любой текст и объяснения на русском или английском языке вне блоков кода!
+   НЕ пиши приветствий, вступлений, описаний того, что ты сделал, и выводов.
+   Если мне понадобится объяснение — я сам попрошу его следующим сообщением.
+2. Твой ответ должен состоять ТОЛЬКО из блоков кода {_BT}...{_BT} (ноль слов до, между и после блоков).
+3. ОБЯЗАТЕЛЬНО оборачивай КАЖДЫЙ блок в тройные кавычки ({_BT}код{_BT}) и первой
+   строкой внутри блока указывай точный путь FILE: путь/к/файлу (без HTML-комментариев вокруг FILE:):
+
+{_BT}csharp
+FILE: путь/к/файлу.cs
+{_S_TAG}
+(точные старые строчки кода из файла)
+{_D_TAG}
+(новые строчки кода)
+{_R_TAG}
+{_BT}
+
+4. ВАЖНО ПРИ РАБОТЕ С КАРТОЙ ПРОЕКТА (если полный код файла тебе не был показан):
+• Чтобы заменить метод из карты проекта: напиши в SEARCH только его 1 строку-сигнатуру из карты
+  (например: public async Task<IActionResult> Index()), а в REPLACE — новый метод целиком с телом {{ ... }}.
+• Чтобы создать новый файл ИЛИ полностью перезаписать существующий .cshtml / .cs файл (код которого не был показан):
+  оставь блок между SEARCH и {_D_TAG} ПУСТЫМ!
+• Чтобы удалить код: оставь блок между {_D_TAG} и REPLACE пустым.
+-------------------------------------------------------------------
+Мое задание: """
+
+def find_indent_block_end(lines: list[str], start_idx: int) -> int:
+    if start_idx >= len(lines):
+        return len(lines)
+    base_indent = len(lines[start_idx]) - len(lines[start_idx].lstrip())
+    end_idx = start_idx + 1
+    for i in range(start_idx + 1, len(lines)):
+        stripped = lines[i].strip()
+        if not stripped or stripped.startswith('#'):
+            continue
+        cur_indent = len(lines[i]) - len(lines[i].lstrip())
+        if cur_indent <= base_indent:
+            break
+        end_idx = i + 1
+    return end_idx
 
 def find_brace_block_end(lines: list[str], start_idx: int) -> int:
     depth = 0
@@ -316,15 +480,25 @@ class AIBridgeApp(tk.Tk):
         self._saved_layout = {}
         self._layout_restored = False
         self._processed_signatures = set()
+        self.run_proc = None
+        self.build_errors = []
+        self._seen_err_keys = set()
+        self._opened_run_url = False
+        self.selected_context_var = tk.StringVar(value="")
+        self.mig_name_var = tk.StringVar(value="")
+        self._saved_contexts = {}
 
         self._setup_styles()
         self._build_ui()
         self._load_config()
 
-        # Автосохранение галочек при любом переключении
+        # Автосохранение галочек и выбранного DbContext при любом переключении
         for var in (self.auto_apply_var, self.search_case_var, self.search_whole_var, self.smart_search_var):
             var.trace_add("write", lambda *_: self._save_config())
+        self.selected_context_var.trace_add("write", lambda *_: self._on_context_changed())
 
+        self._resize_after_id = None
+        self.bind("<Configure>", self._on_window_configure)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._last_seen_clipboard = self.get_clipboard()
         self._start_browser_bridge_server()
@@ -350,6 +524,7 @@ class AIBridgeApp(tk.Tk):
             def _send_cors(self, code=200):
                 self.send_response(code)
                 self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Allow-Private-Network", "true")
                 self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
                 self.send_header("Access-Control-Allow-Headers", "Content-Type")
                 self.end_headers()
@@ -383,8 +558,14 @@ class AIBridgeApp(tk.Tk):
     def _apply_from_browser_push(self, text: str):
         if not self.auto_apply_var.get():
             return
-        self.set_clipboard(text)
-        self.apply_from_clipboard()
+        norm = text.replace('\r\n', '\n')
+        sig = self._get_blocks_signature(norm)
+        is_manual_push = "<!-- push_" in norm
+        if sig and not is_manual_push and sig in self._processed_signatures:
+            return
+        if sig:
+            self._processed_signatures.add(sig)
+        self.apply_from_clipboard(is_auto=True, direct_text=text)
         if self.modified_files:
             self.bell()
             self.status_var.set("🌐 [НАПРЯМУЮ ИЗ БРАУЗЕРА] " + self.status_var.get())
@@ -469,7 +650,7 @@ class AIBridgeApp(tk.Tk):
             if clip and clip != self._last_seen_clipboard:
                 self._last_seen_clipboard = clip
                 norm = clip.replace('\r\n', '\n')
-                if "ШПАРГАЛКА-ИНСТРУКЦИЯ ДЛЯ ИИ" not in norm:
+                if "СТРОГИЕ ПРАВИЛА ОТВЕТА" not in norm and "(точные старые строчки кода из файла)" not in norm:
                     sig = self._get_blocks_signature(norm)
                     # Применяем ТОЛЬКО если такой набор блоков ещё не применялся!
                     if sig and sig not in self._processed_signatures:
@@ -498,6 +679,7 @@ class AIBridgeApp(tk.Tk):
 
         # 2. ПАНЕЛЬ КНОПОК
         toolbar = tk.Frame(self, bg="#252526", pady=7, padx=10)
+        self.toolbar = toolbar
         toolbar.pack(side=tk.TOP, fill=tk.X)
         bs = {"relief": tk.FLAT, "font": ("Segoe UI", 9, "bold"), "padx": 10, "pady": 5, "cursor": "hand2"}
 
@@ -510,13 +692,29 @@ class AIBridgeApp(tk.Tk):
         tk.Button(toolbar, text="📜 Файл изменений", bg="#8a5a19", fg="white", activebackground="#a86e20", command=self.open_changes_log_here, **bs).pack(side=tk.LEFT, padx=4)
         tk.Button(toolbar, text="↗️ Открыть лог в Windows", bg="#4e4e52", fg="white", activebackground="#636368", command=self.open_changes_log_external, **bs).pack(side=tk.LEFT, padx=4)
         tk.Button(toolbar, text="↩️ Undo", bg="#6e3630", fg="#ffcccc", activebackground="#8a443c", command=self.undo_last_apply, **bs).pack(side=tk.LEFT, padx=4)
+        tk.Button(toolbar, text="🔨 Сборка", bg="#5c5218", fg="#fff3b0", activebackground="#786b20", command=self.build_project, **bs).pack(side=tk.LEFT, padx=(8, 3))
+        tk.Button(toolbar, text="▶️ Запуск", bg="#1e6f3d", fg="#ffffff", activebackground="#278f4f", command=self.run_project, **bs).pack(side=tk.LEFT, padx=3)
+        tk.Button(toolbar, text="⏹ Стоп", bg="#8c2323", fg="#ffffff", activebackground="#b02c2c", command=self.stop_project, **bs).pack(side=tk.LEFT, padx=3)
         tk.Button(toolbar, text="🔄 Обновить", bg="#333337", fg="#cccccc", activebackground="#44444a", command=self.reload_project, **bs).pack(side=tk.RIGHT, padx=4)
+
+        # 2.5 ПАНЕЛЬ EF CORE МИГРАЦИЙ (видна только для C# проектов с DbContext)
+        self.ef_bar = tk.Frame(self, bg="#1d242d", pady=5, padx=10)
+        tk.Label(self.ef_bar, text="🗄️ EF Core Контекст:", bg="#1d242d", fg="#4ec9b0", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT, padx=(0, 6))
+        self.ef_radios_frame = tk.Frame(self.ef_bar, bg="#1d242d")
+        self.ef_radios_frame.pack(side=tk.LEFT, padx=(0, 10))
+
+        tk.Label(self.ef_bar, text="Имя миграции (опц.):", bg="#1d242d", fg="#aaaaaa", font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=(6, 4))
+        tk.Entry(self.ef_bar, textvariable=self.mig_name_var, bg="#2d333b", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Consolas", 9), width=20).pack(side=tk.LEFT, ipady=3, padx=(0, 8))
+
+        ef_bs = {"relief": tk.FLAT, "font": ("Segoe UI", 8, "bold"), "padx": 10, "pady": 4, "cursor": "hand2"}
+        tk.Button(self.ef_bar, text="🗄️ Миграция + Update DB", bg="#1b6e78", fg="white", activebackground="#238c99", command=self.run_ef_migrate_and_update, **ef_bs).pack(side=tk.LEFT, padx=3)
+        tk.Button(self.ef_bar, text="⬆️ Только Update DB", bg="#33557a", fg="white", activebackground="#416c9c", command=self.run_ef_update_only, **ef_bs).pack(side=tk.LEFT, padx=3)
 
         # 3. ТРЕХКОЛОНОЧНАЯ ОБЛАСТЬ: [СЛЕВА ДЕРЕВО VS] | [ЦЕНТР КОД + ЛОГ СНИЗУ] | [СПРАВА ПОИСК ПО КЛАССАМ]
         main_paned = tk.PanedWindow(self, orient=tk.HORIZONTAL, bg="#1e1e1e", sashwidth=5, bd=0)
         self.main_paned = main_paned
         main_paned.pack(fill=tk.BOTH, expand=True)
-        main_paned.bind("<ButtonRelease-1>", lambda e: self.after(60, self._save_config))
+        main_paned.bind("<ButtonRelease-1>", lambda e: self.after(60, self._on_sash_dragged))
 
         # --- КОЛОНКА 1 (СЛЕВА): ОБОЗРЕВАТЕЛЬ РЕШЕНИЙ VISUAL STUDIO ---
         left_frame = tk.Frame(main_paned, bg="#1f1f22")
@@ -552,7 +750,7 @@ class AIBridgeApp(tk.Tk):
         center_paned = tk.PanedWindow(main_paned, orient=tk.VERTICAL, bg="#1e1e1e", sashwidth=5, bd=0)
         self.center_paned = center_paned
         main_paned.add(center_paned, minsize=400, width=830, stretch="always")
-        center_paned.bind("<ButtonRelease-1>", lambda e: self.after(60, self._save_config))
+        center_paned.bind("<ButtonRelease-1>", lambda e: self.after(60, self._on_sash_dragged))
 
         editor_frame = tk.Frame(center_paned, bg="#1e1e1e")
         center_paned.add(editor_frame, minsize=240, height=540, stretch="always")
@@ -616,18 +814,26 @@ class AIBridgeApp(tk.Tk):
         self.editor.tag_configure("syn_comment", foreground="#57a64a")  # Зеленые комментарии // и #
         self.editor.tag_configure("search_hit", background="#7a5b14", foreground="#ffffff")
 
-        # Нижняя панель логов
-        log_frame = tk.Frame(center_paned, bg="#181818")
-        center_paned.add(log_frame, minsize=110, height=210, stretch="never")
+        # Нижняя область: слева Лог/Консоль, справа Ошибки проекта (как в Visual Studio)
+        bottom_paned = tk.PanedWindow(center_paned, orient=tk.HORIZONTAL, bg="#1e1e1e", sashwidth=5, bd=0)
+        self.bottom_paned = bottom_paned
+        center_paned.add(bottom_paned, minsize=120, height=220, stretch="never")
+
+        # --- Слева снизу: Лог изменений и вывод консоли ---
+        log_frame = tk.Frame(bottom_paned, bg="#181818")
+        bottom_paned.add(log_frame, minsize=220, width=420, stretch="always")
 
         log_top = tk.Frame(log_frame, bg="#2d2d2d")
         log_top.pack(side=tk.TOP, fill=tk.X)
-        tk.Label(log_top, text="📊 ЛОГ ИЗМЕНЕНИЙ (Что изменилось / Причины ошибок) -> пишется в AI_CHANGES_LOG.md", bg="#2d2d2d", fg="#e0e0e0", font=("Segoe UI", 9, "bold"), padx=10, pady=4).pack(side=tk.LEFT)
-        tk.Button(log_top, text="🧹 Очистить", bg="#3a3d41", fg="#cccccc", relief=tk.FLAT, font=("Segoe UI", 8), padx=8, pady=2, command=self.clear_log, cursor="hand2").pack(side=tk.RIGHT, padx=6, pady=2)
+        tk.Label(log_top, text="📊 ЛОГ И КОНСОЛЬ", bg="#2d2d2d", fg="#e0e0e0", font=("Segoe UI", 9, "bold"), padx=8,
+                 pady=4).pack(side=tk.LEFT)
+        tk.Button(log_top, text="🧹", bg="#3a3d41", fg="#cccccc", relief=tk.FLAT, font=("Segoe UI", 8), padx=6, pady=2,
+                  command=self.clear_log, cursor="hand2").pack(side=tk.RIGHT, padx=4, pady=2)
 
         log_scroll = ttk.Scrollbar(log_frame)
         log_scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        self.log_box = tk.Text(log_frame, bg="#181818", fg="#cccccc", font=("Consolas", 9), relief=tk.FLAT, padx=10, pady=6, yscrollcommand=log_scroll.set, wrap=tk.WORD)
+        self.log_box = tk.Text(log_frame, bg="#181818", fg="#cccccc", font=("Consolas", 9), relief=tk.FLAT, padx=8,
+                               pady=6, yscrollcommand=log_scroll.set, wrap=tk.WORD)
         self.log_box.pack(fill=tk.BOTH, expand=True)
         log_scroll.config(command=self.log_box.yview)
 
@@ -636,6 +842,33 @@ class AIBridgeApp(tk.Tk):
         self.log_box.tag_configure("log_info", foreground="#9cdcfe")
         self.log_box.tag_configure("log_err", foreground="#f48771", font=("Consolas", 9, "bold"))
         self.log_box.tag_configure("log_reason", foreground="#dcdcaa")
+
+        # --- Справа снизу: Ошибки сборки/запуска (с полным описанием и копированием для ИИ) ---
+        err_frame = tk.Frame(bottom_paned, bg="#1a1414")
+        bottom_paned.add(err_frame, minsize=220, width=410, stretch="always")
+
+        err_top = tk.Frame(err_frame, bg="#3a1d1d")
+        err_top.pack(side=tk.TOP, fill=tk.X)
+        self.err_title_lbl = tk.Label(err_top, text="🔴 ОШИБКИ ПРОЕКТА (0)", bg="#3a1d1d", fg="#ffb3a7",
+                                      font=("Segoe UI", 9, "bold"), padx=8, pady=4)
+        self.err_title_lbl.pack(side=tk.LEFT)
+        tk.Button(err_top, text="🧹", bg="#4f2929", fg="#ffcccc", relief=tk.FLAT, font=("Segoe UI", 8), padx=6, pady=2,
+                  command=self.clear_errors, cursor="hand2").pack(side=tk.RIGHT, padx=(2, 4), pady=2)
+        tk.Button(err_top, text="📋 Копировать все ошибки (для ИИ)", bg="#9c2b2b", fg="white",
+                  activebackground="#bd3535", relief=tk.FLAT, font=("Segoe UI", 8, "bold"), padx=8, pady=2,
+                  command=self.copy_all_errors_for_ai, cursor="hand2").pack(side=tk.RIGHT, padx=4, pady=2)
+
+        err_scroll = ttk.Scrollbar(err_frame)
+        err_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.err_box = tk.Text(err_frame, bg="#1a1414", fg="#f0d0d0", font=("Consolas", 9), relief=tk.FLAT, padx=8,
+                               pady=6, yscrollcommand=err_scroll.set, wrap=tk.WORD)
+        self.err_box.pack(fill=tk.BOTH, expand=True)
+        err_scroll.config(command=self.err_box.yview)
+
+        self.err_box.tag_configure("err_code", foreground="#ff6b6b", font=("Consolas", 9, "bold"))
+        self.err_box.tag_configure("err_file", foreground="#4ec9b0", underline=True, font=("Consolas", 9, "bold"))
+        self.err_box.tag_configure("err_msg", foreground="#f4d0cc")
+        self.err_box.tag_configure("err_ok", foreground="#4ec9b0", font=("Consolas", 9, "bold"))
 
         # --- КОЛОНКА 3 (СПРАВА): ПОИСК ПО КЛАССАМ (ВЫВОДЯТСЯ ТОЛЬКО КЛАССЫ СО СЛОВОМ) ---
         right_frame = tk.Frame(main_paned, bg="#252526")
@@ -710,6 +943,7 @@ class AIBridgeApp(tk.Tk):
                         pass
         self.refresh_tree()
         self.run_class_search()
+        self._refresh_ef_contexts_bar()
 
     # ================= ПРАВАЯ ПАНЕЛЬ: ПОИСК ПО КЛАССАМ =================
     def schedule_class_search(self):
@@ -786,20 +1020,50 @@ class AIBridgeApp(tk.Tk):
         q_rx = self._build_search_regex(query)
         found_count = 0
 
-        for rel_path, classes in self.struct_cache.items():
-            content = self.files_cache.get(rel_path, "")
-            if q_rx and not q_rx.search(content) and not q_rx.search(rel_path):
-                continue
-            lines = content.split('\n')
+        for rel_path, content in self.files_cache.items():
             short_file = os.path.basename(rel_path)
+            name_matched = bool(q_rx and (q_rx.search(short_file) or q_rx.search(rel_path)))
+            content_matched = bool(q_rx and q_rx.search(content))
 
+            if q_rx and not name_matched and not content_matched:
+                continue
+
+            lines = content.split('\n')
+            classes = self.struct_cache.get(rel_path, [])
+            matched_any_class = False
+
+            # 1. Если запрос совпал с именем файла (например, Program.cs или Index.cshtml) — показываем сам файл
+            if name_matched:
+                file_hits = [
+                    (ln, lines[ln - 1].strip())
+                    for ln in range(1, len(lines) + 1)
+                    if q_rx.search(lines[ln - 1])
+                ]
+                first_ln = file_hits[0][0] if file_hits else 1
+                found_count += 1
+                f_node = self.search_tree.insert(
+                    "", tk.END,
+                    text=f"📄 {short_file} — {rel_path}",
+                    values=(rel_path, 1, len(lines), first_ln, short_file),
+                    open=False, tags=("cls_hit",)
+                )
+                for ln, snippet in file_hits[:15]:
+                    short_snip = snippet if len(snippet) <= 46 else snippet[:43] + "..."
+                    self.search_tree.insert(
+                        f_node, tk.END,
+                        text=f"🔗 стр. {ln}: {short_snip}",
+                        values=(rel_path, 1, len(lines), ln, short_file),
+                        tags=("cls_link",)
+                    )
+
+            # 2. Ищем совпадения по классам внутри файла
             for cls in classes:
                 cls_code = "\n".join(lines[cls['start'] - 1:cls['end']])
                 hit_lines = []
                 if not q_rx:
                     first_hit_ln = cls['start']
                 else:
-                    if not q_rx.search(cls['raw_name']) and not q_rx.search(cls_code):
+                    if not name_matched and not q_rx.search(cls['raw_name']) and not q_rx.search(cls_code):
                         continue
                     hit_lines = [
                         (ln, lines[ln - 1].strip())
@@ -808,17 +1072,16 @@ class AIBridgeApp(tk.Tk):
                     ]
                     first_hit_ln = hit_lines[0][0] if hit_lines else cls['start']
 
+                matched_any_class = True
                 found_count += 1
                 badge = f" ({len(hit_lines)} совп.)" if q_rx and hit_lines else ""
 
-                # Все классы по умолчанию СВЕРНУТЫ (open=False); клик открывает файл на 1-м совпадении
                 cls_node = self.search_tree.insert(
                     "", tk.END,
                     text=f"📦 {cls['raw_name']}{badge} — {short_file}",
                     values=(rel_path, cls['start'], cls['end'], first_hit_ln, cls['raw_name']),
                     open=False, tags=("cls_hit",)
                 )
-                # Строка файла внутри раскрытого класса (клик также открывает 1-е совпадение)
                 self.search_tree.insert(
                     cls_node, tk.END,
                     text=f"📄 {rel_path} (стр. {cls['start']}-{cls['end']})",
@@ -826,7 +1089,6 @@ class AIBridgeApp(tk.Tk):
                     tags=("cls_path",)
                 )
 
-                # Если ссылок больше 4 — прячем их в отдельный выпадающий список (свернут по умолчанию)
                 if hit_lines:
                     if len(hit_lines) > 4:
                         links_parent = self.search_tree.insert(
@@ -847,11 +1109,47 @@ class AIBridgeApp(tk.Tk):
                             tags=("cls_link",)
                         )
 
-        if query:
-            self.search_count_lbl.config(text=f"Найдено классов с «{query}»: {found_count} шт.", fg="#4ec9b0" if found_count else "#f48771")
-        else:
-            self.search_count_lbl.config(text=f"Все классы проекта: {found_count} шт. (введите слово или 2x клик)", fg="#999999")
+            # 3. Если слово найдено внутри файла без классов (Program.cs, .cshtml, .json) и имя файла ещё не выводилось
+            if q_rx and content_matched and not matched_any_class and not name_matched:
+                file_hits = [
+                    (ln, lines[ln - 1].strip())
+                    for ln in range(1, len(lines) + 1)
+                    if q_rx.search(lines[ln - 1])
+                ]
+                first_ln = file_hits[0][0] if file_hits else 1
+                found_count += 1
+                badge = f" ({len(file_hits)} совп.)" if file_hits else ""
+                f_node = self.search_tree.insert(
+                    "", tk.END,
+                    text=f"📄 {short_file}{badge} — {rel_path}",
+                    values=(rel_path, 1, len(lines), first_ln, short_file),
+                    open=False, tags=("cls_hit",)
+                )
+                links_parent = (
+                    self.search_tree.insert(
+                        f_node, tk.END,
+                        text=f"📂 Ссылки в файле ({len(file_hits)} шт.)",
+                        values=(rel_path, 1, len(lines), first_ln, short_file),
+                        open=False, tags=("cls_group",)
+                    )
+                    if len(file_hits) > 4 else f_node
+                )
+                for ln, snippet in file_hits:
+                    short_snip = snippet if len(snippet) <= 46 else snippet[:43] + "..."
+                    self.search_tree.insert(
+                        links_parent, tk.END,
+                        text=f"🔗 стр. {ln}: {short_snip}",
+                        values=(rel_path, 1, len(lines), ln, short_file),
+                        tags=("cls_link",)
+                    )
 
+        if query:
+            self.search_count_lbl.config(text=f"Найдено по «{query}»: {found_count} шт.",
+                                         fg="#4ec9b0" if found_count else "#f48771")
+        else:
+            self.search_count_lbl.config(text=f"Все классы проекта: {found_count} шт. (введите имя файла или слово)",
+                                         fg="#999999")
+            
     def on_search_class_click(self, event):
         sel = self.search_tree.selection()
         if not sel:
@@ -1290,6 +1588,7 @@ class AIBridgeApp(tk.Tk):
                     self.search_case_var.set(d.get("search_case", False))
                     self.search_whole_var.set(d.get("search_whole", False))
                     self.smart_search_var.set(d.get("smart_search", True))
+                    self._saved_contexts = d.get("selected_contexts", {})
                     self._saved_layout = {
                         "geometry": d.get("geometry"),
                         "zoomed": d.get("zoomed", False),
@@ -1320,15 +1619,39 @@ class AIBridgeApp(tk.Tk):
         self.after(120, self._restore_sashes)
         self.after(400, self._restore_sashes)
 
+    def _on_window_configure(self, event):
+        if event.widget is not self or not self._layout_restored:
+            return
+        if self._resize_after_id:
+            self.after_cancel(self._resize_after_id)
+        self._resize_after_id = self.after(90, self._restore_sashes)
+
+    def _on_sash_dragged(self):
+        """Запоминаем ширину/высоту панелей ТОЛЬКО когда пользователь сам двигает разделитель."""
+        if not self._layout_restored or self.winfo_width() <= 500:
+            return
+        try:
+            total_w = self.main_paned.winfo_width()
+            total_h = self.center_paned.winfo_height()
+            s0 = self.main_paned.sash_coord(0)[0]
+            s1 = self.main_paned.sash_coord(1)[0]
+            sc = self.center_paned.sash_coord(0)[1]
+            self._saved_layout["left_width"] = max(180, s0)
+            self._saved_layout["right_width"] = max(180, total_w - s1)
+            self._saved_layout["log_height"] = max(110, total_h - sc)
+            self._save_config()
+        except Exception:
+            pass
+
     def _restore_sashes(self):
         self.update_idletasks()
         try:
             total_w = self.main_paned.winfo_width()
             total_h = self.center_paned.winfo_height()
             if total_w > 500 and total_h > 300:
-                lw = max(180, min(int(self._saved_layout.get("left_width") or 290), total_w - 500))
-                rw = max(180, min(int(self._saved_layout.get("right_width") or 320), total_w - lw - 350))
-                lh = max(110, min(int(self._saved_layout.get("log_height") or 210), total_h - 200))
+                lw = max(180, min(int(self._saved_layout.get("left_width") or 290), total_w - 420))
+                rw = max(180, min(int(self._saved_layout.get("right_width") or 320), total_w - lw - 240))
+                lh = max(110, min(int(self._saved_layout.get("log_height") or 210), total_h - 180))
                 self.main_paned.sash_place(0, lw, 0)
                 self.main_paned.sash_place(1, total_w - rw, 0)
                 self.center_paned.sash_place(0, 0, total_h - lh)
@@ -1338,6 +1661,11 @@ class AIBridgeApp(tk.Tk):
 
     def _save_config(self):
         try:
+            if self._layout_restored and self.winfo_width() > 500:
+                is_zoomed = (self.state() == "zoomed")
+                self._saved_layout["zoomed"] = is_zoomed
+                if not is_zoomed:
+                    self._saved_layout["geometry"] = self.geometry()
             data = {
                 "projects": self.projects,
                 "active": self.active_project,
@@ -1345,35 +1673,436 @@ class AIBridgeApp(tk.Tk):
                 "search_case": self.search_case_var.get(),
                 "search_whole": self.search_whole_var.get(),
                 "smart_search": self.smart_search_var.get(),
+                "selected_contexts": self._saved_contexts,
                 "geometry": self._saved_layout.get("geometry"),
                 "zoomed": self._saved_layout.get("zoomed", False),
                 "left_width": self._saved_layout.get("left_width", 290),
                 "right_width": self._saved_layout.get("right_width", 320),
                 "log_height": self._saved_layout.get("log_height", 210),
             }
-            if self._layout_restored and self.winfo_width() > 500:
-                is_zoomed = (self.state() == "zoomed")
-                data["zoomed"] = is_zoomed
-                if not is_zoomed:
-                    data["geometry"] = self.geometry()
-                total_w = self.main_paned.winfo_width()
-                total_h = self.center_paned.winfo_height()
-                s0 = self.main_paned.sash_coord(0)[0]
-                s1 = self.main_paned.sash_coord(1)[0]
-                sc = self.center_paned.sash_coord(0)[1]
-                data["left_width"] = max(180, s0)
-                data["right_width"] = max(180, total_w - s1)
-                data["log_height"] = max(110, total_h - sc)
-                self._saved_layout.update({k: data[k] for k in ("geometry", "zoomed", "left_width", "right_width", "log_height")})
-
             with open(CONFIG_FILE, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
         except Exception:
             pass
 
     def _on_close(self):
+        self.stop_project(silent=True)
         self._save_config()
         self.destroy()
+
+    # ================= СБОРКА, ЗАПУСК И ОШИБКИ ПРОЕКТА (C# .NET / PYTHON) =================
+    def _find_run_target(self):
+        if not self.active_project or not os.path.isdir(self.active_project):
+            return None, None, None
+        csprojs = [k for k in self.files_cache if k.endswith(".csproj")]
+        if csprojs:
+            csprojs.sort(key=lambda p: (p.count("/"), len(p)))
+            abs_cs = os.path.join(self.active_project, csprojs[0])
+            return "dotnet", abs_cs, os.path.dirname(abs_cs)
+        for cand in ("main.py", "app.py", "bot.py"):
+            p = os.path.join(self.active_project, cand)
+            if os.path.isfile(p):
+                return "python", p, self.active_project
+        return None, None, None
+
+    def clear_errors(self):
+        self.build_errors.clear()
+        self._seen_err_keys.clear()
+        self.err_box.delete("1.0", tk.END)
+        self.err_title_lbl.config(text="🔴 ОШИБКИ ПРОЕКТА (0)")
+
+    def _add_build_error(self, code: str, rel_file: str, line_no: int, col_no: int, message: str):
+        key = (code, rel_file, line_no, message[:100])
+        if key in self._seen_err_keys:
+            return
+        self._seen_err_keys.add(key)
+
+        idx = len(self.build_errors) + 1
+        self.build_errors.append({
+            "code": code,
+            "file": rel_file,
+            "line": line_no,
+            "col": col_no,
+            "message": message
+        })
+        self.err_title_lbl.config(text=f"🔴 ОШИБКИ ПРОЕКТА ({len(self.build_errors)})")
+
+        self.err_box.insert(tk.END, f"#{idx} [{code}] ", "err_code")
+        if rel_file:
+            tag_name = f"err_jump_{idx}"
+            loc = f"{rel_file} (стр. {line_no}" + (f", кол. {col_no})" if col_no else ")")
+            self.err_box.insert(tk.END, loc + "\n", ("err_file", tag_name))
+            self.err_box.tag_bind(tag_name, "<Button-1>", lambda e, rf=rel_file, ln=line_no: self._open_file_in_editor(rf, target_line=max(1, ln)))
+            self.err_box.tag_bind(tag_name, "<Enter>", lambda e: self.err_box.config(cursor="hand2"))
+            self.err_box.tag_bind(tag_name, "<Leave>", lambda e: self.err_box.config(cursor="xterm"))
+        else:
+            self.err_box.insert(tk.END, "\n")
+
+        self.err_box.insert(tk.END, f"   {message}\n\n", "err_msg")
+        self.err_box.see(tk.END)
+
+    def _resolve_abs_to_rel(self, path_str: str, base_dir: str) -> str:
+        p = path_str.strip().strip('"')
+        if not os.path.isabs(p):
+            p = os.path.join(base_dir, p)
+        try:
+            rel = os.path.relpath(p, self.active_project).replace("\\", "/")
+            if not rel.startswith(".."):
+                return rel
+        except Exception:
+            pass
+        return path_str.replace("\\", "/")
+
+    def _parse_process_line(self, line: str, base_dir: str, is_run: bool):
+        clean = line.rstrip("\r\n")
+        if not clean.strip():
+            return
+
+        m_cs = re.match(r'^\s*(.+?)\((\d+)(?:,(\d+))?\)\s*:\s*(error)\s+([A-Z0-9]+)\s*:\s*(.+?)(?:\s+\[[^\]]+\.csproj\])?$', clean, re.IGNORECASE)
+        if m_cs:
+            fpath, ln, col, _, code, msg = m_cs.groups()
+            rel_f = self._resolve_abs_to_rel(fpath, base_dir)
+            self._add_build_error(code.upper(), rel_f, int(ln), int(col or 0), msg.strip())
+            self.log_write(clean + "\n", "log_err")
+            return
+
+        m_msb = re.match(r'^\s*([^:]+)\s*:\s*error\s+([A-Z0-9]+)\s*:\s*(.+)$', clean, re.IGNORECASE)
+        if m_msb:
+            _, code, msg = m_msb.groups()
+            self._add_build_error(code.upper(), "", 0, 0, msg.strip())
+            self.log_write(clean + "\n", "log_err")
+            return
+
+        m_rt = re.search(r'\bin\s+(.+?\.(?:cs|cshtml)):line\s+(\d+)', clean)
+        if m_rt:
+            rel_f = self._resolve_abs_to_rel(m_rt.group(1), base_dir)
+            self._add_build_error("RUNTIME", rel_f, int(m_rt.group(2)), 0, clean.strip())
+            self.log_write(clean + "\n", "log_err")
+            return
+
+        m_py = re.match(r'^\s*File\s+"([^"]+)",\s+line\s+(\d+)', clean)
+        if m_py:
+            rel_f = self._resolve_abs_to_rel(m_py.group(1), base_dir)
+            self._add_build_error("PYTHON", rel_f, int(m_py.group(2)), 0, clean.strip())
+            self.log_write(clean + "\n", "log_err")
+            return
+
+        if re.search(r'\b(Unhandled exception|fail:|SyntaxError|Exception:|Error:)\b', clean, re.IGNORECASE) and not clean.strip().startswith("0 Error"):
+            if "fail:" in clean.lower() or "unhandled exception" in clean.lower() or "syntaxerror" in clean.lower():
+                self._add_build_error("EXCEPTION", "", 0, 0, clean.strip())
+                self.log_write(clean + "\n", "log_err")
+                return
+
+        if is_run and not self._opened_run_url:
+            m_url = re.search(r'Now listening on:\s*(https?://[^\s]+)', clean, re.IGNORECASE)
+            if m_url:
+                url = m_url.group(1).strip()
+                self._opened_run_url = True
+                self.log_write(f"🌐 Сервер запущен! Открываю {url}\n", "log_ok")
+                self.status_var.set(f"▶️ Сервер работает: {url} (для остановки нажмите ⏹ Стоп)")
+                webbrowser.open(url)
+                return
+
+        tag = "log_ok" if ("Build succeeded" in clean or "Сборка успешно завершена" in clean) else ""
+        self.log_write(clean + "\n", tag)
+
+    def _run_background_cmd(self, cmd: list[str], cwd: str, title: str, is_run: bool = False):
+        self.stop_project(silent=True)
+        self.clear_errors()
+        self._opened_run_url = False
+
+        now_t = datetime.now().strftime("%H:%M:%S")
+        if self.log_box.get("1.0", tk.END).strip():
+            self.log_write("\n" + "═" * 60 + "\n", "log_head")
+        self.log_write(f"🕒 [{now_t}] {title}\n$ {' '.join(cmd)}\n", "log_head")
+        self.status_var.set(f"⏳ {title}...")
+
+        def worker():
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            env = os.environ.copy()
+            env["PYTHONUNBUFFERED"] = "1"
+            env["DOTNET_CLI_UI_LANGUAGE"] = "en"
+            try:
+                proc = subprocess.Popen(
+                    cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    text=True, encoding="utf-8", errors="replace",
+                    creationflags=flags, env=env
+                )
+                self.run_proc = proc
+                for raw_line in iter(proc.stdout.readline, ""):
+                    self.after(0, lambda l=raw_line: self._parse_process_line(l, cwd, is_run))
+                rc = proc.wait()
+                self.run_proc = None
+
+                def on_done():
+                    if rc == 0 and not self.build_errors:
+                        self.err_box.insert(tk.END, "✅ Ошибок нет! Сборка прошла успешно.\n", "err_ok")
+                        self.log_write("✅ Готово (код выхода: 0)\n", "log_ok")
+                        self.status_var.set(f"✅ {title} — успешно! Ошибок: 0")
+                    else:
+                        self.log_write(f"⛔ Завершено с кодом: {rc} (Ошибок: {len(self.build_errors)})\n", "log_err")
+                        self.status_var.set(f"🔴 {title} — найдено ошибок: {len(self.build_errors)} (можно скопировать для ИИ)")
+                self.after(0, on_done)
+            except FileNotFoundError:
+                self.after(0, lambda: self._add_build_error("ENV", "", 0, 0, f"Не найдена команда '{cmd[0]}'. Убедитесь, что .NET SDK / Python установлен в PATH."))
+            except Exception as ex:
+                self.after(0, lambda e=str(ex): self._add_build_error("RUN", "", 0, 0, e))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def build_project(self):
+        self.reload_project()
+        kind, target, cwd = self._find_run_target()
+        if kind == "dotnet":
+            self._run_background_cmd(["dotnet", "build", target, "--nologo", "-v", "minimal"], cwd, f"🔨 Сборка C# (.NET): {os.path.basename(target)}", is_run=False)
+        elif kind == "python":
+            py_exe = os.path.join(cwd, ".venv", "Scripts", "python.exe")
+            if not os.path.isfile(py_exe):
+                py_exe = sys.executable or "python"
+            self._run_background_cmd([py_exe, "-m", "py_compile", target], cwd, f"🔨 Проверка синтаксиса Python: {os.path.basename(target)}", is_run=False)
+        else:
+            messagebox.showwarning("Проект не распознан", "В папке активного проекта не найден ни .csproj (C#), ни main.py (Python).")
+
+    def run_project(self):
+        self.reload_project()
+        kind, target, cwd = self._find_run_target()
+        if kind == "dotnet":
+            # Автоматически закрываем старый запущенный экземпляр сайта (<Project>.exe), чтобы порт не был занят!
+            exe_name = os.path.splitext(os.path.basename(target))[0] + ".exe"
+            try:
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                r = subprocess.run(["taskkill", "/F", "/IM", exe_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
+                if r.returncode == 0:
+                    self.log_write(f"🔄 Закрыт старый процесс {exe_name} (освобождён порт)\n", "log_info")
+            except Exception:
+                pass
+            self._run_background_cmd(["dotnet", "run", "--project", target], cwd, f"▶️ Запуск C# (.NET): {os.path.basename(target)}", is_run=True)
+        elif kind == "python":
+            py_exe = os.path.join(cwd, ".venv", "Scripts", "python.exe")
+            if not os.path.isfile(py_exe):
+                py_exe = sys.executable or "python"
+            self._run_background_cmd([py_exe, target], cwd, f"▶️ Запуск Python: {os.path.basename(target)}", is_run=True)
+        else:
+            messagebox.showwarning("Проект не распознан", "В папке активного проекта не найден ни .csproj (C#), ни main.py (Python).")
+
+    def stop_project(self, silent: bool = False):
+        proc = self.run_proc
+        if proc and proc.poll() is None:
+            pid = proc.pid
+            self.run_proc = None
+            try:
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            if not silent:
+                self.log_write("⏹ Проект остановлен (процесс и веб-сервер завершены).\n", "log_info")
+                self.status_var.set("⏹ Проект остановлен.")
+        elif not silent:
+            self.status_var.set("ℹ️ Сейчас нет запущенного проекта.")
+
+    def _get_enclosing_method_for_error(self, rel_file: str, line_no: int) -> tuple[str, str]:
+        """Возвращает (название_метода_и_строки, чистый_код_метода) для строки с ошибкой."""
+        f_lines = self.files_cache.get(rel_file, "").split('\n')
+        if not f_lines or line_no < 1 or line_no > len(f_lines):
+            return "", ""
+
+        for item in self.struct_cache.get(rel_file, []):
+            for sub in item.get('children', []):
+                if sub['start'] <= line_no <= sub['end']:
+                    if (sub['end'] - sub['start']) <= 160:
+                        code = "\n".join(f_lines[sub['start'] - 1:sub['end']])
+                        return f"Метод {item['raw_name']}.{sub['raw_name']}() (стр. {sub['start']}-{sub['end']})", code
+            if item['kind'] == 'func' and item['start'] <= line_no <= item['end']:
+                if (item['end'] - item['start']) <= 160:
+                    code = "\n".join(f_lines[item['start'] - 1:item['end']])
+                    return f"Функция {item['raw_name']}() (стр. {item['start']}-{item['end']})", code
+
+        s_i = max(0, line_no - 19)
+        e_i = min(len(f_lines), line_no + 18)
+        code = "\n".join(f_lines[s_i:e_i])
+        return f"Фрагмент файла (стр. {s_i + 1}-{e_i})", code
+
+    def copy_all_errors_for_ai(self):
+        if not self.build_errors:
+            messagebox.showinfo("Нет ошибок", "Список ошибок пуст!")
+            return
+        lines_out = [
+            f"При сборке/запуске проекта возникло ошибок: {len(self.build_errors)} шт. Исправь их через блоки SEARCH/REPLACE:\n"]
+        seen_snippets = set()
+        for i, err in enumerate(self.build_errors, 1):
+            loc = f"{err['file']} (стр. {err['line']}, кол. {err['col']})" if err['file'] else "(без файла)"
+            lines_out.append(f"{i}) [{err['code']}] {loc}:\n   {err['message']}")
+            if err['file'] and err['line'] > 0 and err['file'] in self.files_cache:
+                f_lines = self.files_cache[err['file']].split('\n')
+                if 1 <= err['line'] <= len(f_lines):
+                    lines_out.append(f"   Ошибочная строка #{err['line']}: {f_lines[err['line'] - 1].strip()}")
+                label, method_code = self._get_enclosing_method_for_error(err['file'], err['line'])
+                snip_key = (err['file'], label)
+                if method_code and snip_key not in seen_snippets:
+                    seen_snippets.add(snip_key)
+                    lines_out.append(f"   FILE: {err['file']} — {label}:\n```\n{method_code}\n```")
+            lines_out.append("")
+        self.set_clipboard("\n".join(lines_out))
+        self.status_var.set(
+            f"📋 Все ошибки ({len(self.build_errors)} шт.) + полные методы с ошибками скопированы для AI Studio!")
+
+    # ================= АВТОМИГРАЦИИ EF CORE (ВЫБОР DBCONTEXT ЧЕРЕЗ RADIOBUTTON) =================
+    def _find_db_contexts(self) -> list[str]:
+        contexts = set()
+        ctx_rx = re.compile(r'\bclass\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*[^{;\n]*\b(?:IdentityDbContext|DbContext)\b')
+        for rel_path, content in self.files_cache.items():
+            if not rel_path.endswith(".cs"):
+                continue
+            low = rel_path.lower()
+            if "/migrations/" in low or low.startswith("migrations/") or low.endswith("snapshot.cs"):
+                continue
+            for m in ctx_rx.finditer(content):
+                contexts.add(m.group(1))
+        return sorted(contexts)
+
+    def _on_context_changed(self):
+        ctx = self.selected_context_var.get().strip()
+        if self.active_project and ctx:
+            self._saved_contexts[self.active_project] = ctx
+            self._save_config()
+
+    def _refresh_ef_contexts_bar(self):
+        for w in self.ef_radios_frame.winfo_children():
+            w.destroy()
+
+        contexts = self._find_db_contexts()
+        if not contexts:
+            self.ef_bar.pack_forget()
+            return
+
+        if not self.ef_bar.winfo_ismapped():
+            self.ef_bar.pack(side=tk.TOP, fill=tk.X, after=self.toolbar)
+
+        saved_ctx = self._saved_contexts.get(self.active_project)
+        target_ctx = saved_ctx if saved_ctx in contexts else contexts[0]
+        self.selected_context_var.set(target_ctx)
+        self._saved_contexts[self.active_project] = target_ctx
+
+        for ctx in contexts:
+            tk.Radiobutton(
+                self.ef_radios_frame, text=ctx, value=ctx, variable=self.selected_context_var,
+                bg="#1d242d", fg="#e0e0e0", selectcolor="#0e639c",
+                activebackground="#1d242d", activeforeground="#ffffff",
+                font=("Consolas", 9, "bold"), cursor="hand2"
+            ).pack(side=tk.LEFT, padx=4)
+
+    def _run_ef_sequence(self, steps: list[tuple[str, list[str]]], cwd: str):
+        self.stop_project(silent=True)
+        self.clear_errors()
+
+        now_t = datetime.now().strftime("%H:%M:%S")
+        if self.log_box.get("1.0", tk.END).strip():
+            self.log_write("\n" + "═" * 60 + "\n", "log_head")
+        self.log_write(f"🕒 [{now_t}] 🗄️ ЗАПУСК EF CORE МИГРАЦИИ ({len(steps)} шаг.)\n", "log_head")
+
+        def worker():
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            env = os.environ.copy()
+            env["DOTNET_CLI_UI_LANGUAGE"] = "en"
+            all_ok = True
+            for step_title, cmd in steps:
+                self.after(0, lambda t=step_title, c=cmd: (
+                    self.log_write(f"\n▶ {t}\n$ {' '.join(c)}\n", "log_info"),
+                    self.status_var.set(f"⏳ {t}...")
+                ))
+                try:
+                    proc = subprocess.Popen(
+                        cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                        text=True, encoding="utf-8", errors="replace",
+                        creationflags=flags, env=env
+                    )
+                    self.run_proc = proc
+                    out_lines = []
+                    for raw_line in iter(proc.stdout.readline, ""):
+                        out_lines.append(raw_line)
+                        self.after(0, lambda l=raw_line: self._parse_process_line(l, cwd, is_run=False))
+                    rc = proc.wait()
+                    self.run_proc = None
+                    if rc != 0:
+                        all_ok = False
+                        joined = "".join(out_lines)
+                        if "not found" in joined.lower() or "could not execute" in joined.lower():
+                            self.after(0, lambda: self._add_build_error(
+                                "EF_CLI", "", 0, 0,
+                                "Инструмент dotnet-ef не найден! Установите его 1 раз в терминале: dotnet tool install --global dotnet-ef (или dotnet tool restore)"
+                            ))
+                        elif not self.build_errors:
+                            tail = next((l.strip() for l in reversed(out_lines) if l.strip()), f"Код ошибки {rc}")
+                            self.after(0, lambda m=tail: self._add_build_error("EF_ERR", "", 0, 0, m))
+                        break
+                except Exception as ex:
+                    all_ok = False
+                    self.after(0, lambda e=str(ex): self._add_build_error("EF_RUN", "", 0, 0, e))
+                    break
+
+            def on_done():
+                if all_ok:
+                    for k in list(self.files_cache.keys()):
+                        if k.endswith(".csproj"):
+                            try:
+                                os.utime(os.path.join(self.active_project, k), None)
+                            except Exception:
+                                pass
+                    self.reload_project()
+                    self.err_box.insert(tk.END, "✅ Миграция и обновление БД успешно выполнены!\n", "err_ok")
+                    self.log_write("✅ EF Core: все шаги завершены успешно!\n", "log_ok")
+                    self.status_var.set("✅ EF Core: база данных успешно обновлена!")
+                    self.bell()
+                else:
+                    self.log_write(f"⛔ EF Core: ошибка выполнения (Ошибок: {len(self.build_errors)})\n", "log_err")
+                    self.status_var.set("🔴 EF Core: ошибка! Подробности в панели ошибок справа.")
+
+            self.after(0, on_done)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def run_ef_migrate_and_update(self):
+        kind, target, cwd = self._find_run_target()
+        if kind != "dotnet":
+            messagebox.showwarning("Не C# проект", "Миграции EF Core работают только для C# (.csproj) проектов.")
+            return
+        ctx = self.selected_context_var.get().strip()
+        if not ctx:
+            messagebox.showwarning("Контекст не выбран",
+                                   "Выберите DbContext с помощью переключателя (RadioButton).")
+            return
+        raw_name = self.mig_name_var.get().strip()
+        mig_name = re.sub(r'[^A-Za-z0-9_]', '',
+                          raw_name) if raw_name else f"AutoMig_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        self.mig_name_var.set("")
+
+        steps = [
+            (f"Шаг 1/2: Создание миграции '{mig_name}' ({ctx})",
+             ["dotnet", "ef", "migrations", "add", mig_name, "--context", ctx, "--project", target]),
+            (f"Шаг 2/2: Обновление БД ({ctx})",
+             ["dotnet", "ef", "database", "update", "--context", ctx, "--project", target]),
+        ]
+        self._run_ef_sequence(steps, cwd)
+
+    def run_ef_update_only(self):
+        kind, target, cwd = self._find_run_target()
+        if kind != "dotnet":
+            messagebox.showwarning("Не C# проект", "Update DB работает только для C# (.csproj) проектов.")
+            return
+        ctx = self.selected_context_var.get().strip()
+        if not ctx:
+            messagebox.showwarning("Контекст не выбран",
+                                   "Выберите DbContext с помощью переключателя (RadioButton).")
+            return
+        steps = [
+            (f"Обновление БД ({ctx})",
+             ["dotnet", "ef", "database", "update", "--context", ctx, "--project", target]),
+        ]
+        self._run_ef_sequence(steps, cwd)
 
     def _render_project_tabs(self):
         for w in self.tabs_container.winfo_children():
@@ -1461,12 +2190,196 @@ class AIBridgeApp(tk.Tk):
         self.set_clipboard(BROWSER_JS_SCRIPT)
         self.status_var.set("🌐 Чистый JS-скрипт для браузера скопирован в буфер обмена! Следуйте инструкции на экране.")
 
+    def _extract_file_skeleton(self, rel_path: str, content: str) -> str:
+        """Вытаскивает из файла только структуру: namespace, классы, поля, свойства и сигнатуры методов без их тел."""
+        ext = os.path.splitext(rel_path)[1].lower()
+        lines = content.split('\n')
+        out = [f"📄 FILE: {rel_path}"]
+
+        # 1. PYTHON (.py)
+        if ext == '.py':
+            try:
+                tree = ast.parse(content)
+                for node in tree.body:
+                    if isinstance(node, ast.ClassDef):
+                        bases = ", ".join(ast.unparse(b) for b in node.bases) if getattr(node, 'bases', None) else ""
+                        base_str = f"({bases})" if bases else ""
+                        out.append(f"  📦 class {node.name}{base_str}:")
+                        init_fields = []
+                        for sub in node.body:
+                            if isinstance(sub, ast.AnnAssign) and isinstance(sub.target, ast.Name):
+                                t_str = ast.unparse(sub.annotation) if sub.annotation else "Any"
+                                out.append(f"    • [Поле] {sub.target.id}: {t_str}")
+                            elif isinstance(sub, ast.Assign):
+                                for t in sub.targets:
+                                    if isinstance(t, ast.Name):
+                                        out.append(f"    • [Поле] {t.id}")
+                            elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                                if sub.name == "__init__":
+                                    for stmt in ast.walk(sub):
+                                        if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+                                            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                                            for tg in targets:
+                                                if isinstance(tg, ast.Attribute) and isinstance(tg.value,
+                                                                                                ast.Name) and tg.value.id == "self":
+                                                    if tg.attr not in init_fields:
+                                                        init_fields.append(tg.attr)
+                                args_str = ast.unparse(sub.args) if hasattr(ast, "unparse") else "..."
+                                ret_str = f" -> {ast.unparse(sub.returns)}" if getattr(sub, "returns", None) else ""
+                                pref = "async def" if isinstance(sub, ast.AsyncFunctionDef) else "def"
+                                out.append(f"    🔧 {pref} {sub.name}({args_str}){ret_str}")
+                        for f_name in init_fields:
+                            out.insert(2, f"    • [Поле] self.{f_name}")
+                    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        args_str = ast.unparse(node.args) if hasattr(ast, "unparse") else "..."
+                        ret_str = f" -> {ast.unparse(node.returns)}" if getattr(node, "returns", None) else ""
+                        pref = "async def" if isinstance(node, ast.AsyncFunctionDef) else "def"
+                        out.append(f"  🔧 {pref} {node.name}({args_str}){ret_str}")
+                return "\n".join(out)
+            except Exception:
+                pass
+
+        # 2. C# / JAVA / TS / JS / C++ (.cs, .ts, .js, .java, .cpp, .h)
+        if ext in ('.cs', '.java', '.ts', '.tsx', '.js', '.jsx', '.cpp', '.h', '.hpp'):
+            m_ns = re.search(r'^\s*namespace\s+([A-Za-z0-9_.]+)', content, re.MULTILINE)
+            if m_ns:
+                out[0] += f"  (namespace {m_ns.group(1)})"
+
+            type_rx = re.compile(
+                r'^\s*((?:(?:public|private|protected|internal|static|sealed|abstract|partial|export|default)\s+)*'
+                r'(class|struct|interface|record|enum)\s+([A-Za-z_][A-Za-z0-9_<>]*)(?:\s*:\s*([^{;]+))?)'
+            )
+
+            idx = 0
+            while idx < len(lines):
+                line = lines[idx]
+                m_type = type_rx.match(line)
+                if m_type:
+                    full_hdr = " ".join(m_type.group(1).strip().split())
+                    kind = m_type.group(2)
+                    end_ln = find_brace_block_end(lines, idx)
+
+                    # Собираем атрибуты над классом ([Area], [Route], [ApiController])
+                    cls_attrs = []
+                    k = idx - 1
+                    while k >= 0 and lines[k].strip().startswith('['):
+                        cls_attrs.insert(0, lines[k].strip())
+                        k -= 1
+                    attr_prefix = (" ".join(cls_attrs) + " ") if cls_attrs else ""
+                    out.append(f"  📦 {attr_prefix}{full_hdr}")
+
+                    if kind == 'enum':
+                        body_txt = " ".join(l.split('//')[0].strip() for l in lines[idx + 1:end_ln])
+                        body_txt = body_txt.strip('{} ').strip()
+                        if body_txt:
+                            out.append(f"    • [Значения] {body_txt[:140]}")
+                        idx = max(end_ln, idx + 1)
+                        continue
+
+                    # Сканируем только уровень самого класса (rel_depth == 1), пропуская внутренности методов
+                    rel_depth = 0
+                    pending_attrs = []
+                    for i in range(idx, end_ln):
+                        code_line = lines[i].split('//')[0].strip()
+                        if not code_line:
+                            continue
+
+                        if i == idx:
+                            rel_depth += code_line.count('{') - code_line.count('}')
+                            continue
+
+                        if rel_depth == 1:
+                            if code_line.startswith('['):
+                                pending_attrs.append(code_line)
+                                continue
+
+                            at_str = (" ".join(pending_attrs) + " ") if pending_attrs else ""
+
+                            # Свойство C# ({ get; set; })
+                            if re.search(r'\{\s*(?:get|set|init)\b', code_line):
+                                prop_sig = code_line.split('{')[0].strip()
+                                out.append(f"    • [Свойство] {at_str}{prop_sig} {{ get; set; }}")
+                                pending_attrs.clear()
+
+                            # Метод или конструктор
+                            elif '(' in code_line and (
+                                    '=' not in code_line.split('(')[0]
+                                    or 'operator ' in code_line.split('(')[0]
+                            ):
+                                sig_parts = [code_line]
+                                k_ln = i
+                                while ')' not in sig_parts[-1] and k_ln + 1 < end_ln:
+                                    k_ln += 1
+                                    nxt = lines[k_ln].split('//')[0].strip()
+                                    if nxt:
+                                        sig_parts.append(nxt)
+                                full_sig = " ".join(sig_parts)
+                                full_sig = full_sig.split('{')[0].split('=>')[0].strip().rstrip(';')
+                                if full_sig and not full_sig.startswith(
+                                        ('if ', 'for ', 'foreach ', 'while ', 'switch ', 'catch ')):
+                                    out.append(f"    🔧 {at_str}{full_sig}")
+                                pending_attrs.clear()
+
+                            # Выражение-свойство (public string Name => ...)
+                            elif '=>' in code_line and '(' not in code_line.split('=>')[0]:
+                                prop_sig = code_line.split('=>')[0].strip()
+                                out.append(f"    • [Свойство] {at_str}{prop_sig}")
+                                pending_attrs.clear()
+
+                            # Поле класса (private readonly AppDbContext _context;)
+                            elif code_line.endswith(';') and not code_line.startswith(('using ', 'return ')):
+                                field_sig = code_line.split('=')[0].strip().rstrip(';')
+                                out.append(f"    • [Поле] {at_str}{field_sig}")
+                                pending_attrs.clear()
+
+                            elif not code_line.startswith('{'):
+                                pending_attrs.clear()
+
+                        rel_depth += code_line.count('{') - code_line.count('}')
+
+                    idx = max(end_ln, idx + 1)
+                    continue
+                idx += 1
+            return "\n".join(out)
+
+        # 3. RAZOR VIEWS (.cshtml, .razor)
+        if ext in ('.cshtml', '.razor'):
+            for l in lines[:35]:
+                s = l.strip()
+                if s.startswith(('@model ', '@page', '@inject ')):
+                    out.append(f"    • {s}")
+            if len(out) == 1:
+                out[0] += f"  (View, {len(lines)} стр.)"
+            return "\n".join(out)
+
+        # 4. ФАЙЛ ПРОЕКТА (.csproj)
+        if ext == '.csproj':
+            pkgs = re.findall(r'<PackageReference\s+Include="([^"]+)"', content)
+            if pkgs:
+                out.append(f"    • [Пакеты] {', '.join(pkgs)}")
+            return "\n".join(out)
+
+        # 5. ОСТАЛЬНЫЕ ФАЙЛЫ (.json, .css, .html, .sql и т.д.)
+        out[0] += f"  ({len(lines)} стр.)"
+        return "\n".join(out)
+
     def copy_project_with_prompt(self):
         if not self.files_cache:
             return
-        blocks = [f"# === FILE: {rp} ===\n```\n{cd}\n```" for rp, cd in self.files_cache.items()]
-        self.set_clipboard("Вот актуальный код проекта:\n\n" + "\n\n".join(blocks) + "\n\n" + AI_CHEATSHEET)
-        self.status_var.set(f"📋 Скопировано файлов: {len(self.files_cache)} шт. + Шпаргалка!")
+        skeletons = [self._extract_file_skeleton(rp, cd) for rp, cd in self.files_cache.items()]
+        project_map = (
+                "Вот полная архитектурная структура проекта (все файлы, классы, поля, свойства и сигнатуры методов).\n"
+                "Используй эти точные названия классов, свойств, полей и путей к файлам:\n\n"
+                + "\n\n".join(skeletons)
+                + "\n\n"
+                + AI_CHEATSHEET
+        )
+        self.set_clipboard(project_map)
+        self.view_mode_lbl.config(text="🗺️ Архитектурная карта проекта (скопирована в буфер обмена!)")
+        self.editor.delete("1.0", tk.END)
+        self.editor.insert(tk.END, project_map)
+        self.status_var.set(
+            f"📋 Скопирована структура проекта ({len(self.files_cache)} файлов: классы, поля, свойства, методы) + Шпаргалка!")
 
     # ================= ОТДЕЛЬНЫЙ ФАЙЛ ИСТОРИИ ИЗМЕНЕНИЙ (AI_CHANGES_LOG.md) =================
     def _append_to_changes_file(self, applied: int, failed: int):
@@ -1558,8 +2471,8 @@ class AIBridgeApp(tk.Tk):
 
         return f"Строка «{first_line[:60]}» не найдена ни в одном файле проекта." + debug_tail
 
-    def apply_from_clipboard(self, is_auto: bool = False):
-        raw_clip = self.get_clipboard().replace('\r\n', '\n')
+    def apply_from_clipboard(self, is_auto: bool = False, direct_text: str | None = None):
+        raw_clip = (direct_text if direct_text is not None else self.get_clipboard()).replace('\r\n', '\n')
         if not raw_clip.strip():
             return
 
@@ -1571,21 +2484,33 @@ class AIBridgeApp(tk.Tk):
 
         block_rx = re.compile(r'^<{5,12}\s*SEARCH[ \t]*\n(.*?)^={5,12}[ \t]*\n(.*?)^>{5,12}\s*REPLACE', re.DOTALL | re.MULTILINE)
         file_rx = re.compile(r'(?:FILE|#\s*===\s*FILE)\s*:\s*([^\n\r`*#]+)', re.IGNORECASE)
+        ext_pat = "|".join(e.lstrip(".") for e in CODE_EXTS)
+        bare_path_rx = re.compile(rf'([A-Za-z0-9_./\\-]+\.(?:{ext_pat}))\b', re.IGNORECASE)
 
         blocks = []
         prev_end = 0
         for m in block_rx.finditer(raw_clip):
-            prefix_chunk = raw_clip[max(prev_end, m.start() - 350):m.start()]
+            prefix_chunk = raw_clip[max(prev_end, m.start() - 400):m.start()]
             f_matches = file_rx.findall(prefix_chunk)
             hint_file = f_matches[-1].strip() if f_matches else ""
             search_body, replace_body = m.group(1), m.group(2)
 
-            if not hint_file and search_body.lstrip().upper().startswith("FILE:"):
+            # Если ИИ написал FILE: первой строкой внутри SEARCH или REPLACE (даже внутри <!-- ... --> или @* ... *@)
+            if not hint_file and re.match(r'^\s*(?://|#|<!--|@\*)?\s*FILE\s*:', search_body, re.IGNORECASE):
                 first_ln, _, rest_s = search_body.lstrip().partition('\n')
                 fm = file_rx.search(first_ln)
                 if fm:
-                    hint_file = fm.group(1).strip()
+                    hint_file = re.sub(r'(-->|\*@)\s*$', '', fm.group(1)).strip()
                     search_body = rest_s
+            if not hint_file and not search_body.strip() and re.match(r'^\s*(?://|#|<!--|@\*)?\s*FILE\s*:',
+                                                                      replace_body, re.IGNORECASE):
+                first_ln, _, rest_r = replace_body.lstrip().partition('\n')
+                fm = file_rx.search(first_ln)
+                if fm:
+                    hint_file = re.sub(r'(-->|\*@)\s*$', '', fm.group(1)).strip()
+                    replace_body = rest_r
+            if hint_file:
+                hint_file = re.sub(r'(-->|\*@)\s*$', '', hint_file).strip()
 
             blocks.append((hint_file, search_body, replace_body))
             prev_end = m.end()
@@ -1608,24 +2533,58 @@ class AIBridgeApp(tk.Tk):
             log_entries.append((f"⚡ ПРИМЕНЕНИЕ БЛОКОВ SEARCH/REPLACE ({len(blocks)} шт.)\n", "log_head"))
             proj_name = os.path.basename(self.active_project.rstrip("/\\")) if self.active_project else ""
 
-            # Находим настоящую папку проекта (где лежит .csproj / Program.cs), если открыта верхняя папка решения (.sln)
+            # Находим настоящую папку проекта (где лежит .csproj / Program.cs) напрямую на диске и в кэше
             root_has_csproj = any("/" not in k and k.endswith(".csproj") for k in files_content)
             code_root_prefix = ""
-            if not root_has_csproj:
+            if not root_has_csproj and self.active_project:
                 csproj_dirs = sorted({os.path.dirname(k).replace('\\', '/') for k in files_content if k.endswith(".csproj") and "/" in k})
-                if len(csproj_dirs) == 1:
+                if csproj_dirs:
                     code_root_prefix = csproj_dirs[0]
-                elif proj_name and any(k.casefold().startswith(proj_name.casefold() + "/") for k in files_content):
-                    code_root_prefix = proj_name
+                elif proj_name and os.path.isdir(os.path.join(self.active_project, proj_name)):
+                    sub_p = os.path.join(self.active_project, proj_name)
+                    if any(f.endswith(".csproj") or f == "Program.cs" for f in os.listdir(sub_p)):
+                        code_root_prefix = proj_name
+
+            # Авто-перенос: если в корне решения (.sln) ранее случайно создались папки Filters/Services/Models/Views/Areas — переносим их внутрь проекта!
+            if code_root_prefix and self.active_project:
+                stray_folders = ("Filters", "Services", "ViewModels", "Models", "Controllers", "Views", "Areas", "Middleware", "Data", "Migrations")
+                for sf in stray_folders:
+                    wrong_dir = os.path.join(self.active_project, sf)
+                    if os.path.isdir(wrong_dir) and sf.casefold() != code_root_prefix.casefold():
+                        for r_root, _, r_files in os.walk(wrong_dir, topdown=False):
+                            for rf in r_files:
+                                w_file = os.path.join(r_root, rf)
+                                rel_in_sln = os.path.relpath(w_file, self.active_project).replace('\\', '/')
+                                right_rel = f"{code_root_prefix}/{rel_in_sln}"
+                                right_abs = os.path.join(self.active_project, right_rel)
+                                try:
+                                    os.makedirs(os.path.dirname(right_abs), exist_ok=True)
+                                    if not os.path.exists(right_abs):
+                                        with open(w_file, 'r', encoding='utf-8') as src_f:
+                                            c_data = src_f.read().replace('\r\n', '\n')
+                                        with open(right_abs, 'w', encoding='utf-8') as dst_f:
+                                            dst_f.write(c_data)
+                                        files_content[right_rel] = c_data
+                                        self.files_cache[right_rel] = c_data
+                                    os.remove(w_file)
+                                    files_content.pop(rel_in_sln, None)
+                                    self.files_cache.pop(rel_in_sln, None)
+                                except Exception:
+                                    pass
+                            try:
+                                os.rmdir(r_root)
+                            except Exception:
+                                pass
 
             for i, (hint_file, search, replace) in enumerate(blocks, 1):
                 s_clean, r_clean = search.strip(), replace.strip()
-                hint = hint_file.strip().strip('`*# ').replace('\\', '/').lstrip('/') if hint_file else None
+                hint = hint_file.strip().strip('`*# ').replace('\\', '/').lstrip('./') if hint_file else None
 
-                # Если SEARCH пустой и FILE: не захватился — сами вычисляем путь из namespace и имени класса C#!
+                # Если SEARCH пустой и FILE: не захватился — вычисляем путь из namespace и имени класса C#
                 if not s_clean and not hint and r_clean:
                     m_ns = re.search(r'\bnamespace\s+([A-Za-z0-9_.]+)', r_clean)
-                    m_cl = re.search(r'\b(?:class|struct|interface|record)\s+([A-Za-z_][A-Za-z0-9_]*)', r_clean)
+                    # Ищем именно главный class/interface, а не вспомогательный record в начале файла
+                    m_cl = re.search(r'\b(?:class|interface|struct)\s+([A-Za-z_][A-Za-z0-9_]*)', r_clean) or re.search(r'\brecord\s+([A-Za-z_][A-Za-z0-9_]*)', r_clean)
                     if m_cl:
                         cls_n = m_cl.group(1)
                         if m_ns:
@@ -1636,21 +2595,11 @@ class AIBridgeApp(tk.Tk):
                         else:
                             hint = f"{cls_n}.cs"
 
-                # Авто-привязка пути к папке проекта (.csproj), чтобы файлы не создавались в корне решения (.sln)
+                # Всегда привязываем путь к папке проекта (.csproj), чтобы файлы и папки ложились строго в проект!
                 if hint:
                     if code_root_prefix and not hint.casefold().startswith(code_root_prefix.casefold() + "/"):
-                        # Если ранее этот файл был ошибочно создан в корне решения — удаляем ошибочный дубликат!
-                        wrong_abs = os.path.join(self.active_project, hint)
-                        if os.path.isfile(wrong_abs):
-                            try:
-                                os.remove(wrong_abs)
-                                files_content.pop(hint, None)
-                                os.removedirs(os.path.dirname(wrong_abs))
-                            except Exception:
-                                pass
                         hint = f"{code_root_prefix}/{hint}"
 
-                    # Ищем точное совпадение с существующим файлом без учета регистра
                     for existing_k in list(files_content.keys()):
                         if existing_k.casefold() == hint.casefold() or existing_k.casefold().endswith("/" + hint.casefold()):
                             if not code_root_prefix or existing_k.casefold().startswith(code_root_prefix.casefold() + "/"):
@@ -1690,6 +2639,45 @@ class AIBridgeApp(tk.Tk):
                         files_content[fname] = c[:st] + r_clean + c[m.end():]
                         found_in = fname
                         break
+
+                # УМНЫЙ ФОЛБЭК ДЛЯ КАРТЫ ПРОЕКТА: если ИИ указал только сигнатуру метода в SEARCH (или угадал тело метода)
+                if not found_in and s_clean and r_clean:
+                    sig_cand = next((l.strip() for l in s_clean.split('\n') if
+                                     l.strip() and not l.strip().startswith(('[', '//', '#'))), "")
+                    m_sig = re.match(
+                        r'^(?:(?:public|private|protected|internal|static|virtual|override|async|sealed|new)\s+)+'
+                        r'(?:[A-Za-z_][A-Za-z0-9_<>,\.\[\]\?\s]*\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(',
+                        sig_cand
+                    )
+                    if m_sig:
+                        sig_prefix = m_sig.group(0)
+                        for fname in ([hint] if (hint and hint in files_content) else order):
+                            f_lines = files_content[fname].split('\n')
+                            for l_idx, f_ln in enumerate(f_lines):
+                                if sig_prefix in f_ln:
+                                    end_b = find_brace_block_end(f_lines, l_idx)
+                                    st_b = l_idx
+                                    while st_b > 0 and f_lines[st_b - 1].strip().startswith('['):
+                                        st_b -= 1
+                                    orig_indent = f_lines[l_idx][:len(f_lines[l_idx]) - len(f_lines[l_idx].lstrip())]
+                                    adj_r = reindent_code(r_clean, orig_indent)
+                                    s_clean = '\n'.join(f_lines[st_b:end_b])
+                                    files_content[fname] = '\n'.join(
+                                        f_lines[:st_b] + adj_r.split('\n') + f_lines[end_b:])
+                                    r_clean = adj_r
+                                    found_in = fname
+                                    break
+                            if found_in:
+                                break
+
+                # Если это .cshtml/.razor файл и ИИ прислал новый код View целиком в REPLACE
+                if not found_in and hint and hint in files_content and hint.endswith(('.cshtml', '.razor')):
+                    if r_clean.startswith(
+                            ('@model', '@page', '@using', '@{', '<!DOCTYPE', '<div', '<section')) and r_clean.count(
+                            '\n') >= 5:
+                        s_clean = files_content[hint]
+                        files_content[hint] = r_clean + '\n'
+                        found_in = hint
 
                 if found_in:
                     self.modified_files.add(found_in)

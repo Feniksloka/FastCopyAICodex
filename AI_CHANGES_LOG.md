@@ -1,3 +1,860 @@
+## ⚡ Изменения от 2026-12-10 10:26:19
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- import os
+- import re
+- import ast
+- import json
+- import os
+- import sys
+- from datetime import datetime
+- import threading
+- import subprocess
+- import webbrowser
+- from http.server import BaseHTTPRequestHandler, HTTPServer
+- import tkinter as tk
+- from tkinter import ttk, filedialog, messagebox
+- CONFIG_FILE = os.path.expanduser("~/.ai_bridge_projects.json")
+- CHANGES_LOG_FILE = "AI_CHANGES_LOG.md"
+- IGNORE_FILES = {'apply.py', 'copy_code.py', 'ai_bridge_app.py', CHANGES_LOG_FILE}
+- IGNORE_DIRS = {'.git', '.venv', 'venv', '__pycache__', '.idea', '.vscode', '.vs', 'bin', 'obj', 'node_modules', 'dist', 'build', 'lib'}
+- CODE_EXTS = ('.py', '.cs', '.cshtml', '.razor', '.xaml', '.csproj', '.xml', '.cpp', '.h', '.hpp', '.java', '.js', '.ts', '.tsx', '.jsx', '.html', '.css', '.scss', '.json', '.sql', '.md')
+- MAX_FILE_SIZE = 350_000  # Не читаем огромные минифицированные бандлы
+- AI_CHEATSHEET = """===================================================================
+- 🤖 ШПАРГАЛКА-ИНСТРУКЦИЯ ДЛЯ ИИ (СКОПИРУЙ И ВСТАВЬ В AI STUDIO)
+- ===================================================================
+- Начиная с этого момента, НЕ пиши файлы целиком (если не прошу).
+- ОБЯЗАТЕЛЬНО оборачивай КАЖДЫЙ блок SEARCH/REPLACE в тройные кавычки (```код```), чтобы Markdown не ломал разметку!
+- (новые строчки кода)
++ (новые строчки кода)
+```
+
+---
+
+## ⚡ Изменения от 2026-12-10 10:25:52
+**Файлы (1):** main.py | **Применено:** 2 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._layout_restored = False
+-         self._processed_signatures = set()
+-         self.run_proc = None
+-         self.build_errors = []
+-         self._seen_err_keys = set()
+-         self._layout_restored = False
+-         self._processed_signatures = set()
+-         self.run_proc = None
+-         self.build_errors = []
+-         self._seen_err_keys = set()
+-         self._opened_run_url = False
++ self._layout_restored = False
++         self._processed_signatures = set()
++         self.run_proc = None
++         self.build_errors = []
++         self._seen_err_keys = set()
++         self._opened_run_url = False
+```
+
+```diff
+@@ Изменение #2 @@
+- if "ШПАРГАЛКА-ИНСТРУКЦИЯ ДЛЯ ИИ" not in norm:
++ if "СТРОГИЕ ПРАВИЛА ОТВЕТА" not in norm and "(точные старые строчки кода из файла)" not in norm:
+```
+
+---
+
+## ⚡ Изменения от 2026-12-09 16:59:13
+**Файлы (1):** main.py | **Применено:** 2 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- def find_indent_block_end(lines: list[str], start_idx: int) -> int:
++ _S_TAG = "<" * 7 + " SEARCH"
++ _D_TAG = "=" * 7
++ _R_TAG = ">" * 7 + " REPLACE"
++ AI_CHEATSHEET = f"""-------------------------------------------------------------------
++ 🤖 ПРАВИЛА ОТВЕТА ( СТРОГО ТОЛЬКО КОД — БЕЗ ОБЪЯСНЕНИЙ! )
++ -------------------------------------------------------------------
++ 1. НЕ ПИШИ НИКАКИХ ОБЪЯСНЕНИЙ, приветствий, описаний изменений или выводов!
++    Отвечай ТОЛЬКО блоками кода (ноль лишнего текста = экономия токенов и скорость).
++    Объяснения пиши ТОЛЬКО если я сам явно попрошу об этом в задании.
++ 2. НЕ пиши файлы целиком (если я не прошу).
++ 3. ОБЯЗАТЕЛЬНО оборачивай КАЖДЫЙ блок в тройные кавычки (```код```) и первой
++    строкой внутри блока указывай точный путь FILE: путь/к/файлу:
++ ```csharp
++ FILE: путь/к/файлу.cs
++ {_S_TAG}
++ (точные старые строчки кода из файла)
++ {_D_TAG}
++ (новые строчки кода)
++ {_R_TAG}
++ • Создать новый файл: оставь блок между SEARCH и ======= пустым.
++ • Удалить код: оставь блок между ======= и REPLACE пустым.
++ Мое задание: """
++ def find_indent_block_end(lines: list[str], start_idx: int) -> int:
++ REPLACE
++ code
++ Code
++ download
++ content_copy
++ expand_less
++ ```python
++ FILE: main.py
++ <<<<<<< SEARCH
++         lines_out = [f"При сборке/запуске проекта возникло ошибок: {len(self.build_errors)} шт. Исправь их через блоки SEARCH/REPLACE:\n"]
++ =======
++         lines_out = [
++             f"При сборке/запуске проекта возникло ошибок: {len(self.build_errors)} шт.\n"
++             f"ВАЖНО: НЕ пиши никаких объяснений и текста! Выдай ТОЛЬКО блоки кода FILE: + SEARCH/REPLACE с исправлением:\n"
++         ]
+```
+
+```diff
+@@ Изменение #2 @@
+- block_rx = re.compile(r'^<{5,12}\s*SEARCH[ \t]*\n(.*?)^={5,12}[ \t]*\n(.*?)^>{5,12}\s*REPLACE', re.DOTALL | re.MULTILINE)
+-         file_rx = re.compile(r'(?:FILE|#\s*===\s*FILE)\s*:\s*([^\n\r`*#]+)', re.IGNORECASE)
+-         blocks = []
+-         prev_end = 0
+-         for m in block_rx.finditer(raw_clip):
+-             prefix_chunk = raw_clip[max(prev_end, m.start() - 350):m.start()]
+-             f_matches = file_rx.findall(prefix_chunk)
+-             hint_file = f_matches[-1].strip() if f_matches else ""
+-             search_body, replace_body = m.group(1), m.group(2)
+-             if not hint_file and search_body.lstrip().upper().startswith("FILE:"):
+-                 first_ln, _, rest_s = search_body.lstrip().partition('\n')
+-                 fm = file_rx.search(first_ln)
+-                 if fm:
+-                     hint_file = fm.group(1).strip()
+-                     search_body = rest_s
+-             blocks.append((hint_file, search_body, replace_body))
+-             prev_end = m.end()
+-         # Автоматически переключаемся на нужную вкладку проекта, если сейчас открыт другой проект!
+-         switched_to = self._auto_select_matching_project(blocks)
+-         files_content = dict(self.files_cache)
+-         orig_snapshot = dict(files_content)
+-         self.last_backups.clear()
+-         self.modified_files.clear()
+-         self.modified_methods.clear()
+-         self.file_diffs.clear()
+-         applied, already, failed, log_entries, failed_files = 0, 0, 0, [], set()
+-         if switched_to:
+-             log_entries.append((f"🔀 АВТО-ПЕРЕКЛЮЧЕНИЕ ВКЛАДКИ ПРОЕКТА НА: [{switched_to}]\n", "log_info"))
+-         if blocks:
+-             log_entries.append((f"⚡ ПРИМЕНЕНИЕ БЛОКОВ SEARCH/REPLACE ({len(blocks)} шт.)\n", "log_head"))
+-             proj_name = os.path.basename(self.active_project.rstrip("/\\")) if self.active_project else ""
+-             # Находим настоящую папку проекта (где лежит .csproj / Program.cs), если открыта верхняя папка решения (.sln)
+-             root_has_csproj = any("/" not in k and k.endswith(".csproj") for k in files_content)
+-             code_root_prefix = ""
+-             if not root_has_csproj:
+-                 csproj_dirs = sorted({os.path.dirname(k).replace('\\', '/') for k in files_content if k.endswith(".csproj") and "/" in k})
+-                 if len(csproj_dirs) == 1:
+-                     code_root_prefix = csproj_dirs[0]
+-                 elif proj_name and any(k.casefold().startswith(proj_name.casefold() + "/") for k in files_content):
+-                     code_root_prefix = proj_name
+-             for i, (hint_file, search, replace) in enumerate(blocks, 1):
+-                 s_clean, r_clean = search.strip(), replace.strip()
+-                 hint = hint_file.strip().strip('`*# ').replace('\\', '/').lstrip('/') if hint_file else None
+-                 # Если SEARCH пустой и FILE: не захватился — сами вычисляем путь из namespace и имени класса C#!
+-                 if not s_clean and not hint and r_clean:
+-                     m_ns = re.search(r'\bnamespace\s+([A-Za-z0-9_.]+)', r_clean)
+-                     m_cl = re.search(r'\b(?:class|struct|interface|record)\s+([A-Za-z_][A-Za-z0-9_]*)', r_clean)
+-                     if m_cl:
+-                         cls_n = m_cl.group(1)
+-                         if m_ns:
+-                             ns_parts = m_ns.group(1).split('.')
+-                             if proj_name and ns_parts[0].casefold() == proj_name.casefold():
+-                                 ns_parts = ns_parts[1:]
+-                             hint = "/".join(ns_parts + [f"{cls_n}.cs"]) if ns_parts else f"{cls_n}.cs"
+-                         else:
+-                             hint = f"{cls_n}.cs"
+-                 # Авто-привязка пути к папке проекта (.csproj), чтобы файлы не создавались в корне решения (.sln)
+-                 if hint:
+-                     if code_root_prefix and not hint.casefold().startswith(code_root_prefix.casefold() + "/"):
+-                         # Если ранее этот файл был ошибочно создан в корне решения — удаляем ошибочный дубликат!
+-                         wrong_abs = os.path.join(self.active_project, hint)
+-                         if os.path.isfile(wrong_abs):
+-                             try:
+-                                 os.remove(wrong_abs)
+-                                 files_content.pop(hint, None)
+-                                 os.removedirs(os.path.dirname(wrong_abs))
+-                             except Exception:
+-                                 pass
+-                         hint = f"{code_root_prefix}/{hint}"
+-                     # Ищем точное совпадение с существующим файлом без учета регистра
+-                     for existing_k in list(files_content.keys()):
+-                         if existing_k.casefold() == hint.casefold() or existing_k.casefold().endswith("/" + hint.casefold()):
+-                             if not code_root_prefix or existing_k.casefold().startswith(code_root_prefix.casefold() + "/"):
+-                                 hint = existing_k
+-                                 break
++ block_rx = re.compile(r'^<{5,12}\s*SEARCH[ \t]*\n(.*?)^={5,12}[ \t]*\n(.*?)^>{5,12}\s*REPLACE', re.DOTALL | re.MULTILINE)
++         file_rx = re.compile(r'(?:FILE|#\s*===\s*FILE)\s*:\s*([^\n\r`*#]+)', re.IGNORECASE)
++         ext_pat = "|".join(e.lstrip(".") for e in CODE_EXTS)
++         bare_path_rx = re.compile(rf'([A-Za-z0-9_./\\-]+\.(?:{ext_pat}))\b', re.IGNORECASE)
++         blocks = []
++         prev_end = 0
++         for m in block_rx.finditer(raw_clip):
++             prefix_chunk = raw_clip[max(prev_end, m.start() - 400):m.start()]
++             f_matches = file_rx.findall(prefix_chunk)
++             hint_file = f_matches[-1].strip() if f_matches else ""
++             search_body, replace_body = m.group(1), m.group(2)
++             # Если ИИ написал FILE: первой строкой внутри SEARCH или REPLACE
++             if not hint_file and re.match(r'^\s*(?://|#)?\s*FILE\s*:', search_body, re.IGNORECASE):
++                 first_ln, _, rest_s = search_body.lstrip().partition('\n')
++                 fm = file_rx.search(first_ln)
++                 if fm:
++                     hint_file = fm.group(1).strip()
++                     search_body = rest_s
++             if not hint_file and not search_body.strip() and re.match(r'^\s*(?://|#)?\s*FILE\s*:', replace_body, re.IGNORECASE):
++                 first_ln, _, rest_r = replace_body.lstrip().partition('\n')
++                 fm = file_rx.search(first_ln)
++                 if fm:
++                     hint_file = fm.group(1).strip()
++                     replace_body = rest_r
++             # Если ИИ забыл слово FILE:, но написал путь к файлу в заголовке перед блоком
++             if not hint_file:
++                 bp_matches = bare_path_rx.findall(prefix_chunk)
++                 if bp_matches:
++                     hint_file = bp_matches[-1].strip()
++             blocks.append((hint_file, search_body, replace_body))
++             prev_end = m.end()
++         # Автоматически переключаемся на нужную вкладку проекта, если сейчас открыт другой проект!
++         switched_to = self._auto_select_matching_project(blocks)
++         files_content = dict(self.files_cache)
++         orig_snapshot = dict(files_content)
++         self.last_backups.clear()
++         self.modified_files.clear()
++         self.modified_methods.clear()
++         self.file_diffs.clear()
++         applied, already, failed, log_entries, failed_files = 0, 0, 0, [], set()
++         if switched_to:
++             log_entries.append((f"🔀 АВТО-ПЕРЕКЛЮЧЕНИЕ ВКЛАДКИ ПРОЕКТА НА: [{switched_to}]\n", "log_info"))
++         if blocks:
++             log_entries.append((f"⚡ ПРИМЕНЕНИЕ БЛОКОВ SEARCH/REPLACE ({len(blocks)} шт.)\n", "log_head"))
++             proj_name = os.path.basename(self.active_project.rstrip("/\\")) if self.active_project else ""
++             # Находим настоящую папку проекта (где лежит .csproj / Program.cs) напрямую на диске и в кэше
++             root_has_csproj = any("/" not in k and k.endswith(".csproj") for k in files_content)
++             code_root_prefix = ""
++             if not root_has_csproj and self.active_project:
++                 csproj_dirs = sorted({os.path.dirname(k).replace('\\', '/') for k in files_content if k.endswith(".csproj") and "/" in k})
++                 if csproj_dirs:
++                     code_root_prefix = csproj_dirs[0]
++                 elif proj_name and os.path.isdir(os.path.join(self.active_project, proj_name)):
++                     sub_p = os.path.join(self.active_project, proj_name)
++                     if any(f.endswith(".csproj") or f == "Program.cs" for f in os.listdir(sub_p)):
++                         code_root_prefix = proj_name
++             # Авто-перенос: если в корне решения (.sln) ранее случайно создались папки Filters/Services/Models/Views/Areas — переносим их внутрь проекта!
++             if code_root_prefix and self.active_project:
++                 stray_folders = ("Filters", "Services", "ViewModels", "Models", "Controllers", "Views", "Areas", "Middleware", "Data", "Migrations")
++                 for sf in stray_folders:
++                     wrong_dir = os.path.join(self.active_project, sf)
++                     if os.path.isdir(wrong_dir) and sf.casefold() != code_root_prefix.casefold():
++                         for r_root, _, r_files in os.walk(wrong_dir, topdown=False):
++                             for rf in r_files:
++                                 w_file = os.path.join(r_root, rf)
++                                 rel_in_sln = os.path.relpath(w_file, self.active_project).replace('\\', '/')
++                                 right_rel = f"{code_root_prefix}/{rel_in_sln}"
++                                 right_abs = os.path.join(self.active_project, right_rel)
++                                 try:
++                                     os.makedirs(os.path.dirname(right_abs), exist_ok=True)
++                                     if not os.path.exists(right_abs):
++                                         with open(w_file, 'r', encoding='utf-8') as src_f:
++                                             c_data = src_f.read().replace('\r\n', '\n')
++                                         with open(right_abs, 'w', encoding='utf-8') as dst_f:
++                                             dst_f.write(c_data)
++                                         files_content[right_rel] = c_data
++                                         self.files_cache[right_rel] = c_data
++                                     os.remove(w_file)
++                                     files_content.pop(rel_in_sln, None)
++                                     self.files_cache.pop(rel_in_sln, None)
++                                 except Exception:
++                                     pass
++                             try:
++                                 os.rmdir(r_root)
++                             except Exception:
++                                 pass
++             for i, (hint_file, search, replace) in enumerate(blocks, 1):
++                 s_clean, r_clean = search.strip(), replace.strip()
++                 hint = hint_file.strip().strip('`*# ').replace('\\', '/').lstrip('./') if hint_file else None
++                 # Если SEARCH пустой и FILE: не захватился — вычисляем путь из namespace и имени класса C#
++                 if not s_clean and not hint and r_clean:
++                     m_ns = re.search(r'\bnamespace\s+([A-Za-z0-9_.]+)', r_clean)
++                     # Ищем именно главный class/interface, а не вспомогательный record в начале файла
++                     m_cl = re.search(r'\b(?:class|interface|struct)\s+([A-Za-z_][A-Za-z0-9_]*)', r_clean) or re.search(r'\brecord\s+([A-Za-z_][A-Za-z0-9_]*)', r_clean)
++                     if m_cl:
++                         cls_n = m_cl.group(1)
++                         if m_ns:
++                             ns_parts = m_ns.group(1).split('.')
++                             if proj_name and ns_parts[0].casefold() == proj_name.casefold():
++                                 ns_parts = ns_parts[1:]
++                             hint = "/".join(ns_parts + [f"{cls_n}.cs"]) if ns_parts else f"{cls_n}.cs"
++                         else:
++                             hint = f"{cls_n}.cs"
++                 # Всегда привязываем путь к папке проекта (.csproj), чтобы файлы и папки ложились строго в проект!
++                 if hint:
++                     if code_root_prefix and not hint.casefold().startswith(code_root_prefix.casefold() + "/"):
++                         hint = f"{code_root_prefix}/{hint}"
++                     for existing_k in list(files_content.keys()):
++                         if existing_k.casefold() == hint.casefold() or existing_k.casefold().endswith("/" + hint.casefold()):
++                             if not code_root_prefix or existing_k.casefold().startswith(code_root_prefix.casefold() + "/"):
++                                 hint = existing_k
++                                 break
+```
+
+---
+
+## ⚡ Изменения от 2026-12-09 15:14:37
+**Файлы (1):** main.py | **Применено:** 4 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self.protocol("WM_DELETE_WINDOW", self._on_close)
+-         self._last_seen_clipboard = self.get_clipboard()
+-         self._start_browser_bridge_server()
+-         self.after(500, self._watch_clipboard)
++ self._resize_after_id = None
++         self.bind("<Configure>", self._on_window_configure)
++         self.protocol("WM_DELETE_WINDOW", self._on_close)
++         self._last_seen_clipboard = self.get_clipboard()
++         self._start_browser_bridge_server()
++         self.after(500, self._watch_clipboard)
+```
+
+```diff
+@@ Изменение #2 @@
+- main_paned.bind("<ButtonRelease-1>", lambda e: self.after(60, self._save_config))
++ main_paned.bind("<ButtonRelease-1>", lambda e: self.after(60, self._on_sash_dragged))
+```
+
+```diff
+@@ Изменение #3 @@
+- center_paned.bind("<ButtonRelease-1>", lambda e: self.after(60, self._save_config))
++ center_paned.bind("<ButtonRelease-1>", lambda e: self.after(60, self._on_sash_dragged))
+```
+
+```diff
+@@ Изменение #4 @@
+- def run_project(self):
+-         self.reload_project()
+-         kind, target, cwd = self._find_run_target()
+-         if kind == "dotnet":
+-             self._run_background_cmd(["dotnet", "run", "--project", target], cwd, f"▶️ Запуск C# (.NET): {os.path.basename(target)}", is_run=True)
++ def run_project(self):
++         self.reload_project()
++         kind, target, cwd = self._find_run_target()
++         if kind == "dotnet":
++             # Автоматически закрываем старый запущенный экземпляр сайта (<Project>.exe), чтобы порт не был занят!
++             exe_name = os.path.splitext(os.path.basename(target))[0] + ".exe"
++             try:
++                 flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
++                 r = subprocess.run(["taskkill", "/F", "/IM", exe_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
++                 if r.returncode == 0:
++                     self.log_write(f"🔄 Закрыт старый процесс {exe_name} (освобождён порт)\n", "log_info")
++             except Exception:
++                 pass
++             self._run_background_cmd(["dotnet", "run", "--project", target], cwd, f"▶️ Запуск C# (.NET): {os.path.basename(target)}", is_run=True)
+```
+
+---
+
+## ⚡ Изменения от 2026-12-09 14:51:08
+**Файлы (1):** main.py | **Применено:** 5 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- # 2. ПАНЕЛЬ КНОПОК
+-         toolbar = tk.Frame(self, bg="#252526", pady=7, padx=10)
+-         toolbar.pack(side=tk.TOP, fill=tk.X)
+-         bs = {"relief": tk.FLAT, "font": ("Segoe UI", 9, "bold"), "padx": 10, "pady": 5, "cursor": "hand2"}
++ # 2. ПАНЕЛЬ КНОПОК
++         toolbar = tk.Frame(self, bg="#252526", pady=7, padx=10)
++         self.toolbar = toolbar
++         toolbar.pack(side=tk.TOP, fill=tk.X)
++         bs = {"relief": tk.FLAT, "font": ("Segoe UI", 9, "bold"), "padx": 10, "pady": 5, "cursor": "hand2"}
+```
+
+```diff
+@@ Изменение #2 @@
+- tk.Button(toolbar, text="⏹ Стоп", bg="#8c2323", fg="#ffffff", activebackground="#b02c2c", command=self.stop_project, **bs).pack(side=tk.LEFT, padx=3)
+-         tk.Button(toolbar, text="🔄 Обновить", bg="#333337", fg="#cccccc", activebackground="#44444a", command=self.reload_project, **bs).pack(side=tk.RIGHT, padx=4)
+-         # 3. ТРЕХКОЛОНОЧНАЯ ОБЛАСТЬ:
++ tk.Button(toolbar, text="⏹ Стоп", bg="#8c2323", fg="#ffffff", activebackground="#b02c2c", command=self.stop_project, **bs).pack(side=tk.LEFT, padx=3)
++         tk.Button(toolbar, text="🔄 Обновить", bg="#333337", fg="#cccccc", activebackground="#44444a", command=self.reload_project, **bs).pack(side=tk.RIGHT, padx=4)
++         # 2.5 ПАНЕЛЬ EF CORE МИГРАЦИЙ (видна только для C# проектов с DbContext)
++         self.ef_bar = tk.Frame(self, bg="#1d242d", pady=5, padx=10)
++         tk.Label(self.ef_bar, text="🗄️ EF Core Контекст:", bg="#1d242d", fg="#4ec9b0", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT, padx=(0, 6))
++         self.ef_radios_frame = tk.Frame(self.ef_bar, bg="#1d242d")
++         self.ef_radios_frame.pack(side=tk.LEFT, padx=(0, 10))
++         tk.Label(self.ef_bar, text="Имя миграции (опц.):", bg="#1d242d", fg="#aaaaaa", font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=(6, 4))
++         tk.Entry(self.ef_bar, textvariable=self.mig_name_var, bg="#2d333b", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Consolas", 9), width=20).pack(side=tk.LEFT, ipady=3, padx=(0, 8))
++         ef_bs = {"relief": tk.FLAT, "font": ("Segoe UI", 8, "bold"), "padx": 10, "pady": 4, "cursor": "hand2"}
++         tk.Button(self.ef_bar, text="🗄️ Миграция + Update DB", bg="#1b6e78", fg="white", activebackground="#238c99", command=self.run_ef_migrate_and_update, **ef_bs).pack(side=tk.LEFT, padx=3)
++         tk.Button(self.ef_bar, text="⬆️ Только Update DB", bg="#33557a", fg="white", activebackground="#416c9c", command=self.run_ef_update_only, **ef_bs).pack(side=tk.LEFT, padx=3)
++         # 3. ТРЕХКОЛОНОЧНАЯ ОБЛАСТЬ:
+```
+
+```diff
+@@ Изменение #3 @@
+- self.refresh_tree()
+-         self.run_class_search()
++ self.refresh_tree()
++         self.run_class_search()
++         self._refresh_ef_contexts_bar()
+```
+
+```diff
+@@ Изменение #4 @@
+- self.smart_search_var.set(d.get("smart_search", True))
+-                     self._saved_layout = {
++ self.smart_search_var.set(d.get("smart_search", True))
++                     self._saved_contexts = d.get("selected_contexts", {})
++                     self._saved_layout = {
+```
+
+```diff
+@@ Изменение #5 @@
+- "smart_search": self.smart_search_var.get(),
+-                 "geometry": self._saved_layout.get("geometry"),
++ "smart_search": self.smart_search_var.get(),
++                 "selected_contexts": self._saved_contexts,
++                 "geometry": self._saved_layout.get("geometry"),
+```
+
+---
+
+## ⚡ Изменения от 2026-12-09 14:41:48
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 1
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._layout_restored = False
+-         self._processed_signatures = set()
++ self._layout_restored = False
++         self._processed_signatures = set()
++         self.run_proc = None
++         self.build_errors = []
++         self._seen_err_keys = set()
++         self._opened_run_url = False
+```
+
+---
+
+## ⚡ Изменения от 2026-12-09 14:39:32
+**Файлы (1):** main.py | **Применено:** 3 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- import threading
+- from http.server import BaseHTTPRequestHandler, HTTPServer
+- import tkinter as tk
++ import threading
++ import subprocess
++ import webbrowser
++ from http.server import BaseHTTPRequestHandler, HTTPServer
++ import tkinter as tk
+```
+
+```diff
+@@ Изменение #2 @@
+- self._layout_restored = False
+-         self._processed_signatures = set()
++ self._layout_restored = False
++         self._processed_signatures = set()
++         self.run_proc = None
++         self.build_errors = []
++         self._seen_err_keys = set()
++         self._opened_run_url = False
+```
+
+```diff
+@@ Изменение #3 @@
+- tk.Button(toolbar, text="↩️ Undo", bg="#6e3630", fg="#ffcccc", activebackground="#8a443c", command=self.undo_last_apply, **bs).pack(side=tk.LEFT, padx=4)
+-         tk.Button(toolbar, text="🔄 Обновить", bg="#333337", fg="#cccccc", activebackground="#44444a", command=self.reload_project, **bs).pack(side=tk.RIGHT, padx=4)
++ tk.Button(toolbar, text="↩️ Undo", bg="#6e3630", fg="#ffcccc", activebackground="#8a443c", command=self.undo_last_apply, **bs).pack(side=tk.LEFT, padx=4)
++         tk.Button(toolbar, text="🔨 Сборка", bg="#5c5218", fg="#fff3b0", activebackground="#786b20", command=self.build_project, **bs).pack(side=tk.LEFT, padx=(8, 3))
++         tk.Button(toolbar, text="▶️ Запуск", bg="#1e6f3d", fg="#ffffff", activebackground="#278f4f", command=self.run_project, **bs).pack(side=tk.LEFT, padx=3)
++         tk.Button(toolbar, text="⏹ Стоп", bg="#8c2323", fg="#ffffff", activebackground="#b02c2c", command=self.stop_project, **bs).pack(side=tk.LEFT, padx=3)
++         tk.Button(toolbar, text="🔄 Обновить", bg="#333337", fg="#cccccc", activebackground="#44444a", command=self.reload_project, **bs).pack(side=tk.RIGHT, padx=4)
+```
+
+---
+
+## ⚡ Изменения от 2026-12-08 14:48:10
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- BROWSER_JS_SCRIPT = """// ==UserScript==
+- // @name         AI Studio -> AutoReplacer Bridge
+- // @namespace    http://tampermonkey.net/
+- // @version      1.2
+- // @description  Автоматически отправляет блоки SEARCH/REPLACE из Google AI Studio напрямую в программу AI Bridge
+- // @match        https://aistudio.google.com/*
+- // @grant        none
+- // ==/UserScript==
+- (function() {
+-     'use strict';
+-     let lastSentHash = "";
+-     let idleTimer = null;
+-     function showToast(msg, color = "#0e639c") {
+-         let t = document.createElement("div");
+-         t.textContent = msg;
+-         t.style = `position:fixed;bottom:65px;right:20px;background:${color};color:#fff;padding:10px 18px;border-radius:8px;font-family:sans-serif;font-size:13px;font-weight:bold;z-index:999999;box-shadow:0 4px 12px rgba(0,0,0,0.4);transition:opacity 0.3s;`;
+-         document.body.appendChild(t);
+-         setTimeout(() => t.remove(), 3500);
+-     }
+-     function pushToApp(force = false) {
+-         const turns = Array.from(document.querySelectorAll("ms-chat-turn"));
+-         if (!turns.length) return;
+-         const sLineRx = /^[ \\t]*<{5,12}[ \\t]*SEARCH[ \\t]*$/gm;
+-         const rLineRx = /^[ \\t]*>{5,12}[ \\t]*REPLACE[ \\t]*$/gm;
+-         let fullText = "";
+-         for (let i = turns.length - 1; i >= 0; i--) {
+-             const txt = (turns[i].innerText || "").replace(/\\r\\n/g, "\\n");
+-             if (/^[ \\t]*<{5,12}[ \\t]*SEARCH[ \\t]*$/m.test(txt)) {
+-                 fullText = txt;
+-                 break;
+-             }
+-         }
+-         if (!fullText) {
+-             if (force) showToast("⚠️ В ответах не найдено блоков SEARCH/REPLACE", "#a86e20");
+-             return;
+-         }
+-         const sMatches = [...fullText.matchAll(sLineRx)];
+-         const rMatches = [...fullText.matchAll(rLineRx)];
+-         if (rMatches.length === 0) {
+-             if (force) showToast("⏳ ИИ ещё печатает первый блок...", "#a86e20");
+-             return;
+-         }
+-         const lastS = sMatches[sMatches.length - 1].index;
+-         const lastR = rMatches[rMatches.length - 1].index;
+-         if (!force && (rMatches.length < sMatches.length || lastR < lastS)) return;
+-         if (!force && fullText === lastSentHash) return;
+-         lastSentHash = fullText;
+-         const payload = force ? (fullText + `\\n<!-- push_${Date.now()} -->`) : fullText;
+-         const ta = document.createElement("textarea");
+-         ta.value = payload;
+-         ta.style.position = "fixed";
+-         ta.style.left = "-9999px";
+-         document.body.appendChild(ta);
+-         ta.focus();
+-         ta.select();
+-         const ok = document.execCommand("copy");
+-         ta.remove();
+-         if (ok) {
+-             showToast(`⚡ Отправлено в AI Bridge (${rMatches.length} блок.)!`, "#2ea043");
+-         } else if (navigator.clipboard && navigator.clipboard.writeText) {
+-             navigator.clipboard.writeText(payload).then(() => {
+-                 showToast(`⚡ Отправлено в AI Bridge (${rMatches.length} блок.)!`, "#2ea043");
+-             });
+-         }
+-     }
+-     // Добавляем удобную кнопку в правый нижний угол AI Studio
+-     const oldBtn = document.getElementById("ai-bridge-push-btn");
+-     if (oldBtn) oldBtn.remove();
+-     const btn = document.createElement("button");
+-     btn.id = "ai-bridge-push-btn";
+-     btn.textContent = "⚡ Отправить в AI Bridge";
+-     btn.style = "position:fixed;bottom:18px;right:20px;background:#0e639c;color:#fff;border:none;padding:9px 16px;border-radius:8px;font-family:sans-serif;font-size:13px;font-weight:bold;cursor:pointer;z-index:999999;box-shadow:0 4px 12px rgba(0,0,0,0.4);";
+-     btn.onclick = () => pushToApp(true);
+-     document.body.appendChild(btn);
+-     const observer = new MutationObserver(() => {
+-         clearTimeout(idleTimer);
+-         idleTimer = setTimeout(() => pushToApp(false), 1200);
+-     });
+-     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+-     showToast("🟢 Мост с AI Bridge активирован!");
+- })();"""
++ BROWSER_JS_SCRIPT = r"""// ==UserScript==
++ // @name         AI Studio -> AutoReplacer Bridge
++ // @namespace    http://tampermonkey.net/
++ // @version      3.1
++ // @description  Авто-мост из Google AI Studio в AI Studio Bridge (поддержка свернутых блоков кода!)
++ // @match        https://aistudio.google.com/*
++ // @grant        GM_xmlhttpRequest
++ // @grant        GM_setClipboard
++ // @connect      127.0.0.1
++ // @connect      localhost
++ // ==/UserScript==
++ (function() {
++     'use strict';
++     let lastSentSig = "";
++     let idleTimer = null;
++     const expandedTurns = new WeakSet();
++     function showToast(msg, color = "#0e639c") {
++         let t = document.createElement("div");
++         t.textContent = msg;
++         t.style = `position:fixed;bottom:65px;right:20px;background:${color};color:#fff;padding:10px 18px;border-radius:8px;font-family:sans-serif;font-size:13px;font-weight:bold;z-index:999999;box-shadow:0 4px 12px rgba(0,0,0,0.4);`;
++         document.body.appendChild(t);
++         setTimeout(() => t.remove(), 3500);
++     }
++     function isModelStillGenerating() {
++         const stopBtn = document.querySelector(
++             'button[aria-label*="Stop" i], button[aria-label*="Cancel" i], button[aria-label*="Остановить" i], ms-run-button .stoppable'
++         );
++         return Boolean(stopBtn && stopBtn.offsetParent !== null);
++     }
++     function getLatestModelTurn() {
++         const selectors = [
++             "ms-chat-turn",
++             "[data-turn-role='model']",
++             ".chat-turn-container",
++             "[class*='turn-content']",
++             "article"
++         ];
++         for (const sel of selectors) {
++             const els = Array.from(document.querySelectorAll(sel));
++             for (let i = els.length - 1; i >= 0; i--) {
++                 const txt = (els[i].textContent || "").trim();
++                 if (txt.length > 5 && !els[i].querySelector("textarea")) {
++                     return els[i];
++                 }
++             }
++         }
++         return document.querySelector("main") || document.body;
++     }
++     function extractTextSmart(turnEl) {
++         if (!turnEl) return "";
++         const sLineTest = /^[ \t]*<{5,12}[ \t]*SEARCH[ \t]*$/m;
++         const visText = (turnEl.innerText || "").replace(/\r\n/g, "\n");
++         if (sLineTest.test(visText)) return visText;
++         const rawText = (turnEl.textContent || "").replace(/\r\n/g, "\n");
++         if (sLineTest.test(rawText)) {
++             const chunks = [];
++             const walker = document.createTreeWalker(turnEl, NodeFilter.SHOW_ELEMENT);
++             let node;
++             while ((node = walker.nextNode())) {
++                 if (node.tagName === "PRE") {
++                     chunks.push((node.textContent || "").replace(/\r\n/g, "\n"));
++                 } else if (/^(P|H1|H2|H3|H4|DIV)$/.test(node.tagName) && node.children.length <= 2) {
++                     const t = (node.innerText || node.textContent || "").trim();
++                     if (/^FILE\s*:/i.test(t) && t.length < 250) chunks.push(t);
++                 }
++             }
++             return chunks.length ? chunks.join("\n\n") : rawText;
++         }
++         return "";
++     }
++     function expandCollapsedCodeBlocks(turnEl) {
++         if (!turnEl) return 0;
++         let clicked = 0;
++         const codeBlocks = turnEl.querySelectorAll("ms-code-block, [class*='code-block']");
++         for (const blk of codeBlocks) {
++             if (blk.querySelector("pre") && (blk.innerText || "").includes("SEARCH")) continue;
++             const header = blk.querySelector("mat-expansion-panel-header[aria-expanded='false'], [aria-expanded='false']");
++             if (header) {
++                 header.click();
++                 clicked++;
++                 continue;
++             }
++             const btns = Array.from(blk.querySelectorAll("button"));
++             for (const b of btns) {
++                 const label = ((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")).toLowerCase();
++                 if (label.includes("download") || label.includes("copy") || label.includes("скачат") || label.includes("копир")) continue;
++                 if (label.includes("expand") || label.includes("arrow_down") || label.includes("chevron") || b === btns[btns.length - 1]) {
++                     b.click();
++                     clicked++;
++                     break;
++                 }
++             }
++         }
++         if (clicked === 0) {
++             const headers = turnEl.querySelectorAll("mat-expansion-panel-header[aria-expanded='false']");
++             for (const h of headers) {
++                 const t = (h.innerText || h.textContent || "").trim();
++                 if (/thought|thinking|мысли|размышл/i.test(t)) continue;
++                 if (t.length < 40) {
++                     h.click();
++                     clicked++;
++                 }
++             }
++         }
++         return clicked;
++     }
++     function computeBlocksSignature(text) {
++         const rx = /^[ \t]*<{5,12}[ \t]*SEARCH[ \t]*\n([\s\S]*?)^[ \t]*={5,12}[ \t]*\n([\s\S]*?)^[ \t]*>{5,12}[ \t]*REPLACE[ \t]*$/gm;
++         const parts = [];
++         let m;
++         while ((m = rx.exec(text)) !== null) {
++             parts.push(m[1].trim() + ":::" + m[2].trim());
++         }
++         return parts.join("|||");
++     }
++     function fallbackClipboard(payload, blockCount) {
++         if (typeof GM_setClipboard === "function") {
++             try {
++                 GM_setClipboard(payload, "text");
++                 showToast(`⚡ Отправлено через буфер (${blockCount} блок.)!`, "#2ea043");
++                 return;
++             } catch (e) {}
++         }
++         try {
++             const ta = document.createElement("textarea");
++             ta.value = payload;
++             ta.style.position = "fixed";
++             ta.style.left = "-9999px";
++             document.body.appendChild(ta);
++             ta.focus();
++             ta.select();
++             const ok = document.execCommand("copy");
++             ta.remove();
++             if (ok) {
++                 showToast(`⚡ Отправлено через буфер (${blockCount} блок.)!`, "#2ea043");
++                 return;
++             }
++         } catch (e) {}
++         if (navigator.clipboard && navigator.clipboard.writeText) {
++             navigator.clipboard.writeText(payload).then(() => {
++                 showToast(`⚡ Отправлено через буфер (${blockCount} блок.)!`, "#2ea043");
++             }).catch(() => {});
++         }
++     }
++     function pushToApp(force = false, alreadyExpanded = false) {
++         if (!force && isModelStillGenerating()) return;
++         const latestTurn = getLatestModelTurn();
++         let fullText = extractTextSmart(latestTurn);
++         if (!fullText && latestTurn && !alreadyExpanded) {
++             const turnVis = latestTurn.innerText || "";
++             const looksLikeCodeTurn = turnVis.includes("FILE:") || latestTurn.querySelector("ms-code-block, [class*='code-block']");
++             if (looksLikeCodeTurn && (force || !expandedTurns.has(latestTurn))) {
++                 const opened = expandCollapsedCodeBlocks(latestTurn);
++                 if (opened > 0) {
++                     expandedTurns.add(latestTurn);
++                     setTimeout(() => pushToApp(force, true), 350);
++                     return;
++                 }
++             }
++         }
++         if (!fullText) {
++             if (force) showToast("⚠️ В последнем ответе не найдено блоков SEARCH/REPLACE", "#a86e20");
++             return;
++         }
++         const sMatches = [...fullText.matchAll(/^[ \t]*<{5,12}[ \t]*SEARCH[ \t]*$/gm)];
++         const rMatches = [...fullText.matchAll(/^[ \t]*>{5,12}[ \t]*REPLACE[ \t]*$/gm)];
++         if (rMatches.length === 0) {
++             if (force) showToast("⏳ ИИ ещё печатает первый блок...", "#a86e20");
++             return;
++         }
++         const lastS = sMatches[sMatches.length - 1].index;
++         const lastR = rMatches[rMatches.length - 1].index;
++         if (!force && (rMatches.length < sMatches.length || lastR < lastS)) return;
++         const sig = computeBlocksSignature(fullText);
++         if (!sig) return;
++         if (!force && sig === lastSentSig) return;
++         lastSentSig = sig;
++         const payload = force ? (fullText + `\n<!-- push_${Date.now()} -->`) : fullText;
++         if (typeof GM_xmlhttpRequest === "function") {
++             GM_xmlhttpRequest({
++                 method: "POST",
++                 url: "http://127.0.0.1:17321/apply",
++                 headers: { "Content-Type": "text/plain;charset=utf-8" },
++                 data: payload,
++                 timeout: 4000,
++                 onload: () => showToast(`⚡ Отправлено в AI Bridge (${rMatches.length} блок.)!`, "#2ea043"),
++                 onerror: () => fallbackClipboard(payload, rMatches.length),
++                 ontimeout: () => fallbackClipboard(payload, rMatches.length)
++             });
++         } else {
++             fallbackClipboard(payload, rMatches.length);
++         }
++     }
++     setTimeout(() => {
++         const t = getLatestModelTurn();
++         if (t) {
++             expandedTurns.add(t);
++             const initText = extractTextSmart(t);
++             if (initText) lastSentSig = computeBlocksSignature(initText);
++         }
++     }, 1500);
++     const oldBtn = document.getElementById("ai-bridge-push-btn");
++     if (oldBtn) oldBtn.remove();
++     const btn = document.createElement("button");
++     btn.id = "ai-bridge-push-btn";
++     btn.textContent = "⚡ Отправить в AI Bridge";
++     btn.style = "position:fixed;bottom:18px;right:20px;background:#0e639c;color:#fff;border:none;padding:9px 16px;border-radius:8px;font-family:sans-serif;font-size:13px;font-weight:bold;cursor:pointer;z-index:999999;box-shadow:0 4px 12px rgba(0,0,0,0.4);";
++     btn.onclick = () => pushToApp(true, false);
++     document.body.appendChild(btn);
++     const observer = new MutationObserver(() => {
++         clearTimeout(idleTimer);
++         idleTimer = setTimeout(() => pushToApp(false, false), 1500);
++     });
++     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
++     showToast("🟢 Авто-мост AI Bridge v3.1 (со свернутыми блоками) активен!");
++ })();"""
+```
+
+---
+
+## ⚡ Изменения от 2026-12-08 14:21:46
+**Файлы (1):** main.py | **Применено:** 3 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- def _send_cors(self, code=200):
+-                 self.send_response(code)
+-                 self.send_header("Access-Control-Allow-Origin", "*")
+-                 self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
+-                 self.send_header("Access-Control-Allow-Headers", "Content-Type")
+-                 self.end_headers()
++ def _send_cors(self, code=200):
++                 self.send_response(code)
++                 self.send_header("Access-Control-Allow-Origin", "*")
++                 self.send_header("Access-Control-Allow-Private-Network", "true")
++                 self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
++                 self.send_header("Access-Control-Allow-Headers", "Content-Type")
++                 self.end_headers()
+```
+
+```diff
+@@ Изменение #2 @@
+- def _apply_from_browser_push(self, text: str):
+-         if not self.auto_apply_var.get():
+-             return
+-         self.set_clipboard(text)
+-         self.apply_from_clipboard()
+-         if self.modified_files:
+-             self.bell()
+-             self.status_var.set("🌐 [НАПРЯМУЮ ИЗ БРАУЗЕРА] " + self.status_var.get())
++ def _apply_from_browser_push(self, text: str):
++         if not self.auto_apply_var.get():
++             return
++         norm = text.replace('\r\n', '\n')
++         sig = self._get_blocks_signature(norm)
++         is_manual_push = "<!-- push_" in norm
++         if sig and not is_manual_push and sig in self._processed_signatures:
++             return
++         if sig:
++             self._processed_signatures.add(sig)
++         self.apply_from_clipboard(is_auto=True, direct_text=text)
++         if self.modified_files:
++             self.bell()
++             self.status_var.set("🌐 [НАПРЯМУЮ ИЗ БРАУЗЕРА] " + self.status_var.get())
+```
+
+```diff
+@@ Изменение #3 @@
+- def apply_from_clipboard(self, is_auto: bool = False):
+-         raw_clip = self.get_clipboard().replace('\r\n', '\n')
+-         if not raw_clip.strip():
+-             return
++ def apply_from_clipboard(self, is_auto: bool = False, direct_text: str | None = None):
++         raw_clip = (direct_text if direct_text is not None else self.get_clipboard()).replace('\r\n', '\n')
++         if not raw_clip.strip():
++             return
+```
+
+---
+
 ## ⚡ Изменения от 2026-12-07 15:41:37
 **Файлы (1):** main.py | **Применено:** 7 | **Ошибок:** 0
 
