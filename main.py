@@ -536,6 +536,7 @@ class AIBridgeApp(tk.Tk):
 
         self.auto_apply_var = tk.BooleanVar(value=True)
         self.auto_git_push_var = tk.BooleanVar(value=False)
+        self.auto_git_pull_var = tk.BooleanVar(value=True)
         self.search_var = tk.StringVar()
         self.search_case_var = tk.BooleanVar(value=False)
         self.search_whole_var = tk.BooleanVar(value=False)
@@ -566,6 +567,9 @@ class AIBridgeApp(tk.Tk):
         self.last_ai_commit_title = ""
         self.last_ai_commit_desc = ""
         self._git_lock = threading.Lock()
+        self._conflict_win = None
+        self._pending_stash_pop = False
+        self._auto_pull_busy = False
 
         self._setup_styles()
         self._build_ui()
@@ -575,6 +579,7 @@ class AIBridgeApp(tk.Tk):
         for var in (
             self.auto_apply_var,
             self.auto_git_push_var,
+            self.auto_git_pull_var,
             self.search_case_var,
             self.search_whole_var,
             self.smart_search_var,
@@ -589,6 +594,7 @@ class AIBridgeApp(tk.Tk):
         self._start_browser_bridge_server()
         self.after(500, self._watch_clipboard)
         self.after(700, self._refresh_github_status_async)
+        self.after(2200, self._periodic_auto_pull_tick)
 
     def get_clipboard(self) -> str:
         try:
@@ -789,10 +795,13 @@ class AIBridgeApp(tk.Tk):
         tk.Button(tb_row2, text="↩️ Undo", bg="#6e3630", fg="#ffcccc", activebackground="#8a443c", command=self.undo_last_apply, **bs).pack(side=tk.LEFT, padx=(10, 4))
         tk.Button(tb_row2, text="📜 Файл изменений", bg="#8a5a19", fg="white", activebackground="#a86e20", command=self.open_changes_log_here, **bs).pack(side=tk.LEFT, padx=4)
         tk.Button(tb_row2, text="↗️ Открыть лог в Windows", bg="#4e4e52", fg="white", activebackground="#636368", command=self.open_changes_log_external, **bs).pack(side=tk.LEFT, padx=4)
-        tk.Checkbutton(tb_row2, text="🐙 Авто-коммит + Push", variable=self.auto_git_push_var, bg="#252526", fg="#7ee787", selectcolor="#1e1e1e", activebackground="#252526", font=("Segoe UI", 9, "bold"), cursor="hand2").pack(side=tk.LEFT, padx=(12, 4))
-        tk.Button(tb_row2, text="🚀 Commit & Push", bg="#1f6f54", fg="#ffffff", activebackground="#29916e", command=self.open_manual_commit_dialog, **bs).pack(side=tk.LEFT, padx=4)
+        tk.Checkbutton(tb_row2, text="🐙 Авто-коммит + Push", variable=self.auto_git_push_var, bg="#252526", fg="#7ee787", selectcolor="#1e1e1e", activebackground="#252526", font=("Segoe UI", 9, "bold"), cursor="hand2").pack(side=tk.LEFT, padx=(10, 2))
+        tk.Checkbutton(tb_row2, text="⬇️ Авто-Pull", variable=self.auto_git_pull_var, bg="#252526", fg="#9cdcfe", selectcolor="#1e1e1e", activebackground="#252526", font=("Segoe UI", 9, "bold"), cursor="hand2").pack(side=tk.LEFT, padx=(2, 4))
+        self.git_pull_btn = tk.Button(tb_row2, text="⬇️ Pull", bg="#2b5b84", fg="#ffffff", activebackground="#3773a6", command=self._on_git_pull_button_click, **bs)
+        self.git_pull_btn.pack(side=tk.LEFT, padx=3)
+        tk.Button(tb_row2, text="🚀 Commit & Push", bg="#1f6f54", fg="#ffffff", activebackground="#29916e", command=self.open_manual_commit_dialog, **bs).pack(side=tk.LEFT, padx=3)
         self.github_btn = tk.Button(tb_row2, text="🐙 GitHub", bg="#3a3d41", fg="#ffffff", activebackground="#4b4e52", command=self.open_github_settings_dialog, **bs)
-        self.github_btn.pack(side=tk.LEFT, padx=4)
+        self.github_btn.pack(side=tk.LEFT, padx=3)
         tk.Button(tb_row2, text="🔄 Обновить", bg="#333337", fg="#cccccc", activebackground="#44444a", command=self.reload_project, **bs).pack(side=tk.RIGHT, padx=4)
 
         # 2.5 ПАНЕЛЬ EF CORE МИГРАЦИЙ (видна только для C# проектов с DbContext)
@@ -1685,6 +1694,10 @@ class AIBridgeApp(tk.Tk):
                     self.active_project = d.get("active")
                     self.auto_apply_var.set(d.get("auto_apply", True))
                     self.auto_git_push_var.set(d.get("auto_git_push", False))
+                    self.auto_git_pull_var.set(d.get("auto_git_pull", True))
+                    self.auto_git_pull_var.set(d.get("auto_git_pull", True))
+                    self.auto_git_pull_var.set(d.get("auto_git_pull", True))
+                    self.auto_git_pull_var.set(d.get("auto_git_pull", True))
                     self.search_case_var.set(d.get("search_case", False))
                     self.search_whole_var.set(d.get("search_whole", False))
                     self.smart_search_var.set(d.get("smart_search", True))
@@ -1775,6 +1788,10 @@ class AIBridgeApp(tk.Tk):
                 "active": self.active_project,
                 "auto_apply": self.auto_apply_var.get(),
                 "auto_git_push": self.auto_git_push_var.get(),
+                "auto_git_pull": self.auto_git_pull_var.get(),
+                "auto_git_pull": self.auto_git_pull_var.get(),
+                "auto_git_pull": self.auto_git_pull_var.get(),
+                "auto_git_pull": self.auto_git_pull_var.get(),
                 "search_case": self.search_case_var.get(),
                 "search_whole": self.search_whole_var.get(),
                 "smart_search": self.smart_search_var.get(),
@@ -2250,11 +2267,15 @@ class AIBridgeApp(tk.Tk):
         self.modified_methods.clear()
         self.modified_files.clear()
         self.file_diffs.clear()
+        self.last_ai_commit_title = ""
+        self.last_ai_commit_desc = ""
         self.search_var.set("")
+        self._update_git_pull_button_ui(conflicts=0, behind=0)
         self._save_config()
         self._render_project_tabs()
         self.reload_project()
         self.status_var.set(f"Активный проект: {proj_path}")
+        self.after(400, lambda: self._git_sync_pull_async(is_auto=True, silent_auth=True))
 
     def copy_selected_item(self, force_whole_file: bool = False):
         sel = self.tree.selection()
@@ -2888,11 +2909,15 @@ class AIBridgeApp(tk.Tk):
         use_auth: bool = False,
         interactive: bool = False,
         timeout: int = 60,
+        silent_auth: bool = False,
+        extra_env: dict | None = None,
     ) -> tuple[int, str]:
         work_dir = cwd or self.active_project or os.path.abspath(".")
-        cmd = ["git"]
+        cmd = ["git", "-c", "core.quotepath=false"]
         env = os.environ.copy()
         env["LC_ALL"] = "C"
+        if extra_env:
+            env.update(extra_env)
         flags = 0 if interactive else getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
         if use_auth:
@@ -2903,6 +2928,9 @@ class AIBridgeApp(tk.Tk):
                     "-c", "credential.helper=",
                     "-c", f"http.https://github.com/.extraheader=AUTHORIZATION: basic {auth_b64}",
                 ]
+                env["GIT_TERMINAL_PROMPT"] = "0"
+                env["GCM_INTERACTIVE"] = "never"
+            elif silent_auth:
                 env["GIT_TERMINAL_PROMPT"] = "0"
                 env["GCM_INTERACTIVE"] = "never"
             else:
@@ -3184,6 +3212,15 @@ class AIBridgeApp(tk.Tk):
                     ))
                     return
 
+                existing_conflicts = self._get_conflicted_files(cwd)
+                if existing_conflicts:
+                    self.after(0, lambda n=len(existing_conflicts): (
+                        self._update_git_pull_button_ui(conflicts=n, behind=0),
+                        self.log_write(f"⚠️ [Git] Обнаружены неразрешённые конфликты ({n} файл.) — открываю помощник решения конфликтов!\n", "log_err"),
+                        self.open_conflict_resolver_dialog(push_after=True),
+                    ))
+                    return
+
                 rc_add, out_add = self._run_git(["add", "-A"], cwd=cwd, timeout=30)
                 if rc_add != 0:
                     self.after(0, lambda o=out_add: (
@@ -3196,18 +3233,7 @@ class AIBridgeApp(tk.Tk):
                 has_changes = bool(rc_st == 0 and out_st.strip())
 
                 if has_changes:
-                    commit_args = []
-                    rc_un, out_un = self._run_git(["config", "user.name"], cwd=cwd, timeout=8)
-                    rc_ue, out_ue = self._run_git(["config", "user.email"], cwd=cwd, timeout=8)
-                    if rc_un != 0 or not out_un.strip():
-                        commit_args += ["-c", f"user.name={self.github_user or 'AI Studio Bridge'}"]
-                    if rc_ue != 0 or not out_ue.strip():
-                        fallback_mail = self.github_email or (
-                            f"{self.github_user}@users.noreply.github.com" if self.github_user else "ai-bridge@users.noreply.github.com"
-                        )
-                        commit_args += ["-c", f"user.email={fallback_mail}"]
-
-                    commit_args += ["commit", "-m", clean_title]
+                    commit_args = self._build_git_identity_args(cwd) + ["commit", "-m", clean_title]
                     if clean_desc:
                         commit_args += ["-m", clean_desc]
 
@@ -3234,9 +3260,47 @@ class AIBridgeApp(tk.Tk):
                 rc_br, out_br = self._run_git(["branch", "--show-current"], cwd=cwd, timeout=10)
                 branch = out_br.strip() if (rc_br == 0 and out_br.strip()) else "main"
 
+                # Авто-Pull перед Push (как в Fork): если на GitHub появились коммиты, подтягиваем и объединяем!
+                if self.auto_git_pull_var.get():
+                    outcome, pull_conflicts, details = self._pull_inside_lock(cwd, branch, silent_auth=False, is_auto=False)
+                    if outcome == "pulled":
+                        self.after(0, lambda d=details: (
+                            self.log_write(f"⬇️ [Авто-Pull] {d} — продолжаю отправку на GitHub...\n", "log_ok"),
+                            self._update_git_pull_button_ui(conflicts=0, behind=0),
+                            self.reload_project(),
+                        ))
+                    elif outcome == "conflicts":
+                        self.after(0, lambda n=len(pull_conflicts), d=details: (
+                            self._update_git_pull_button_ui(conflicts=n, behind=0),
+                            self.log_write(f"⚠️ [Авто-Pull] {d} ({n} файл.) — открываю помощник решения конфликтов!\n", "log_err"),
+                            self.status_var.set(f"⚠️ Конфликты слияния ({n} файл.) — решите их в открытом окне."),
+                            self.open_conflict_resolver_dialog(push_after=True),
+                        ))
+                        return
+
                 rc_p, out_p = self._run_git(["push", "-u", "origin", branch], cwd=cwd, use_auth=True, timeout=90)
+                if rc_p != 0 and any(k in out_p.lower() for k in ("rejected", "non-fast-forward", "fetch first")):
+                    # Повторная попытка через авто-pull, если удалённая ветка обновилась в последний момент
+                    self.after(0, lambda: self.log_write("⬇️ [GitHub] Удалённая ветка обновилась — автоматически выполняю Pull и повторяю Push...\n", "log_info"))
+                    outcome, pull_conflicts, details = self._pull_inside_lock(cwd, branch, silent_auth=False, is_auto=False)
+                    if outcome == "pulled":
+                        self.after(0, lambda d=details: (
+                            self.log_write(f"✅ [Авто-Pull] {d}\n", "log_ok"),
+                            self.reload_project(),
+                        ))
+                        rc_p, out_p = self._run_git(["push", "-u", "origin", branch], cwd=cwd, use_auth=True, timeout=90)
+                    elif outcome == "conflicts":
+                        self.after(0, lambda n=len(pull_conflicts), d=details: (
+                            self._update_git_pull_button_ui(conflicts=n, behind=0),
+                            self.log_write(f"⚠️ [Авто-Pull] {d} ({n} файл.) — открываю помощник решения конфликтов!\n", "log_err"),
+                            self.status_var.set(f"⚠️ Конфликты слияния ({n} файл.) — решите их в открытом окне."),
+                            self.open_conflict_resolver_dialog(push_after=True),
+                        ))
+                        return
+
                 if rc_p == 0:
                     self.after(0, lambda br=branch, t=clean_title: (
+                        self._update_git_pull_button_ui(conflicts=0, behind=0),
                         self.log_write(f"🚀 [GitHub] Успешно отправлено в origin/{br}!\n", "log_ok"),
                         self.status_var.set(f"🚀 [GitHub] Push в {br}: {t[:65]}"),
                     ))
@@ -3246,13 +3310,981 @@ class AIBridgeApp(tk.Tk):
                     if any(k in low_err for k in ("authentication failed", "could not read username", "permission", "403", "401", "logon failed")):
                         hint = "💡 Нажмите «🐙 GitHub» и войдите через браузер (Email/Google) или по токену (PAT).\n"
                     elif "rejected" in low_err or "non-fast-forward" in low_err or "fetch first" in low_err:
-                        hint = "💡 На GitHub есть более новые коммиты — откройте «🐙 GitHub» и нажмите «⬇️ Pull (Rebase)».\n"
+                        hint = "💡 На GitHub есть более новые коммиты — нажмите «⬇️ Pull».\n"
                     self.after(0, lambda o=out_p, h=hint: (
                         self.log_write(f"❌ [GitHub] Ошибка push:\n{o.strip()}\n{h}", "log_err"),
                         self.status_var.set("🔴 [GitHub] Ошибка Push! Подробности в логе."),
                     ))
 
         threading.Thread(target=worker, daemon=True).start()
+
+    # ================= АВТО-PULL И ВИЗУАЛЬНЫЙ ПОМОЩНИК КОНФЛИКТОВ (КАК В FORK) =================
+    def _build_git_identity_args(self, cwd: str) -> list[str]:
+        args = []
+        rc_un, out_un = self._run_git(["config", "user.name"], cwd=cwd, timeout=8)
+        rc_ue, out_ue = self._run_git(["config", "user.email"], cwd=cwd, timeout=8)
+        if rc_un != 0 or not out_un.strip():
+            args += ["-c", f"user.name={self.github_user or 'AI Studio Bridge'}"]
+        if rc_ue != 0 or not out_ue.strip():
+            fallback_mail = self.github_email or (
+                f"{self.github_user}@users.noreply.github.com" if self.github_user else "ai-bridge@users.noreply.github.com"
+            )
+            args += ["-c", f"user.email={fallback_mail}"]
+        return args
+
+    def _get_git_dir(self, cwd: str) -> str:
+        rc, out = self._run_git(["rev-parse", "--git-dir"], cwd=cwd, timeout=8)
+        if rc != 0 or not out.strip():
+            return os.path.join(cwd, ".git")
+        gd = out.strip()
+        return gd if os.path.isabs(gd) else os.path.normpath(os.path.join(cwd, gd))
+
+    def _get_git_operation_state(self, cwd: str) -> str:
+        gd = self._get_git_dir(cwd)
+        if os.path.exists(os.path.join(gd, "MERGE_HEAD")):
+            return "merge"
+        if os.path.isdir(os.path.join(gd, "rebase-merge")) or os.path.isdir(os.path.join(gd, "rebase-apply")):
+            return "rebase"
+        if os.path.exists(os.path.join(gd, "CHERRY_PICK_HEAD")):
+            return "cherry-pick"
+        return "normal"
+
+    def _get_conflicted_files(self, cwd: str) -> list[tuple[str, str]]:
+        unmerged_codes = {"UU", "AA", "DU", "UD", "DD", "AU", "UA"}
+        found: list[tuple[str, str]] = []
+        seen = set()
+
+        rc, out = self._run_git(["status", "--porcelain"], cwd=cwd, timeout=12)
+        if rc == 0:
+            for ln in out.splitlines():
+                if len(ln) < 4:
+                    continue
+                code = ln[:2]
+                raw_path = ln[3:].strip()
+                if " -> " in raw_path:
+                    raw_path = raw_path.split(" -> ", 1)[1].strip()
+                if raw_path.startswith('"') and raw_path.endswith('"'):
+                    raw_path = raw_path[1:-1]
+                rel_p = raw_path.replace("\\", "/")
+
+                if code in unmerged_codes:
+                    if rel_p not in seen:
+                        seen.add(rel_p)
+                        found.append((rel_p, code))
+                elif code.strip() in ("M", "MM", "AM", "A"):
+                    abs_p = os.path.join(cwd, rel_p)
+                    try:
+                        if os.path.isfile(abs_p) and os.path.getsize(abs_p) <= MAX_FILE_SIZE:
+                            with open(abs_p, "r", encoding="utf-8", errors="replace") as f:
+                                txt = f.read()
+                            if "<<<<<<< " in txt and "\n=======\n" in txt.replace("\r\n", "\n") and ">>>>>>> " in txt:
+                                if rel_p not in seen:
+                                    seen.add(rel_p)
+                                    found.append((rel_p, "UU"))
+                    except Exception:
+                        pass
+        return found
+
+    def _update_git_pull_button_ui(self, conflicts: int = 0, behind: int = 0):
+        if not hasattr(self, "git_pull_btn") or not self.git_pull_btn.winfo_exists():
+            return
+        if conflicts > 0:
+            self.git_pull_btn.config(
+                text=f"⚠️ Конфликты ({conflicts})",
+                bg="#b02c2c",
+                fg="#ffffff",
+                activebackground="#d43838",
+            )
+        elif behind > 0:
+            self.git_pull_btn.config(
+                text=f"⬇️ Pull (↓{behind})",
+                bg="#b36b00",
+                fg="#ffffff",
+                activebackground="#d17f00",
+            )
+        else:
+            self.git_pull_btn.config(
+                text="⬇️ Pull",
+                bg="#2b5b84",
+                fg="#ffffff",
+                activebackground="#3773a6",
+            )
+
+    def _on_git_pull_button_click(self):
+        if not self.active_project or not os.path.isdir(self.active_project):
+            return
+        conflicts = self._get_conflicted_files(self.active_project)
+        if conflicts:
+            self._update_git_pull_button_ui(conflicts=len(conflicts), behind=0)
+            self.open_conflict_resolver_dialog(push_after=False)
+        else:
+            self._git_sync_pull_async(is_auto=False, silent_auth=False)
+
+    def _periodic_auto_pull_tick(self):
+        if self.active_project and os.path.isdir(self.active_project):
+            win_open = bool(self._conflict_win and self._conflict_win.winfo_exists())
+            if not win_open and not self._auto_pull_busy:
+                self._git_sync_pull_async(is_auto=True, silent_auth=True)
+        self.after(45_000, self._periodic_auto_pull_tick)
+
+    def _pull_inside_lock(
+        self,
+        cwd: str,
+        branch: str,
+        silent_auth: bool = False,
+        is_auto: bool = False,
+    ) -> tuple[str, list[tuple[str, str]], str]:
+        conflicts = self._get_conflicted_files(cwd)
+        if conflicts:
+            return "conflicts", conflicts, "В проекте есть неразрешённые конфликты."
+
+        rc_rem, out_rem = self._run_git(["remote", "get-url", "origin"], cwd=cwd, timeout=10)
+        if rc_rem != 0 or not out_rem.strip():
+            return "no_remote", [], ""
+
+        rc_f, out_f = self._run_git(["fetch", "origin", branch], cwd=cwd, use_auth=True, silent_auth=silent_auth, timeout=45)
+        if rc_f != 0:
+            low_f = out_f.lower()
+            if "couldn't find remote ref" in low_f or "no such ref" in low_f:
+                return "up_to_date", [], ""
+            return "error", [], out_f.strip()
+
+        rc_head, _ = self._run_git(["rev-parse", "--verify", "HEAD"], cwd=cwd, timeout=8)
+        if rc_head != 0:
+            return "up_to_date", [], ""
+
+        rc_cnt, out_cnt = self._run_git(["rev-list", "--left-right", "--count", f"HEAD...origin/{branch}"], cwd=cwd, timeout=10)
+        ahead, behind = 0, 0
+        if rc_cnt == 0 and len(out_cnt.strip().split()) == 2:
+            parts = out_cnt.strip().split()
+            ahead, behind = int(parts[0]), int(parts[1])
+        else:
+            return "up_to_date", [], ""
+
+        if behind == 0:
+            return "up_to_date", [], ""
+
+        if is_auto and not self.auto_git_pull_var.get():
+            return "behind_only", [], str(behind)
+
+        rc_st, out_st = self._run_git(["status", "--porcelain"], cwd=cwd, timeout=12)
+        is_dirty = bool(rc_st == 0 and out_st.strip())
+        stashed = False
+        if is_dirty:
+            rc_sh, out_sh = self._run_git(["stash", "push", "-u", "-m", "AI Bridge auto-pull"], cwd=cwd, timeout=30)
+            if rc_sh == 0 and "no local changes" not in out_sh.lower():
+                stashed = True
+
+        id_args = self._build_git_identity_args(cwd)
+        if ahead == 0:
+            rc_pl, out_pl = self._run_git(
+                id_args + ["pull", "--ff-only", "origin", branch],
+                cwd=cwd,
+                use_auth=True,
+                silent_auth=silent_auth,
+                timeout=60,
+            )
+            if rc_pl != 0:
+                rc_pl, out_pl = self._run_git(
+                    id_args + ["pull", "--no-rebase", "--no-edit", "origin", branch],
+                    cwd=cwd,
+                    use_auth=True,
+                    silent_auth=silent_auth,
+                    timeout=60,
+                    extra_env={"GIT_EDITOR": "true"},
+                )
+        else:
+            rc_pl, out_pl = self._run_git(
+                id_args + ["pull", "--no-rebase", "--no-edit", "origin", branch],
+                cwd=cwd,
+                use_auth=True,
+                silent_auth=silent_auth,
+                timeout=60,
+                extra_env={"GIT_EDITOR": "true"},
+            )
+
+        conflicts = self._get_conflicted_files(cwd)
+        if conflicts:
+            if stashed:
+                self._pending_stash_pop = True
+            return "conflicts", conflicts, f"При Pull ({behind} комм.) возникли конфликты слияния."
+
+        if rc_pl != 0:
+            if stashed:
+                self._run_git(["stash", "pop"], cwd=cwd, timeout=20)
+            return "error", [], out_pl.strip()
+
+        if stashed:
+            rc_pop, out_pop = self._run_git(["stash", "pop"], cwd=cwd, timeout=30)
+            conflicts = self._get_conflicted_files(cwd)
+            if conflicts:
+                return "conflicts", conflicts, "Конфликт между локальными правками и коммитами с GitHub (stash pop)."
+            if rc_pop != 0:
+                return "error", [], f"Pull выполнен, но ошибка при восстановлении stash: {out_pop.strip()}"
+
+        return "pulled", [], f"Подтянуто коммитов с GitHub: {behind} шт. (origin/{branch})"
+
+    def _git_sync_pull_async(self, is_auto: bool = False, silent_auth: bool = False):
+        cwd = self.active_project
+        if not cwd or not os.path.isdir(cwd):
+            return
+        if is_auto and self._auto_pull_busy:
+            return
+        self._auto_pull_busy = True
+
+        if not is_auto:
+            self.log_write("\n⬇️ [GitHub Pull] Проверяю обновления на GitHub...\n", "log_info")
+            self.status_var.set("⏳ Проверяю и подтягиваю изменения с GitHub (Pull)...")
+
+        def worker():
+            try:
+                with self._git_lock:
+                    rc, out = self._run_git(["rev-parse", "--is-inside-work-tree"], cwd=cwd, timeout=10)
+                    if rc != 0 or out.strip().lower() != "true":
+                        if not is_auto:
+                            self.after(0, lambda: (
+                                self.log_write("⚠️ [Git] Папка не является Git-репозиторием. Откройте «🐙 GitHub».\n", "log_reason"),
+                                self.status_var.set("⚠️ Нет Git-репозитория в активном проекте."),
+                            ))
+                        return
+
+                    rc_br, out_br = self._run_git(["branch", "--show-current"], cwd=cwd, timeout=10)
+                    branch = out_br.strip() if (rc_br == 0 and out_br.strip()) else "main"
+
+                    outcome, conflicts, details = self._pull_inside_lock(cwd, branch, silent_auth=silent_auth, is_auto=is_auto)
+
+                def on_ui():
+                    if cwd != self.active_project:
+                        return
+                    if outcome == "pulled":
+                        self._update_git_pull_button_ui(conflicts=0, behind=0)
+                        tag_p = "⬇️ [АВТО-PULL]" if is_auto else "⬇️ [PULL]"
+                        self.log_write(f"✅ {tag_p} {details}\n", "log_ok")
+                        self.reload_project()
+                        self.status_var.set(f"✅ {tag_p} {details}")
+                        if is_auto:
+                            self.bell()
+                    elif outcome == "conflicts":
+                        self._update_git_pull_button_ui(conflicts=len(conflicts), behind=0)
+                        self.log_write(f"⚠️ [Git Pull] {details} (файлов: {len(conflicts)})\n", "log_err")
+                        self.status_var.set(f"⚠️ Конфликты Git ({len(conflicts)} файл.) — нажмите «⚠️ Конфликты» или решите в окне!")
+                        if not (self._conflict_win and self._conflict_win.winfo_exists()):
+                            self.open_conflict_resolver_dialog(push_after=False)
+                    elif outcome == "behind_only":
+                        b_cnt = int(details) if details.isdigit() else 1
+                        self._update_git_pull_button_ui(conflicts=0, behind=b_cnt)
+                    elif outcome == "up_to_date":
+                        self._update_git_pull_button_ui(conflicts=0, behind=0)
+                        if not is_auto:
+                            self.log_write("✅ [GitHub Pull] Всё актуально — новых коммитов нет.\n", "log_ok")
+                            self.status_var.set("✅ Git: ветка актуальна, новых коммитов на GitHub нет.")
+                    elif outcome == "no_remote":
+                        self._update_git_pull_button_ui(conflicts=0, behind=0)
+                        if not is_auto:
+                            self.log_write("⚠️ [GitHub Pull] Не задан remote 'origin'. Настройте его в «🐙 GitHub».\n", "log_reason")
+                            self.status_var.set("⚠️ Не задан URL репозитория GitHub.")
+                    elif outcome == "error":
+                        if not is_auto:
+                            self.log_write(f"❌ [GitHub Pull] Ошибка:\n{details}\n", "log_err")
+                            self.status_var.set("🔴 Ошибка Git Pull! Подробности в логе.")
+
+                self.after(0, on_ui)
+            finally:
+                self._auto_pull_busy = False
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _parse_conflict_hunks(self, text: str) -> list[dict]:
+        lines = text.replace("\r\n", "\n").split("\n")
+        segments: list[dict] = []
+        common_buf: list[str] = []
+        i = 0
+        hunk_idx = 0
+
+        while i < len(lines):
+            if lines[i].startswith("<<<<<<<"):
+                if common_buf:
+                    segments.append({"type": "common", "lines": common_buf})
+                    common_buf = []
+                start_ln = i + 1
+                ours_label = lines[i][7:].strip() or "HEAD (Наш код)"
+                ours_lines, base_lines, theirs_lines = [], [], []
+                theirs_label = "Remote (GitHub)"
+                mode = "ours"
+                i += 1
+                closed = False
+                while i < len(lines):
+                    ln = lines[i]
+                    if ln.startswith("|||||||"):
+                        mode = "base"
+                    elif ln.startswith("======="):
+                        mode = "theirs"
+                    elif ln.startswith(">>>>>>>"):
+                        theirs_label = ln[7:].strip() or "Remote (GitHub)"
+                        closed = True
+                        i += 1
+                        break
+                    else:
+                        if mode == "ours":
+                            ours_lines.append(ln)
+                        elif mode == "base":
+                            base_lines.append(ln)
+                        else:
+                            theirs_lines.append(ln)
+                    i += 1
+
+                if closed:
+                    hunk_idx += 1
+                    segments.append({
+                        "type": "conflict",
+                        "id": hunk_idx,
+                        "start_line": start_ln,
+                        "ours_label": ours_label,
+                        "theirs_label": theirs_label,
+                        "ours": ours_lines,
+                        "base": base_lines,
+                        "theirs": theirs_lines,
+                        "choice": None,
+                        "resolved_lines": None,
+                    })
+                else:
+                    common_buf.append("<<<<<<< " + ours_label)
+                    common_buf.extend(ours_lines)
+            else:
+                common_buf.append(lines[i])
+                i += 1
+
+        if common_buf:
+            segments.append({"type": "common", "lines": common_buf})
+        return segments
+
+    def open_conflict_resolver_dialog(self, push_after: bool = False):
+        cwd = self.active_project
+        if not cwd or not os.path.isdir(cwd):
+            return
+
+        if self._conflict_win and self._conflict_win.winfo_exists():
+            self._conflict_win.lift()
+            self._conflict_win.focus_force()
+            return
+
+        conflicts_list = self._get_conflicted_files(cwd)
+        if not conflicts_list:
+            self._update_git_pull_button_ui(conflicts=0, behind=0)
+            messagebox.showinfo("Нет конфликтов", "В проекте нет конфликтных файлов!")
+            return
+
+        win = tk.Toplevel(self)
+        self._conflict_win = win
+        op_state = self._get_git_operation_state(cwd)
+        state_badge = {"merge": "MERGE", "rebase": "REBASE", "cherry-pick": "CHERRY-PICK"}.get(op_state, "CONFLICT")
+        win.title(f"⚠️ Решение конфликтов Git (как в Fork) — {os.path.basename(cwd)}")
+        win.geometry("1260x780")
+        win.configure(bg="#1e1e1e")
+        win.transient(self)
+
+        def on_close_win():
+            self._conflict_win = None
+            win.destroy()
+
+        win.protocol("WM_DELETE_WINDOW", on_close_win)
+
+        # Состояние всех конфликтных файлов
+        files_state: dict[str, dict] = {}
+        file_order: list[str] = []
+
+        def load_file_state(rel_p: str, code: str):
+            abs_p = os.path.join(cwd, rel_p)
+            exists = os.path.isfile(abs_p)
+            raw_txt = ""
+            if exists:
+                try:
+                    with open(abs_p, "r", encoding="utf-8", errors="replace") as f:
+                        raw_txt = f.read().replace("\r\n", "\n")
+                except Exception:
+                    raw_txt = ""
+            segs = self._parse_conflict_hunks(raw_txt) if exists else []
+            hunks = [s for s in segs if s["type"] == "conflict"]
+            is_del_mod = (code in ("DU", "UD", "DD") and not hunks)
+            files_state[rel_p] = {
+                "path": rel_p,
+                "code": code,
+                "exists": exists,
+                "raw": raw_txt,
+                "segments": segs,
+                "hunks": hunks,
+                "is_del_mod": is_del_mod,
+                "resolved": False,
+                "cur_hunk_idx": 0,
+            }
+
+        for rel_p, code in conflicts_list:
+            file_order.append(rel_p)
+            load_file_state(rel_p, code)
+
+        cur_file_ref = [file_order[0]]
+        bs_c = {"relief": tk.FLAT, "font": ("Segoe UI", 9, "bold"), "padx": 10, "pady": 5, "cursor": "hand2"}
+
+        # --- ШАПКА ---
+        top_bar = tk.Frame(win, bg="#3a1d1d", padx=12, pady=8)
+        top_bar.pack(side=tk.TOP, fill=tk.X)
+        header_var = tk.StringVar()
+        tk.Label(top_bar, textvariable=header_var, bg="#3a1d1d", fg="#ffcccc", font=("Segoe UI", 10, "bold"), anchor="w").pack(side=tk.LEFT, fill=tk.X, expand=True)
+        tk.Label(top_bar, text=f"Режим: {state_badge}", bg="#5c2828", fg="#ffd6d6", font=("Consolas", 9, "bold"), padx=8, pady=2).pack(side=tk.RIGHT)
+
+        # --- ОСНОВНАЯ ОБЛАСТЬ (СЛЕВА СПИСОК ФАЙЛОВ | СПРАВА FORK-РЕЗОЛВЕР) ---
+        body_paned = tk.PanedWindow(win, orient=tk.HORIZONTAL, bg="#1e1e1e", sashwidth=5, bd=0)
+        body_paned.pack(fill=tk.BOTH, expand=True)
+
+        # Слева: список конфликтных файлов
+        left_p = tk.Frame(body_paned, bg="#1f1f22")
+        body_paned.add(left_p, minsize=220, width=290, stretch="never")
+        tk.Label(left_p, text="📂 Конфликтные файлы", bg="#2d2d30", fg="#ffffff", font=("Segoe UI", 9, "bold"), anchor="w", padx=10, pady=6).pack(fill=tk.X)
+
+        f_scroll = ttk.Scrollbar(left_p)
+        f_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        file_tree = ttk.Treeview(left_p, yscrollcommand=f_scroll.set, show="tree")
+        file_tree.pack(fill=tk.BOTH, expand=True)
+        f_scroll.config(command=file_tree.yview)
+        file_tree.tag_configure("unres", foreground="#ffb86c", font=("Consolas", 9, "bold"))
+        file_tree.tag_configure("res", foreground="#7ee787", font=("Consolas", 9))
+
+        # Справа: панель решения выбранного файла
+        right_p = tk.Frame(body_paned, bg="#1e1e1e")
+        body_paned.add(right_p, minsize=620, stretch="always")
+
+        # Панель действий на весь файл
+        file_bar = tk.Frame(right_p, bg="#252526", padx=10, pady=6)
+        file_bar.pack(side=tk.TOP, fill=tk.X)
+        cur_file_lbl = tk.Label(file_bar, text="", bg="#252526", fg="#4ec9b0", font=("Consolas", 9, "bold"), anchor="w")
+        cur_file_lbl.pack(side=tk.TOP, fill=tk.X, pady=(0, 5))
+
+        file_act_row = tk.Frame(file_bar, bg="#252526")
+        file_act_row.pack(side=tk.TOP, fill=tk.X)
+
+        # Панель навигации по блокам конфликта
+        hunk_nav = tk.Frame(right_p, bg="#2d2d30", padx=10, pady=5)
+        hunk_nav.pack(side=tk.TOP, fill=tk.X)
+        hunk_info_var = tk.StringVar(value="")
+        hunk_state_var = tk.StringVar(value="")
+
+        # Контейнер содержимого (либо Side-by-Side Hunks, либо Delete/Modify)
+        content_holder = tk.Frame(right_p, bg="#1e1e1e")
+        content_holder.pack(fill=tk.BOTH, expand=True)
+
+        # --- РЕЖИМ 1: SIDE-BY-SIDE HUNKS (как в Fork) ---
+        hunk_pane_wrap = tk.Frame(content_holder, bg="#1e1e1e")
+        vpane = tk.PanedWindow(hunk_pane_wrap, orient=tk.VERTICAL, bg="#1e1e1e", sashwidth=5, bd=0)
+        vpane.pack(fill=tk.BOTH, expand=True)
+
+        # Верх: НАШ (слева) vs ИХ (справа)
+        compare_paned = tk.PanedWindow(vpane, orient=tk.HORIZONTAL, bg="#1e1e1e", sashwidth=5, bd=0)
+        vpane.add(compare_paned, minsize=180, height=300, stretch="always")
+
+        ours_frame = tk.Frame(compare_paned, bg="#1a241e")
+        compare_paned.add(ours_frame, minsize=240, stretch="always")
+        ours_hdr = tk.Label(ours_frame, text="💻 НАШ КОД (Local / HEAD)", bg="#1e3a29", fg="#7ee787", font=("Segoe UI", 9, "bold"), anchor="w", padx=10, pady=5)
+        ours_hdr.pack(fill=tk.X)
+        ours_sy = ttk.Scrollbar(ours_frame)
+        ours_sy.pack(side=tk.RIGHT, fill=tk.Y)
+        ours_txt = tk.Text(ours_frame, bg="#171f1a", fg="#e6f4ea", font=("Consolas", 9), relief=tk.FLAT, padx=8, pady=6, yscrollcommand=ours_sy.set, wrap=tk.NONE)
+        ours_txt.pack(fill=tk.BOTH, expand=True)
+        ours_sy.config(command=ours_txt.yview)
+        ours_txt.tag_configure("ctx", foreground="#7a8c80")
+        ours_txt.tag_configure("blk", background="#1e3a29", foreground="#e6f4ea")
+
+        theirs_frame = tk.Frame(compare_paned, bg="#1b1f2e")
+        compare_paned.add(theirs_frame, minsize=240, stretch="always")
+        theirs_hdr = tk.Label(theirs_frame, text="☁️ КОД С GITHUB (Remote / Incoming)", bg="#243152", fg="#9cdcfe", font=("Segoe UI", 9, "bold"), anchor="w", padx=10, pady=5)
+        theirs_hdr.pack(fill=tk.X)
+        theirs_sy = ttk.Scrollbar(theirs_frame)
+        theirs_sy.pack(side=tk.RIGHT, fill=tk.Y)
+        theirs_txt = tk.Text(theirs_frame, bg="#171a24", fg="#e4ecff", font=("Consolas", 9), relief=tk.FLAT, padx=8, pady=6, yscrollcommand=theirs_sy.set, wrap=tk.NONE)
+        theirs_txt.pack(fill=tk.BOTH, expand=True)
+        theirs_sy.config(command=theirs_txt.yview)
+        theirs_txt.tag_configure("ctx", foreground="#7e879c")
+        theirs_txt.tag_configure("blk", background="#243152", foreground="#e4ecff")
+
+        # Низ: Кнопки выбора для текущего блока + редактируемый результат
+        out_frame = tk.Frame(vpane, bg="#1e1e1e")
+        vpane.add(out_frame, minsize=160, height=230, stretch="always")
+
+        pick_bar = tk.Frame(out_frame, bg="#252526", padx=8, pady=5)
+        pick_bar.pack(side=tk.TOP, fill=tk.X)
+        tk.Label(pick_bar, text="📝 РЕЗУЛЬТАТ БЛОКА:", bg="#252526", fg="#dcdcaa", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT, padx=(0, 8))
+
+        res_sy = ttk.Scrollbar(out_frame)
+        res_sy.pack(side=tk.RIGHT, fill=tk.Y)
+        result_txt = tk.Text(out_frame, bg="#181818", fg="#ffffff", insertbackground="white", font=("Consolas", 9), relief=tk.FLAT, padx=8, pady=6, yscrollcommand=res_sy.set, wrap=tk.NONE)
+        result_txt.pack(fill=tk.BOTH, expand=True)
+        res_sy.config(command=result_txt.yview)
+
+        # --- РЕЖИМ 2: DELETE/MODIFY КОНФЛИКТ (DU / UD / DD) ---
+        delmod_wrap = tk.Frame(content_holder, bg="#1e1e1e", padx=16, pady=14)
+        delmod_msg_var = tk.StringVar()
+        tk.Label(delmod_wrap, textvariable=delmod_msg_var, bg="#2d261e", fg="#ffb86c", font=("Segoe UI", 10, "bold"), anchor="w", padx=12, pady=10, justify=tk.LEFT).pack(fill=tk.X, pady=(0, 10))
+        dm_btn_row = tk.Frame(delmod_wrap, bg="#1e1e1e")
+        dm_btn_row.pack(fill=tk.X, pady=(0, 10))
+        dm_preview = tk.Text(delmod_wrap, bg="#181818", fg="#cccccc", font=("Consolas", 9), relief=tk.FLAT, padx=8, pady=6)
+        dm_preview.pack(fill=tk.BOTH, expand=True)
+
+        # --- НИЖНЯЯ ПАНЕЛЬ ЗАВЕРШЕНИЯ ---
+        bottom_bar = tk.Frame(win, bg="#252526", padx=12, pady=8)
+        bottom_bar.pack(side=tk.BOTTOM, fill=tk.X)
+
+        loading_result = [False]
+
+        def refresh_header_and_tree():
+            total_f = len(file_order)
+            unres_f = sum(1 for p in file_order if not files_state[p]["resolved"])
+            header_var.set(
+                f"⚠️ Конфликты Git: осталось {unres_f} из {total_f} файл."
+                if unres_f > 0
+                else f"✅ Все {total_f} конфликтных файлов решены! Нажмите «🚀 Завершить слияние и Push»."
+            )
+            top_bar.config(bg="#1e3a29" if unres_f == 0 else "#3a1d1d")
+            self._update_git_pull_button_ui(conflicts=unres_f, behind=0)
+
+            sel_path = cur_file_ref[0]
+            file_tree.delete(*file_tree.get_children())
+            for p in file_order:
+                st = files_state[p]
+                short_n = os.path.basename(p)
+                if st["resolved"]:
+                    lbl = f"✅ {short_n}"
+                    tag = "res"
+                elif st["is_del_mod"]:
+                    lbl = f"⚠️ [{st['code']}] {short_n}"
+                    tag = "unres"
+                else:
+                    rem_h = sum(1 for h in st["hunks"] if h["choice"] is None)
+                    lbl = f"⚠️ {short_n} ({rem_h}/{len(st['hunks'])})"
+                    tag = "unres"
+                iid = file_tree.insert("", tk.END, iid=p, text=lbl, tags=(tag,))
+                if p == sel_path:
+                    file_tree.selection_set(iid)
+
+        def save_manual_edit_if_dirty():
+            st = files_state.get(cur_file_ref[0])
+            if not st or st["is_del_mod"] or not st["hunks"] or loading_result[0]:
+                return
+            if result_txt.edit_modified():
+                h = st["hunks"][st["cur_hunk_idx"]]
+                txt = result_txt.get("1.0", "end-1c")
+                h["choice"] = "manual"
+                h["resolved_lines"] = [] if txt == "" else txt.split("\n")
+                result_txt.edit_modified(False)
+                hunk_state_var.set("✏️ Отредактировано вручную")
+                refresh_header_and_tree()
+
+        result_txt.bind("<KeyRelease>", lambda e: save_manual_edit_if_dirty())
+
+        def get_context_around_hunk(segs: list[dict], target_hunk: dict) -> tuple[list[str], list[str]]:
+            idx_s = segs.index(target_hunk)
+            before = segs[idx_s - 1]["lines"][-4:] if idx_s > 0 and segs[idx_s - 1]["type"] == "common" else []
+            after = segs[idx_s + 1]["lines"][:4] if idx_s + 1 < len(segs) and segs[idx_s + 1]["type"] == "common" else []
+            return before, after
+
+        def render_current_hunk():
+            st = files_state[cur_file_ref[0]]
+            hunks = st["hunks"]
+            if not hunks:
+                hunk_info_var.set("Маркеров конфликта (<<<<<<<) в файле не осталось — можно сохранить (git add)!")
+                hunk_state_var.set("✅ Чисто")
+                ours_txt.config(state=tk.NORMAL)
+                ours_txt.delete("1.0", tk.END)
+                ours_txt.insert("1.0", st["raw"][:8000])
+                ours_txt.config(state=tk.DISABLED)
+                theirs_txt.config(state=tk.NORMAL)
+                theirs_txt.delete("1.0", tk.END)
+                theirs_txt.insert("1.0", "(нет маркеров конфликта)")
+                theirs_txt.config(state=tk.DISABLED)
+                loading_result[0] = True
+                result_txt.delete("1.0", tk.END)
+                result_txt.insert("1.0", st["raw"])
+                result_txt.edit_modified(False)
+                loading_result[0] = False
+                return
+
+            idx = max(0, min(st["cur_hunk_idx"], len(hunks) - 1))
+            st["cur_hunk_idx"] = idx
+            h = hunks[idx]
+            hunk_info_var.set(f"Конфликт {idx + 1} из {len(hunks)}  (стр. ~{h['start_line']})")
+            choice_labels = {
+                None: "⏳ Не выбран — нажмите кнопку ниже",
+                "ours": "✅ Выбран: НАШ (Local)",
+                "theirs": "✅ Выбран: ИХ (Remote)",
+                "both_ot": "✅ Выбран: ОБА (Наш → Их)",
+                "both_to": "✅ Выбран: ОБА (Их → Наш)",
+                "manual": "✏️ Отредактировано вручную",
+            }
+            hunk_state_var.set(choice_labels.get(h["choice"], "✅ Выбран"))
+            ours_hdr.config(text=f"💻 НАШ КОД ({h['ours_label']})")
+            theirs_hdr.config(text=f"☁️ КОД С GITHUB ({h['theirs_label']})")
+
+            ctx_b, ctx_a = get_context_around_hunk(st["segments"], h)
+
+            ours_txt.config(state=tk.NORMAL)
+            ours_txt.delete("1.0", tk.END)
+            for l in ctx_b:
+                ours_txt.insert(tk.END, f"  {l}\n", "ctx")
+            if h["ours"]:
+                for l in h["ours"]:
+                    ours_txt.insert(tk.END, f"+ {l}\n", "blk")
+            else:
+                ours_txt.insert(tk.END, "(пусто — строки удалены локально)\n", "ctx")
+            for l in ctx_a:
+                ours_txt.insert(tk.END, f"  {l}\n", "ctx")
+            ours_txt.config(state=tk.DISABLED)
+
+            theirs_txt.config(state=tk.NORMAL)
+            theirs_txt.delete("1.0", tk.END)
+            for l in ctx_b:
+                theirs_txt.insert(tk.END, f"  {l}\n", "ctx")
+            if h["theirs"]:
+                for l in h["theirs"]:
+                    theirs_txt.insert(tk.END, f"+ {l}\n", "blk")
+            else:
+                theirs_txt.insert(tk.END, "(пусто — строки удалены на GitHub)\n", "ctx")
+            for l in ctx_a:
+                theirs_txt.insert(tk.END, f"  {l}\n", "ctx")
+            theirs_txt.config(state=tk.DISABLED)
+
+            loading_result[0] = True
+            result_txt.delete("1.0", tk.END)
+            if h["resolved_lines"] is not None:
+                result_txt.insert("1.0", "\n".join(h["resolved_lines"]))
+            result_txt.edit_modified(False)
+            loading_result[0] = False
+
+        def render_current_file():
+            st = files_state[cur_file_ref[0]]
+            cur_file_lbl.config(text=f"📄 {st['path']}   [{st['code']}]")
+            hunk_pane_wrap.pack_forget()
+            delmod_wrap.pack_forget()
+
+            if st["is_del_mod"]:
+                hunk_nav.pack_forget()
+                delmod_wrap.pack(fill=tk.BOTH, expand=True)
+                desc_map = {
+                    "DU": "⚠️ Конфликт удаления (DU): файл удалён у вас локально, но изменён на GitHub.",
+                    "UD": "⚠️ Конфликт удаления (UD): файл изменён у вас локально, но удалён на GitHub.",
+                    "DD": "⚠️ Конфликт удаления (DD): файл удалён с обеих сторон.",
+                }
+                delmod_msg_var.set(desc_map.get(st["code"], f"⚠️ Конфликт файла ({st['code']}).") + "\nВыберите: оставить файл или удалить его.")
+                dm_preview.config(state=tk.NORMAL)
+                dm_preview.delete("1.0", tk.END)
+                dm_preview.insert("1.0", st["raw"][:12000] if st["exists"] else "(файла сейчас нет на диске)")
+                dm_preview.config(state=tk.DISABLED)
+            else:
+                if not hunk_nav.winfo_ismapped():
+                    hunk_nav.pack(side=tk.TOP, fill=tk.X, before=content_holder)
+                hunk_pane_wrap.pack(fill=tk.BOTH, expand=True)
+                render_current_hunk()
+            refresh_header_and_tree()
+
+        def choose_hunk(kind: str):
+            st = files_state[cur_file_ref[0]]
+            if not st["hunks"]:
+                return
+            h = st["hunks"][st["cur_hunk_idx"]]
+            if kind == "ours":
+                h["choice"], h["resolved_lines"] = "ours", list(h["ours"])
+            elif kind == "theirs":
+                h["choice"], h["resolved_lines"] = "theirs", list(h["theirs"])
+            elif kind == "both_ot":
+                h["choice"], h["resolved_lines"] = "both_ot", list(h["ours"]) + list(h["theirs"])
+            elif kind == "both_to":
+                h["choice"], h["resolved_lines"] = "both_to", list(h["theirs"]) + list(h["ours"])
+            elif kind == "reset":
+                h["choice"], h["resolved_lines"] = None, None
+            render_current_hunk()
+            refresh_header_and_tree()
+
+        def choose_whole_file(kind: str):
+            st = files_state[cur_file_ref[0]]
+            if st["is_del_mod"]:
+                return
+            for h in st["hunks"]:
+                if kind == "ours":
+                    h["choice"], h["resolved_lines"] = "ours", list(h["ours"])
+                elif kind == "theirs":
+                    h["choice"], h["resolved_lines"] = "theirs", list(h["theirs"])
+                elif kind == "both":
+                    h["choice"], h["resolved_lines"] = "both_ot", list(h["ours"]) + list(h["theirs"])
+            render_current_hunk()
+            refresh_header_and_tree()
+
+        def step_hunk(delta: int):
+            save_manual_edit_if_dirty()
+            st = files_state[cur_file_ref[0]]
+            if not st["hunks"]:
+                return
+            st["cur_hunk_idx"] = (st["cur_hunk_idx"] + delta) % len(st["hunks"])
+            render_current_hunk()
+
+        def advance_to_next_unresolved():
+            for p in file_order:
+                if not files_state[p]["resolved"]:
+                    cur_file_ref[0] = p
+                    render_current_file()
+                    return
+            refresh_header_and_tree()
+
+        def save_and_stage_current_file():
+            save_manual_edit_if_dirty()
+            st = files_state[cur_file_ref[0]]
+            rel_p = st["path"]
+            abs_p = os.path.join(cwd, rel_p)
+
+            if st["is_del_mod"]:
+                messagebox.showinfo("Выберите действие", "Для конфликта удаления нажмите «💾 Оставить файл» или «🗑️ Удалить файл».", parent=win)
+                return
+
+            if st["hunks"]:
+                unres = [i for i, h in enumerate(st["hunks"]) if h["choice"] is None]
+                if unres:
+                    st["cur_hunk_idx"] = unres[0]
+                    render_current_hunk()
+                    messagebox.showwarning(
+                        "Есть нерешённые блоки",
+                        f"Остались нерешённые блоки конфликта ({len(unres)} шт.).\nВыберите вариант для каждого блока (Наш / Их / Оба) или нажмите «Весь файл: ...»!",
+                        parent=win,
+                    )
+                    return
+
+                out_lines = []
+                for seg in st["segments"]:
+                    if seg["type"] == "common":
+                        out_lines.extend(seg["lines"])
+                    else:
+                        out_lines.extend(seg["resolved_lines"] or [])
+                final_txt = "\n".join(out_lines)
+            else:
+                final_txt = result_txt.get("1.0", "end-1c")
+
+            if re.search(r'^(?:<{7}|>{7})', final_txt, re.MULTILINE):
+                messagebox.showwarning("Остались маркеры", "В тексте всё ещё остались маркеры <<<<<<< или >>>>>>>. Удалите их перед сохранением.", parent=win)
+                return
+
+            try:
+                os.makedirs(os.path.dirname(abs_p) or ".", exist_ok=True)
+                with open(abs_p, "w", encoding="utf-8") as f:
+                    f.write(final_txt)
+            except Exception as ex:
+                messagebox.showerror("Ошибка записи", str(ex), parent=win)
+                return
+
+            rc_a, out_a = self._run_git(["add", "--", rel_p], cwd=cwd, timeout=20)
+            if rc_a != 0:
+                messagebox.showerror("Ошибка git add", out_a, parent=win)
+                return
+
+            st["raw"] = final_txt
+            st["resolved"] = True
+            self.log_write(f"✅ [Конфликт решён] {rel_p} (сохранён и добавлен в git)\n", "log_ok")
+            advance_to_next_unresolved()
+
+        def resolve_delmod(keep_file: bool):
+            st = files_state[cur_file_ref[0]]
+            rel_p = st["path"]
+            if keep_file:
+                if not os.path.isfile(os.path.join(cwd, rel_p)):
+                    self._run_git(["checkout", "--theirs", "--", rel_p], cwd=cwd, timeout=15)
+                rc, out = self._run_git(["add", "--", rel_p], cwd=cwd, timeout=20)
+            else:
+                rc, out = self._run_git(["rm", "-f", "--", rel_p], cwd=cwd, timeout=20)
+            if rc != 0:
+                messagebox.showerror("Ошибка Git", out, parent=win)
+                return
+            st["resolved"] = True
+            self.log_write(f"✅ [Конфликт решён] {rel_p} ({'оставлен' if keep_file else 'удалён'})\n", "log_ok")
+            advance_to_next_unresolved()
+
+        def copy_conflict_for_ai():
+            st = files_state[cur_file_ref[0]]
+            rel_p = st["path"]
+            lang = self._guess_code_lang(rel_p)
+            prompt = (
+                f"В файле `{rel_p}` возник Git merge-конфликт (маркеры `<<<<<<<` / `=======` / `>>>>>>>`).\n"
+                "Аккуратно объедини обе версии (сохранив нужную логику без потери функционала) и верни исправление через SEARCH/REPLACE (или полностью перезапиши файл с пустым SEARCH):\n\n"
+                f"FILE: {rel_p}\n```{lang}\n{st['raw']}\n```\n"
+            )
+            self.set_clipboard(prompt)
+            self.status_var.set(f"🤖 Конфликт из [{rel_p}] скопирован для ИИ! После применения ответа нажмите «🔄 Перечитать».")
+
+        def reload_current_file_from_disk():
+            rel_p = cur_file_ref[0]
+            old_code = files_state[rel_p]["code"]
+            load_file_state(rel_p, old_code)
+            render_current_file()
+
+        def on_file_select(event):
+            sel = file_tree.selection()
+            if not sel:
+                return
+            save_manual_edit_if_dirty()
+            if sel[0] in files_state:
+                cur_file_ref[0] = sel[0]
+                render_current_file()
+
+        file_tree.bind("<<TreeviewSelect>>", on_file_select)
+
+        def finish_merge(and_push: bool):
+            save_manual_edit_if_dirty()
+            unres_files = [p for p in file_order if not files_state[p]["resolved"]]
+            if unres_files:
+                messagebox.showwarning(
+                    "Не все файлы решены",
+                    f"Остались нерешённые файлы ({len(unres_files)} шт.):\n"
+                    + "\n".join(f"• {p}" for p in unres_files[:8])
+                    + "\n\nНажмите «💾 Сохранить файл (git add)» для каждого файла.",
+                    parent=win,
+                )
+                cur_file_ref[0] = unres_files[0]
+                render_current_file()
+                return
+
+            on_close_win()
+
+            def worker():
+                with self._git_lock:
+                    cur_state = self._get_git_operation_state(cwd)
+                    id_args = self._build_git_identity_args(cwd)
+                    if cur_state == "merge":
+                        rc_f, out_f = self._run_git(
+                            id_args + ["commit", "--no-edit"],
+                            cwd=cwd,
+                            timeout=30,
+                            extra_env={"GIT_EDITOR": "true"},
+                        )
+                    elif cur_state == "rebase":
+                        rc_f, out_f = self._run_git(
+                            id_args + ["rebase", "--continue"],
+                            cwd=cwd,
+                            timeout=30,
+                            extra_env={"GIT_EDITOR": "true"},
+                        )
+                    elif cur_state == "cherry-pick":
+                        rc_f, out_f = self._run_git(
+                            id_args + ["cherry-pick", "--continue"],
+                            cwd=cwd,
+                            timeout=30,
+                            extra_env={"GIT_EDITOR": "true"},
+                        )
+                    else:
+                        rc_f, out_f = 0, "Конфликтные файлы сохранены и проиндексированы."
+
+                    if rc_f != 0:
+                        rem_c = self._get_conflicted_files(cwd)
+                        self.after(0, lambda o=out_f, n=len(rem_c): (
+                            self.log_write(f"⚠️ [Git] Завершение слияния: {o.strip()}\n", "log_err"),
+                            self._update_git_pull_button_ui(conflicts=n, behind=0),
+                            (n > 0) and self.open_conflict_resolver_dialog(push_after=and_push),
+                        ))
+                        return
+
+                    if self._pending_stash_pop:
+                        self._pending_stash_pop = False
+                        self._run_git(["stash", "pop"], cwd=cwd, timeout=25)
+                        rem_c = self._get_conflicted_files(cwd)
+                        if rem_c:
+                            self.after(0, lambda n=len(rem_c): (
+                                self._update_git_pull_button_ui(conflicts=n, behind=0),
+                                self.log_write("⚠️ [Git] При восстановлении локальных правок (stash pop) возникли конфликты.\n", "log_err"),
+                                self.open_conflict_resolver_dialog(push_after=and_push),
+                            ))
+                            return
+
+                    self.after(0, lambda: (
+                        self._update_git_pull_button_ui(conflicts=0, behind=0),
+                        self.log_write("✅ [Git] Слияние успешно завершено!\n", "log_ok"),
+                        self.reload_project(),
+                    ))
+
+                    if and_push:
+                        rc_br, out_br = self._run_git(["branch", "--show-current"], cwd=cwd, timeout=10)
+                        branch = out_br.strip() if (rc_br == 0 and out_br.strip()) else "main"
+                        rc_p, out_p = self._run_git(["push", "-u", "origin", branch], cwd=cwd, use_auth=True, timeout=90)
+                        if rc_p == 0:
+                            self.after(0, lambda br=branch: (
+                                self.log_write(f"🚀 [GitHub] Изменения после решения конфликтов отправлены в origin/{br}!\n", "log_ok"),
+                                self.status_var.set(f"🚀 [GitHub] Конфликты решены и отправлены в origin/{branch}!"),
+                            ))
+                        else:
+                            self.after(0, lambda o=out_p: (
+                                self.log_write(f"❌ [GitHub] Ошибка Push после слияния:\n{o.strip()}\n", "log_err"),
+                                self.status_var.set("🔴 Слияние завершено, но Push не прошёл (см. лог)."),
+                            ))
+                    else:
+                        self.after(0, lambda: self.status_var.set("✅ Все конфликты решены и слияние завершено!"))
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def abort_merge():
+            cur_state = self._get_git_operation_state(cwd)
+            if cur_state == "normal":
+                if not messagebox.askyesno("Закрыть окно?", "Активного merge/rebase нет. Просто закрыть окно конфликтов?", parent=win):
+                    return
+                on_close_win()
+                return
+            if not messagebox.askyesno("Отменить слияние?", f"Отменить текущую операцию ({cur_state.upper()}) и вернуть файлы в состояние до Pull?", parent=win):
+                return
+            cmd_abort = [cur_state, "--abort"]
+            rc_a, out_a = self._run_git(cmd_abort, cwd=cwd, timeout=25)
+            if self._pending_stash_pop:
+                self._pending_stash_pop = False
+                self._run_git(["stash", "pop"], cwd=cwd, timeout=20)
+            on_close_win()
+            self._update_git_pull_button_ui(conflicts=0, behind=0)
+            self.reload_project()
+            if rc_a == 0:
+                self.log_write(f"↩️ [Git] Операция {cur_state} отменена.\n", "log_info")
+                self.status_var.set(f"↩️ Слияние ({cur_state}) отменено.")
+            else:
+                self.log_write(f"⚠️ [Git] Abort: {out_a.strip()}\n", "log_err")
+
+        # Кнопки верхней панели файла
+        tk.Button(file_act_row, text="◀ Весь файл: НАШ (Local)", bg="#1e6f3d", fg="white", activebackground="#278f4f", command=lambda: choose_whole_file("ours"), **bs_c).pack(side=tk.LEFT, padx=(0, 4))
+        tk.Button(file_act_row, text="▶ Весь файл: ИХ (Remote)", bg="#0e639c", fg="white", activebackground="#1177bb", command=lambda: choose_whole_file("theirs"), **bs_c).pack(side=tk.LEFT, padx=4)
+        tk.Button(file_act_row, text="🔀 Весь файл: ОБА", bg="#68217a", fg="white", activebackground="#823099", command=lambda: choose_whole_file("both"), **bs_c).pack(side=tk.LEFT, padx=4)
+        tk.Button(file_act_row, text="🤖 Копировать для ИИ", bg="#8a5a19", fg="white", activebackground="#a86e20", command=copy_conflict_for_ai, **bs_c).pack(side=tk.LEFT, padx=(10, 4))
+        tk.Button(file_act_row, text="🔄 Перечитать", bg="#3a3d41", fg="white", activebackground="#4b4e52", command=reload_current_file_from_disk, **bs_c).pack(side=tk.RIGHT)
+
+        # Кнопки навигации по конфликтам
+        tk.Button(hunk_nav, text="◀ Пред.", bg="#3a3d41", fg="white", relief=tk.FLAT, font=("Segoe UI", 8, "bold"), padx=8, pady=3, command=lambda: step_hunk(-1), cursor="hand2").pack(side=tk.LEFT)
+        tk.Label(hunk_nav, textvariable=hunk_info_var, bg="#2d2d30", fg="#ffffff", font=("Consolas", 9, "bold"), padx=12).pack(side=tk.LEFT)
+        tk.Button(hunk_nav, text="След. ▶", bg="#3a3d41", fg="white", relief=tk.FLAT, font=("Segoe UI", 8, "bold"), padx=8, pady=3, command=lambda: step_hunk(1), cursor="hand2").pack(side=tk.LEFT)
+        tk.Label(hunk_nav, textvariable=hunk_state_var, bg="#2d2d30", fg="#dcdcaa", font=("Segoe UI", 9, "bold")).pack(side=tk.RIGHT, padx=8)
+
+        # Кнопки выбора для текущего блока
+        bs_h = {"relief": tk.FLAT, "font": ("Segoe UI", 8, "bold"), "padx": 9, "pady": 4, "cursor": "hand2"}
+        tk.Button(pick_bar, text="✅ Взять НАШ", bg="#1e6f3d", fg="white", activebackground="#278f4f", command=lambda: choose_hunk("ours"), **bs_h).pack(side=tk.LEFT, padx=3)
+        tk.Button(pick_bar, text="✅ Взять ИХ", bg="#0e639c", fg="white", activebackground="#1177bb", command=lambda: choose_hunk("theirs"), **bs_h).pack(side=tk.LEFT, padx=3)
+        tk.Button(pick_bar, text="🔀 ОБА (Наш → Их)", bg="#68217a", fg="white", activebackground="#823099", command=lambda: choose_hunk("both_ot"), **bs_h).pack(side=tk.LEFT, padx=3)
+        tk.Button(pick_bar, text="🔀 ОБА (Их → Наш)", bg="#4b3f72", fg="white", activebackground="#605191", command=lambda: choose_hunk("both_to"), **bs_h).pack(side=tk.LEFT, padx=3)
+        tk.Button(pick_bar, text="✕ Сбросить", bg="#3a3d41", fg="#cccccc", activebackground="#4b4e52", command=lambda: choose_hunk("reset"), **bs_h).pack(side=tk.RIGHT, padx=3)
+
+        # Кнопки для Delete/Modify конфликтов
+        tk.Button(dm_btn_row, text="💾 Оставить файл (git add)", bg="#1e6f3d", fg="white", activebackground="#278f4f", command=lambda: resolve_delmod(True), **bs_c).pack(side=tk.LEFT, padx=(0, 8))
+        tk.Button(dm_btn_row, text="🗑️ Удалить файл (git rm)", bg="#8c2323", fg="white", activebackground="#b02c2c", command=lambda: resolve_delmod(False), **bs_c).pack(side=tk.LEFT)
+
+        # Нижние кнопки всего окна
+        tk.Button(bottom_bar, text="💾 Сохранить файл и пометить решённым (git add)", bg="#0e639c", fg="white", activebackground="#1177bb", command=save_and_stage_current_file, **bs_c).pack(side=tk.LEFT)
+        tk.Button(bottom_bar, text="✅ Завершить слияние", bg="#2ea043", fg="white", activebackground="#3fb950", command=lambda: finish_merge(False), **bs_c).pack(side=tk.LEFT, padx=(12, 4))
+        tk.Button(
+            bottom_bar,
+            text="🚀 Завершить слияние и Push" if not push_after else "🚀 Завершить слияние и Push ★",
+            bg="#1f6f54",
+            fg="white",
+            activebackground="#29916e",
+            command=lambda: finish_merge(True),
+            **bs_c,
+        ).pack(side=tk.LEFT, padx=4)
+        tk.Button(bottom_bar, text="↩️ Отменить слияние (Abort)", bg="#8c2323", fg="white", activebackground="#b02c2c", command=abort_merge, **bs_c).pack(side=tk.RIGHT, padx=(8, 0))
+        tk.Button(bottom_bar, text="Закрыть", bg="#333337", fg="#cccccc", activebackground="#44444a", command=on_close_win, **bs_c).pack(side=tk.RIGHT)
+
+        render_current_file()
 
     def open_manual_commit_dialog(self):
         if not self.active_project or not os.path.isdir(self.active_project):
@@ -3644,6 +4676,18 @@ class AIBridgeApp(tk.Tk):
             cursor="hand2",
         ).pack(anchor="w", pady=(6, 0))
 
+        tk.Checkbutton(
+            repo_box,
+            text="⬇️ Автоматически делать Pull при новых коммитах на GitHub и открывать помощник конфликтов (как в Fork)",
+            variable=self.auto_git_pull_var,
+            bg="#252526",
+            fg="#9cdcfe",
+            selectcolor="#1e1e1e",
+            activebackground="#252526",
+            font=("Segoe UI", 8, "bold"),
+            cursor="hand2",
+        ).pack(anchor="w", pady=(3, 0))
+
         # --- КНОПКИ ВНИЗУ ---
         foot = tk.Frame(wrap, bg="#1e1e1e")
         foot.pack(fill=tk.X, pady=(4, 0))
@@ -3689,25 +4733,13 @@ class AIBridgeApp(tk.Tk):
             if close_after and win.winfo_exists():
                 win.destroy()
 
-        def pull_rebase():
-            save_all_git_settings(close_after=False)
-            cwd = self.active_project
-            br = branch_var.get().strip() or "main"
-            self.log_write(f"\n⬇️ [GitHub] Выполняю git pull --rebase origin {br}...\n", "log_info")
-
-            def worker():
-                with self._git_lock:
-                    rc_p, out_p = self._run_git(["pull", "--rebase", "origin", br], cwd=cwd, use_auth=True, timeout=60)
-                self.after(0, lambda: (
-                    self.log_write(f"{'✅' if rc_p == 0 else '❌'} [GitHub Pull] {out_p.strip()}\n", "log_ok" if rc_p == 0 else "log_err"),
-                    self.reload_project(),
-                ))
-
-            threading.Thread(target=worker, daemon=True).start()
+        def pull_now():
+            save_all_git_settings(close_after=True)
+            self._git_sync_pull_async(is_auto=False, silent_auth=False)
 
         tk.Button(foot, text="💾 Сохранить и привязать Git", bg="#0e639c", fg="white", activebackground="#1177bb", command=lambda: save_all_git_settings(False), **bs_d).pack(side=tk.LEFT)
         tk.Button(foot, text="🚀 Commit & Push сейчас", bg="#1f6f54", fg="white", activebackground="#29916e", command=lambda: (save_all_git_settings(True), self.open_manual_commit_dialog()), **bs_d).pack(side=tk.LEFT, padx=6)
-        tk.Button(foot, text="⬇️ Pull (Rebase)", bg="#5c5218", fg="#fff3b0", activebackground="#786b20", command=pull_rebase, **bs_d).pack(side=tk.LEFT, padx=4)
+        tk.Button(foot, text="⬇️ Pull сейчас", bg="#2b5b84", fg="#ffffff", activebackground="#3773a6", command=pull_now, **bs_d).pack(side=tk.LEFT, padx=4)
         tk.Button(foot, text="Закрыть", bg="#333337", fg="#cccccc", activebackground="#44444a", command=win.destroy, **bs_d).pack(side=tk.RIGHT)
 
         refresh_auth_status()
