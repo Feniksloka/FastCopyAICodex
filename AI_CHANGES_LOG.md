@@ -1,3 +1,1201 @@
+## ⚡ Изменения от 2026-12-14 14:37:42
+**Коммит:** AI Bridge: update main.py
+> Применено изменений: 1. Файлы: main.py
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- • Чтобы удалить код: оставь блок между {_D_TAG} и REPLACE пустым.
+- -------------------------------------------------------------------
+- Мое задание: """
+- def find_indent_block_end(lines: list[str], start_idx: int) -> int:
++ • Чтобы удалить код: оставь блок между {_D_TAG} и REPLACE пустым.
++ -------------------------------------------------------------------
++ Мое задание: """
++ AI_CHEATSHEET_COMMIT = f"""-------------------------------------------------------------------
++ 🤖 СТРОГИЕ ПРАВИЛА ОТВЕТА (КОММИТ + КОД — БЕЗ ЛИШНЕГО ТЕКСТА И ОБЪЯСНЕНИЙ!)
++ -------------------------------------------------------------------
++ 1. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО писать приветствия, вступления, длинные объяснения и выводы!
++ 2. В самом начале ответа напиши ТОЛЬКО один короткий блок с названием коммита и описанием изменений (1–2 предложения) строго в таком формате:
++ {_BT}text
++ COMMIT_TITLE: Краткое название коммита (до 70 символов)
++ COMMIT_DESC: Краткое описание сделанных изменений в 1–2 предложениях.
++ {_BT}
++ 3. Сразу после блока коммита — ТОЛЬКО блоки кода {_BT}...{_BT} (ноль лишних слов между и после блоков).
++ 4. ОБЯЗАТЕЛЬНО оборачивай КАЖДЫЙ блок кода в тройные кавычки ({_BT}код{_BT}) и первой
++    строкой внутри блока указывай точный путь FILE: путь/к/файлу (без HTML-комментариев вокруг FILE:):
++ {_BT}csharp
++ FILE: путь/к/файлу.cs
++ {_S_TAG}
++ (точные старые строчки кода из файла)
++ {_D_TAG}
++ (новые строчки кода)
++ {_R_TAG}
++ {_BT}
++ 5. ВАЖНО ПРИ РАБОТЕ С КАРТОЙ ПРОЕКТА (если полный код файла тебе не был показан):
++ • Чтобы заменить метод из карты проекта: напиши в SEARCH только его 1 строку-сигнатуру из карты
++   (например: public async Task<IActionResult> Index()), а в REPLACE — новый метод целиком с телом {{ ... }}.
++ • Чтобы создать новый файл ИЛИ полностью перезаписать существующий .cshtml / .cs файл (код которого не был показан):
++   оставь блок между SEARCH и {_D_TAG} ПУСТЫМ!
++ • Чтобы удалить код: оставь блок между {_D_TAG} и REPLACE пустым.
++ -------------------------------------------------------------------
++ Мое задание: """
++ def find_indent_block_end(lines: list[str], start_idx: int) -> int:
+```
+
+---
+
+## ⚡ Изменения от 2026-12-14 14:35:23
+**Файлы (1):** main.py | **Применено:** 16 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- import threading
+- import subprocess
+- import webbrowser
+- from http.server import BaseHTTPRequestHandler, HTTPServer
++ import base64
++ import threading
++ import subprocess
++ import webbrowser
++ import urllib.request
++ import urllib.error
++ from http.server import BaseHTTPRequestHandler, HTTPServer
+```
+
+```diff
+@@ Изменение #2 @@
+- // @version      3.3
+- // @description  Авто-мост из Google AI Studio в AI Studio Bridge (без ложных кликов по меню!)
++ // @version      3.4
++ // @description  Авто-мост из Google AI Studio в AI Studio Bridge (с поддержкой COMMIT_TITLE/COMMIT_DESC!)
+```
+
+```diff
+@@ Изменение #3 @@
+- } else if (/^(P|H1|H2|H3|H4|DIV|SPAN)$/.test(node.tagName) && node.children.length <= 2) {
+-                 const t = (node.innerText || node.textContent || "").trim();
+-                 if (/^FILE\s*:/i.test(t) && t.length < 250) chunks.push(t);
+-             }
++ } else if (/^(P|H1|H2|H3|H4|DIV|SPAN)$/.test(node.tagName) && node.children.length <= 3) {
++                 const t = (node.innerText || node.textContent || "").trim();
++                 if (/^(?:FILE|COMMIT_TITLE|COMMIT_DESC|COMMIT)\s*:/i.test(t) && t.length < 500) chunks.push(t);
++             }
+```
+
+```diff
+@@ Изменение #4 @@
+- showToast("🟢 Авто-мост AI Bridge v3.3 активен!");
++ showToast("🟢 Авто-мост AI Bridge v3.4 активен!");
+```
+
+```diff
+@@ Изменение #5 @@
+- • Чтобы удалить код: оставь блок между {_D_TAG} и REPLACE пустым.
+- -------------------------------------------------------------------
+- Мое задание: """
+- def find_indent_block_end(lines: list[str], start_idx: int) -> int:
++ • Чтобы удалить код: оставь блок между {_D_TAG} и REPLACE пустым.
++ -------------------------------------------------------------------
++ Мое задание: """
++ AI_CHEATSHEET_COMMIT = f"""-------------------------------------------------------------------
++ 🤖 СТРОГИЕ ПРАВИЛА ОТВЕТА (КОММИТ + КОД — БЕЗ ЛИШНЕГО ТЕКСТА И ОБЪЯСНЕНИЙ!)
++ -------------------------------------------------------------------
++ 1. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО писать приветствия, вступления, длинные объяснения и выводы!
++ 2. В самом начале ответа напиши ТОЛЬКО один короткий блок с названием коммита и описанием изменений (1–2 предложения) строго в таком формате:
++ {_BT}text
++ COMMIT_TITLE: Краткое название коммита (до 70 символов)
++ COMMIT_DESC: Краткое описание сделанных изменений в 1–2 предложениях.
++ {_BT}
++ 3. Сразу после блока коммита — ТОЛЬКО блоки кода {_BT}...{_BT} (ноль лишних слов между и после блоков).
++ 4. ОБЯЗАТЕЛЬНО оборачивай КАЖДЫЙ блок кода в тройные кавычки ({_BT}код{_BT}) и первой
++    строкой внутри блока указывай точный путь FILE: путь/к/файлу (без HTML-комментариев вокруг FILE:):
++ {_BT}csharp
++ FILE: путь/к/файлу.cs
++ {_S_TAG}
++ (точные старые строчки кода из файла)
++ {_D_TAG}
++ (новые строчки кода)
++ {_R_TAG}
++ {_BT}
++ 5. ВАЖНО ПРИ РАБОТЕ С КАРТОЙ ПРОЕКТА (если полный код файла тебе не был показан):
++ • Чтобы заменить метод из карты проекта: напиши в SEARCH только его 1 строку-сигнатуру из карты
++   (например: public async Task<IActionResult> Index()), а в REPLACE — новый метод целиком с телом {{ ... }}.
++ • Чтобы создать новый файл ИЛИ полностью перезаписать существующий .cshtml / .cs файл (код которого не был показан):
++   оставь блок между SEARCH и {_D_TAG} ПУСТЫМ!
++ • Чтобы удалить код: оставь блок между {_D_TAG} и REPLACE пустым.
++ -------------------------------------------------------------------
++ Мое задание: """
++ def find_indent_block_end(lines: list[str], start_idx: int) -> int:
+```
+
+```diff
+@@ Изменение #6 @@
+- self.auto_apply_var = tk.BooleanVar(value=True)
+-         self.search_var = tk.StringVar()
++ self.auto_apply_var = tk.BooleanVar(value=True)
++         self.auto_git_push_var = tk.BooleanVar(value=False)
++         self.search_var = tk.StringVar()
+```
+
+```diff
+@@ Изменение #7 @@
+- self.selected_context_var = tk.StringVar(value="")
+-         self.mig_name_var = tk.StringVar(value="")
+-         self._saved_contexts = {}
+-         self._setup_styles()
+-         self._build_ui()
+-         self._load_config()
+-         # Автосохранение галочек и выбранного DbContext при любом переключении
+-         for var in (self.auto_apply_var, self.search_case_var, self.search_whole_var, self.smart_search_var):
+-             var.trace_add("write", lambda *_: self._save_config())
+-         self.selected_context_var.trace_add("write", lambda *_: self._on_context_changed())
+-         self._resize_after_id = None
+-         self.bind("<Configure>", self._on_window_configure)
+-         self.protocol("WM_DELETE_WINDOW", self._on_close)
+-         self._last_seen_clipboard = self.get_clipboard()
+-         self._start_browser_bridge_server()
+-         self.after(500, self._watch_clipboard)
++ self.selected_context_var = tk.StringVar(value="")
++         self.mig_name_var = tk.StringVar(value="")
++         self._saved_contexts = {}
++         self.github_auth_mode = "browser"
++         self.github_token = ""
++         self.github_user = ""
++         self.github_email = ""
++         self.last_ai_commit_title = ""
++         self.last_ai_commit_desc = ""
++         self._git_lock = threading.Lock()
++         self._setup_styles()
++         self._build_ui()
++         self._load_config()
++         # Автосохранение галочек и выбранного DbContext при любом переключении
++         for var in (
++             self.auto_apply_var,
++             self.auto_git_push_var,
++             self.search_case_var,
++             self.search_whole_var,
++             self.smart_search_var,
++         ):
++             var.trace_add("write", lambda *_: self._save_config())
++         self.selected_context_var.trace_add("write", lambda *_: self._on_context_changed())
++         self._resize_after_id = None
++         self.bind("<Configure>", self._on_window_configure)
++         self.protocol("WM_DELETE_WINDOW", self._on_close)
++         self._last_seen_clipboard = self.get_clipboard()
++         self._start_browser_bridge_server()
++         self.after(500, self._watch_clipboard)
++         self.after(700, self._refresh_github_status_async)
+```
+
+```diff
+@@ Изменение #8 @@
+- tk.Button(tb_row1, text="📖 Шпаргалка", bg="#3a3d41", fg="#e0e0e0", activebackground="#4b4e52", command=self.copy_cheatsheet_only, **bs).pack(side=tk.LEFT, padx=4)
+-         tk.Button(tb_row1, text="🌐 Скрипт для браузера", bg="#2b5b84", fg="#ffffff", activebackground="#3773a6", command=self.show_and_copy_browser_script, **bs).pack(side=tk.LEFT, padx=4)
+-         tk.Button(tb_row2, text="🔨 Сборка", bg="#5c5218", fg="#fff3b0", activebackground="#786b20", command=self.build_project, **bs).pack(side=tk.LEFT, padx=(0, 4))
+-         tk.Button(tb_row2, text="▶️ Запуск", bg="#1e6f3d", fg="#ffffff", activebackground="#278f4f", command=self.run_project, **bs).pack(side=tk.LEFT, padx=4)
+-         tk.Button(tb_row2, text="⏹ Стоп", bg="#8c2323", fg="#ffffff", activebackground="#b02c2c", command=self.stop_project, **bs).pack(side=tk.LEFT, padx=4)
+-         tk.Button(tb_row2, text="↩️ Undo", bg="#6e3630", fg="#ffcccc", activebackground="#8a443c", command=self.undo_last_apply, **bs).pack(side=tk.LEFT, padx=(10, 4))
+-         tk.Button(tb_row2, text="📜 Файл изменений", bg="#8a5a19", fg="white", activebackground="#a86e20", command=self.open_changes_log_here, **bs).pack(side=tk.LEFT, padx=4)
+-         tk.Button(tb_row2, text="↗️ Открыть лог в Windows", bg="#4e4e52", fg="white", activebackground="#636368", command=self.open_changes_log_external, **bs).pack(side=tk.LEFT, padx=4)
+-         tk.Button(tb_row2, text="🔄 Обновить", bg="#333337", fg="#cccccc", activebackground="#44444a", command=self.reload_project, **bs).pack(side=tk.RIGHT, padx=4)
++ tk.Button(tb_row1, text="📖 Шпаргалка", bg="#3a3d41", fg="#e0e0e0", activebackground="#4b4e52", command=self.copy_cheatsheet_only, **bs).pack(side=tk.LEFT, padx=4)
++         tk.Button(tb_row1, text="📝 Шпаргалка (Коммит)", bg="#4b3f72", fg="#ffffff", activebackground="#605191", command=self.copy_commit_cheatsheet_only, **bs).pack(side=tk.LEFT, padx=4)
++         tk.Button(tb_row1, text="🌐 Скрипт для браузера", bg="#2b5b84", fg="#ffffff", activebackground="#3773a6", command=self.show_and_copy_browser_script, **bs).pack(side=tk.LEFT, padx=4)
++         tk.Button(tb_row2, text="🔨 Сборка", bg="#5c5218", fg="#fff3b0", activebackground="#786b20", command=self.build_project, **bs).pack(side=tk.LEFT, padx=(0, 4))
++         tk.Button(tb_row2, text="▶️ Запуск", bg="#1e6f3d", fg="#ffffff", activebackground="#278f4f", command=self.run_project, **bs).pack(side=tk.LEFT, padx=4)
++         tk.Button(tb_row2, text="⏹ Стоп", bg="#8c2323", fg="#ffffff", activebackground="#b02c2c", command=self.stop_project, **bs).pack(side=tk.LEFT, padx=4)
++         tk.Button(tb_row2, text="↩️ Undo", bg="#6e3630", fg="#ffcccc", activebackground="#8a443c", command=self.undo_last_apply, **bs).pack(side=tk.LEFT, padx=(10, 4))
++         tk.Button(tb_row2, text="📜 Файл изменений", bg="#8a5a19", fg="white", activebackground="#a86e20", command=self.open_changes_log_here, **bs).pack(side=tk.LEFT, padx=4)
++         tk.Button(tb_row2, text="↗️ Открыть лог в Windows", bg="#4e4e52", fg="white", activebackground="#636368", command=self.open_changes_log_external, **bs).pack(side=tk.LEFT, padx=4)
++         tk.Checkbutton(tb_row2, text="🐙 Авто-коммит + Push", variable=self.auto_git_push_var, bg="#252526", fg="#7ee787", selectcolor="#1e1e1e", activebackground="#252526", font=("Segoe UI", 9, "bold"), cursor="hand2").pack(side=tk.LEFT, padx=(12, 4))
++         tk.Button(tb_row2, text="🚀 Commit & Push", bg="#1f6f54", fg="#ffffff", activebackground="#29916e", command=self.open_manual_commit_dialog, **bs).pack(side=tk.LEFT, padx=4)
++         self.github_btn = tk.Button(tb_row2, text="🐙 GitHub", bg="#3a3d41", fg="#ffffff", activebackground="#4b4e52", command=self.open_github_settings_dialog, **bs)
++         self.github_btn.pack(side=tk.LEFT, padx=4)
++         tk.Button(tb_row2, text="🔄 Обновить", bg="#333337", fg="#cccccc", activebackground="#44444a", command=self.reload_project, **bs).pack(side=tk.RIGHT, padx=4)
+```
+
+```diff
+@@ Изменение #9 @@
+- tk.Button(ed_top, text="Шпаргалка", bg="#333337", fg="#cccccc", relief=tk.FLAT, font=("Segoe UI", 8), padx=8, pady=3, command=self.show_cheatsheet_in_editor, cursor="hand2").pack(side=tk.RIGHT, padx=8, pady=4)
++ tk.Button(ed_top, text="Шпаргалка", bg="#333337", fg="#cccccc", relief=tk.FLAT, font=("Segoe UI", 8), padx=8, pady=3, command=self.show_cheatsheet_in_editor, cursor="hand2").pack(side=tk.RIGHT, padx=(2, 8), pady=4)
++         tk.Button(ed_top, text="Шпаргалка (Коммит)", bg="#4b3f72", fg="#ffffff", relief=tk.FLAT, font=("Segoe UI", 8), padx=8, pady=3, command=self.show_commit_cheatsheet_in_editor, cursor="hand2").pack(side=tk.RIGHT, padx=2, pady=4)
+```
+
+```diff
+@@ Изменение #10 @@
+- self.auto_apply_var.set(d.get("auto_apply", True))
+-                     self.search_case_var.set(d.get("search_case", False))
+-                     self.search_whole_var.set(d.get("search_whole", False))
+-                     self.smart_search_var.set(d.get("smart_search", True))
+-                     self._saved_contexts = d.get("selected_contexts", {})
++ self.auto_apply_var.set(d.get("auto_apply", True))
++                     self.auto_git_push_var.set(d.get("auto_git_push", False))
++                     self.search_case_var.set(d.get("search_case", False))
++                     self.search_whole_var.set(d.get("search_whole", False))
++                     self.smart_search_var.set(d.get("smart_search", True))
++                     self._saved_contexts = d.get("selected_contexts", {})
++                     self.github_auth_mode = d.get("github_auth_mode", "browser")
++                     self.github_token = d.get("github_token", "")
++                     self.github_user = d.get("github_user", "")
++                     self.github_email = d.get("github_email", "")
+```
+
+```diff
+@@ Изменение #11 @@
+- "auto_apply": self.auto_apply_var.get(),
+-                 "search_case": self.search_case_var.get(),
+-                 "search_whole": self.search_whole_var.get(),
+-                 "smart_search": self.smart_search_var.get(),
+-                 "selected_contexts": self._saved_contexts,
++ "auto_apply": self.auto_apply_var.get(),
++                 "auto_git_push": self.auto_git_push_var.get(),
++                 "search_case": self.search_case_var.get(),
++                 "search_whole": self.search_whole_var.get(),
++                 "smart_search": self.smart_search_var.get(),
++                 "selected_contexts": self._saved_contexts,
++                 "github_auth_mode": self.github_auth_mode,
++                 "github_token": self.github_token,
++                 "github_user": self.github_user,
++                 "github_email": self.github_email,
+```
+
+```diff
+@@ Изменение #12 @@
+- def copy_selected_file_with_cheatsheet(self):
+-         sel = self.tree.selection()
+-         if not sel:
+-             return
+-         vals = self.tree.item(sel[0], "values")
+-         if vals:
+-             code = self.files_cache.get(vals[0], "")
+-             self.set_clipboard(f"Вот актуальный код файла:\n\nFILE: {vals[0]}\n```\n{code}\n```\n\n{AI_CHEATSHEET}")
+-             self.status_var.set(f"📋 Файл [{vals[0]}] + Шпаргалка скопированы!")
+-     def show_cheatsheet_in_editor(self):
+-         self.view_mode_lbl.config(text="🤖 Мини-шпаргалка для ИИ-агентов")
+-         self.editor.delete("1.0", tk.END)
+-         self.editor.insert(tk.END, AI_CHEATSHEET)
+-     def copy_cheatsheet_only(self):
+-         self.set_clipboard(AI_CHEATSHEET)
+-         self.status_var.set("📖 Шпаргалка скопирована в буфер!")
++ def _get_active_cheatsheet(self) -> str:
++         return AI_CHEATSHEET_COMMIT if self.auto_git_push_var.get() else AI_CHEATSHEET
++     def copy_selected_file_with_cheatsheet(self):
++         sel = self.tree.selection()
++         if not sel:
++             return
++         vals = self.tree.item(sel[0], "values")
++         if vals:
++             code = self.files_cache.get(vals[0], "")
++             sheet = self._get_active_cheatsheet()
++             self.set_clipboard(f"Вот актуальный код файла:\n\nFILE: {vals[0]}\n```\n{code}\n```\n\n{sheet}")
++             mode_lbl = "Шпаргалка (Коммит)" if self.auto_git_push_var.get() else "Шпаргалка"
++             self.status_var.set(f"📋 Файл [{vals[0]}] + {mode_lbl} скопированы!")
++     def show_cheatsheet_in_editor(self):
++         self.view_mode_lbl.config(text="🤖 Мини-шпаргалка для ИИ-агентов (только код)")
++         self.editor.delete("1.0", tk.END)
++         self.editor.insert(tk.END, AI_CHEATSHEET)
++     def copy_cheatsheet_only(self):
++         self.set_clipboard(AI_CHEATSHEET)
++         self.status_var.set("📖 Шпаргалка (только код) скопирована в буфер!")
++     def show_commit_cheatsheet_in_editor(self):
++         self.view_mode_lbl.config(text="📝 Шпаргалка для ИИ (Название коммита + 1–2 предложения + код)")
++         self.editor.delete("1.0", tk.END)
++         self.editor.insert(tk.END, AI_CHEATSHEET_COMMIT)
++     def copy_commit_cheatsheet_only(self):
++         self.show_commit_cheatsheet_in_editor()
++         self.set_clipboard(AI_CHEATSHEET_COMMIT)
++         self.status_var.set("📝 Шпаргалка с коммитом (COMMIT_TITLE + COMMIT_DESC) скопирована в буфер!")
+```
+
+```diff
+@@ Изменение #13 @@
+- def copy_project_with_prompt(self):
+-         if not self.files_cache:
+-             return
+-         skeletons = [self._extract_file_skeleton(rp, cd) for rp, cd in self.files_cache.items()]
+-         project_map = (
+-                 "Вот полная архитектурная структура проекта (все файлы, классы, поля, свойства и сигнатуры методов).\n"
+-                 "Используй эти точные названия классов, свойств, полей и путей к файлам:\n\n"
+-                 + "\n\n".join(skeletons)
+-                 + "\n\n"
+-                 + AI_CHEATSHEET
+-         )
+-         self.set_clipboard(project_map)
+-         self.view_mode_lbl.config(text="🗺️ Архитектурная карта проекта (скопирована в буфер обмена!)")
+-         self.editor.delete("1.0", tk.END)
+-         self.editor.insert(tk.END, project_map)
+-         self.status_var.set(
+-             f"📋 Скопирована структура проекта ({len(self.files_cache)} файлов: классы, поля, свойства, методы) + Шпаргалка!")
++ def copy_project_with_prompt(self):
++         if not self.files_cache:
++             return
++         skeletons = [self._extract_file_skeleton(rp, cd) for rp, cd in self.files_cache.items()]
++         sheet = self._get_active_cheatsheet()
++         project_map = (
++                 "Вот полная архитектурная структура проекта (все файлы, классы, поля, свойства и сигнатуры методов).\n"
++                 "Используй эти точные названия классов, свойств, полей и путей к файлам:\n\n"
++                 + "\n\n".join(skeletons)
++                 + "\n\n"
++                 + sheet
++         )
++         self.set_clipboard(project_map)
++         self.view_mode_lbl.config(text="🗺️ Архитектурная карта проекта (скопирована в буфер обмена!)")
++         self.editor.delete("1.0", tk.END)
++         self.editor.insert(tk.END, project_map)
++         mode_lbl = "Шпаргалка (Коммит)" if self.auto_git_push_var.get() else "Шпаргалка"
++         self.status_var.set(
++             f"📋 Скопирована структура проекта ({len(self.files_cache)} файлов: классы, поля, свойства, методы) + {mode_lbl}!")
+```
+
+```diff
+@@ Изменение #14 @@
+- bundle = (
+-             f"Вот запрошенные файлы ({len(collected)} шт.):\n\n"
+-             + "\n\n".join(parts)
+-             + "\n\nОтветь ТОЛЬКО блоками кода с FILE: и SEARCH/REPLACE (без объяснений)."
+-         )
++ if self.auto_git_push_var.get():
++             reply_rule = (
++                 "\n\nОтветь ТОЛЬКО коротким блоком COMMIT_TITLE / COMMIT_DESC (1–2 предложения) "
++                 "и блоками кода с FILE: и SEARCH/REPLACE (без лишнего текста)."
++             )
++         else:
++             reply_rule = "\n\nОтветь ТОЛЬКО блоками кода с FILE: и SEARCH/REPLACE (без объяснений)."
++         bundle = (
++             f"Вот запрошенные файлы ({len(collected)} шт.):\n\n"
++             + "\n\n".join(parts)
++             + reply_rule
++         )
+```
+
+```diff
+@@ Изменение #15 @@
+- # ================= ОТДЕЛЬНЫЙ ФАЙЛ ИСТОРИИ ИЗМЕНЕНИЙ (AI_CHANGES_LOG.md) =================
+-     def _append_to_changes_file(self, applied: int, failed: int):
+-         if not self.active_project or not self.file_diffs:
+-             return
+-         log_path = os.path.join(self.active_project, CHANGES_LOG_FILE)
+-         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+-         entry = [f"## ⚡ Изменения от {now}", f"**Файлы ({len(self.modified_files)}):** {', '.join(sorted(self.modified_files))} | **Применено:** {applied} | **Ошибок:** {failed}\n"]
++ # ================= GIT И GITHUB: ВХОД (БРАУЗЕР / КЛЮЧ), АВТО-КОММИТ И PUSH =================
++     def _sanitize_git_output(self, text: str) -> str:
++         out = text or ""
++         tok = self.github_token.strip()
++         if tok:
++             out = out.replace(tok, "***")
++         return out
++     def _run_git(
++         self,
++         args: list[str],
++         cwd: str | None = None,
++         use_auth: bool = False,
++         interactive: bool = False,
++         timeout: int = 60,
++     ) -> tuple[int, str]:
++         work_dir = cwd or self.active_project or os.path.abspath(".")
++         cmd = ["git"]
++         env = os.environ.copy()
++         env["LC_ALL"] = "C"
++         flags = 0 if interactive else getattr(subprocess, "CREATE_NO_WINDOW", 0)
++         if use_auth:
++             tok = self.github_token.strip()
++             if self.github_auth_mode == "token" and tok:
++                 auth_b64 = base64.b64encode(f"x-access-token:{tok}".encode("utf-8")).decode("ascii")
++                 cmd += [
++                     "-c", "credential.helper=",
++                     "-c", f"http.https://github.com/.extraheader=AUTHORIZATION: basic {auth_b64}",
++                 ]
++                 env["GIT_TERMINAL_PROMPT"] = "0"
++                 env["GCM_INTERACTIVE"] = "never"
++             else:
++                 env["GCM_INTERACTIVE"] = "auto"
++                 env["GCM_GUI_PROMPT"] = "true"
++         elif interactive:
++             env["GCM_INTERACTIVE"] = "always"
++             env["GCM_GUI_PROMPT"] = "true"
++         else:
++             env["GIT_TERMINAL_PROMPT"] = "0"
++             env["GCM_INTERACTIVE"] = "never"
++         cmd += args
++         try:
++             proc = subprocess.run(
++                 cmd,
++                 cwd=work_dir,
++                 stdout=subprocess.PIPE,
++                 stderr=subprocess.STDOUT,
++                 stdin=subprocess.DEVNULL,
++                 text=True,
++                 encoding="utf-8",
++                 errors="replace",
++                 creationflags=flags,
++                 env=env,
++                 timeout=timeout,
++             )
++             return proc.returncode, self._sanitize_git_output(proc.stdout or "")
++         except FileNotFoundError:
++             return -1, "Git не найден! Установите Git for Windows (https://git-scm.com)."
++         except subprocess.TimeoutExpired:
++             return -2, f"Таймаут выполнения команды: git {' '.join(args[:3])}"
++         except Exception as ex:
++             return -3, str(ex)
++     def _detect_browser_github_accounts(self) -> list[str]:
++         accounts = []
++         rc, out = self._run_git(["credential-manager", "github", "list"], timeout=10)
++         if rc == 0:
++             for ln in out.splitlines():
++                 s = ln.strip()
++                 if s and not s.lower().startswith(("no ", "warning", "error", "usage")):
++                     accounts.append(s)
++         if accounts:
++             return accounts
++         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
++         try:
++             proc = subprocess.run(
++                 ["gh", "api", "user", "--jq", ".login"],
++                 stdout=subprocess.PIPE,
++                 stderr=subprocess.DEVNULL,
++                 stdin=subprocess.DEVNULL,
++                 text=True,
++                 encoding="utf-8",
++                 errors="replace",
++                 creationflags=flags,
++                 timeout=10,
++             )
++             if proc.returncode == 0 and proc.stdout.strip():
++                 accounts.append(proc.stdout.strip())
++         except Exception:
++             pass
++         return accounts
++     def _verify_github_token(self, token: str) -> tuple[bool, dict | str]:
++         tok = token.strip()
++         if not tok:
++             return False, "Токен пустой."
++         req = urllib.request.Request(
++             "https://api.github.com/user",
++             headers={
++                 "Authorization": f"Bearer {tok}",
++                 "Accept": "application/vnd.github+json",
++                 "User-Agent": "AI-Studio-Bridge",
++             },
++         )
++         try:
++             with urllib.request.urlopen(req, timeout=12) as resp:
++                 data = json.loads(resp.read().decode("utf-8", errors="replace"))
++             login = data.get("login", "")
++             name = data.get("name") or login
++             email = data.get("email") or ""
++             uid = data.get("id", "")
++             if not email and login:
++                 try:
++                     req_e = urllib.request.Request(
++                         "https://api.github.com/user/emails",
++                         headers={
++                             "Authorization": f"Bearer {tok}",
++                             "Accept": "application/vnd.github+json",
++                             "User-Agent": "AI-Studio-Bridge",
++                         },
++                     )
++                     with urllib.request.urlopen(req_e, timeout=8) as resp_e:
++                         emails = json.loads(resp_e.read().decode("utf-8", errors="replace"))
++                         prim = next((e["email"] for e in emails if e.get("primary") and e.get("email")), "")
++                         email = prim or (emails[0].get("email", "") if emails else "")
++                 except Exception:
++                     pass
++             if not email and login:
++                 email = f"{uid}+{login}@users.noreply.github.com" if uid else f"{login}@users.noreply.github.com"
++             return True, {"login": login, "name": name, "email": email}
++         except urllib.error.HTTPError as e:
++             if e.code == 401:
++                 return False, "Неверный или истёкший токен (401 Unauthorized)."
++             return False, f"Ошибка GitHub API: HTTP {e.code}"
++         except Exception as ex:
++             return False, f"Не удалось подключиться к GitHub: {ex}"
++     def _create_github_repo_api(self, token: str, repo_name: str, private: bool = True) -> tuple[bool, str]:
++         payload = json.dumps({"name": repo_name, "private": private}).encode("utf-8")
++         req = urllib.request.Request(
++             "https://api.github.com/user/repos",
++             data=payload,
++             method="POST",
++             headers={
++                 "Authorization": f"Bearer {token.strip()}",
++                 "Accept": "application/vnd.github+json",
++                 "Content-Type": "application/json",
++                 "User-Agent": "AI-Studio-Bridge",
++             },
++         )
++         try:
++             with urllib.request.urlopen(req, timeout=15) as resp:
++                 data = json.loads(resp.read().decode("utf-8", errors="replace"))
++             return True, data.get("clone_url", "")
++         except urllib.error.HTTPError as e:
++             try:
++                 err_body = json.loads(e.read().decode("utf-8", errors="replace"))
++                 msg = err_body.get("message", f"HTTP {e.code}")
++                 errs = err_body.get("errors") or []
++                 if errs and isinstance(errs, list) and isinstance(errs[0], dict) and errs[0].get("message"):
++                     msg += f" ({errs[0]['message']})"
++             except Exception:
++                 msg = f"HTTP {e.code}"
++             return False, msg
++         except Exception as ex:
++             return False, str(ex)
++     def _get_git_repo_info(self, cwd: str | None = None) -> dict:
++         info = {
++             "is_repo": False,
++             "branch": "main",
++             "remote_url": "",
++             "user_name": "",
++             "user_email": "",
++             "dirty_files": [],
++         }
++         work_dir = cwd or self.active_project
++         if not work_dir or not os.path.isdir(work_dir):
++             return info
++         rc, out = self._run_git(["rev-parse", "--is-inside-work-tree"], cwd=work_dir, timeout=10)
++         if rc == 0 and out.strip().lower() == "true":
++             info["is_repo"] = True
++             rc_b, out_b = self._run_git(["branch", "--show-current"], cwd=work_dir, timeout=10)
++             if rc_b == 0 and out_b.strip():
++                 info["branch"] = out_b.strip()
++             rc_r, out_r = self._run_git(["remote", "get-url", "origin"], cwd=work_dir, timeout=10)
++             if rc_r == 0 and out_r.strip():
++                 info["remote_url"] = out_r.strip()
++             rc_s, out_s = self._run_git(["status", "--porcelain"], cwd=work_dir, timeout=10)
++             if rc_s == 0:
++                 info["dirty_files"] = [ln for ln in out_s.splitlines() if ln.strip()]
++         rc_n, out_n = self._run_git(["config", "user.name"], cwd=work_dir, timeout=8)
++         if rc_n == 0 and out_n.strip():
++             info["user_name"] = out_n.strip()
++         rc_e, out_e = self._run_git(["config", "user.email"], cwd=work_dir, timeout=8)
++         if rc_e == 0 and out_e.strip():
++             info["user_email"] = out_e.strip()
++         return info
++     def _update_github_button_ui(self, label: str, connected: bool):
++         if hasattr(self, "github_btn") and self.github_btn.winfo_exists():
++             self.github_btn.config(
++                 text=label,
++                 bg="#1d5c46" if connected else "#3a3d41",
++                 activebackground="#26785c" if connected else "#4b4e52",
++             )
++     def _refresh_github_status_async(self):
++         def worker():
++             connected = False
++             user_lbl = ""
++             if self.github_auth_mode == "token" and self.github_token.strip():
++                 if self.github_user:
++                     connected = True
++                     user_lbl = self.github_user
++                 else:
++                     ok, res = self._verify_github_token(self.github_token)
++                     if ok and isinstance(res, dict):
++                         self.github_user = res.get("login", "")
++                         if not self.github_email:
++                             self.github_email = res.get("email", "")
++                         connected = True
++                         user_lbl = self.github_user
++                         self.after(0, self._save_config)
++             else:
++                 accs = self._detect_browser_github_accounts()
++                 if accs:
++                     connected = True
++                     user_lbl = accs[0]
++                     if self.github_user != user_lbl:
++                         self.github_user = user_lbl
++                         self.after(0, self._save_config)
++             btn_text = f"🐙 GitHub (@{user_lbl})" if (connected and user_lbl) else "🐙 GitHub (Войти)"
++             self.after(0, lambda t=btn_text, c=connected: self._update_github_button_ui(t, c))
++         threading.Thread(target=worker, daemon=True).start()
++     def _extract_commit_message(self, raw_text: str, modified_files: set[str], applied: int) -> tuple[str, str, bool]:
++         title, desc = "", ""
++         m_title = re.search(
++             r'^\s*(?:[*#>-]+\s*)?(?:COMMIT_TITLE|COMMIT|ЗАГОЛОВОК\s*КОММИТА)\s*:\s*(.+)$',
++             raw_text,
++             re.IGNORECASE | re.MULTILINE,
++         )
++         if m_title:
++             cand_t = re.sub(r'[`*]+', '', m_title.group(1)).strip()
++             low_t = cand_t.casefold()
++             if cand_t and "краткое название коммита" not in low_t and "(до 70 символов)" not in low_t:
++                 title = cand_t[:120]
++         m_desc = re.search(
++             r'^\s*(?:[*#>-]+\s*)?(?:COMMIT_DESC|DESCRIPTION|ОПИСАНИЕ\s*КОММИТА)\s*:\s*(.+?)(?=\n\s*\n|\n\s*```|\n\s*FILE\s*:|\n\s*<{5,12}\s*SEARCH|\Z)',
++             raw_text,
++             re.IGNORECASE | re.MULTILINE | re.DOTALL,
++         )
++         if m_desc:
++             cand_d = " ".join(
++                 re.sub(r'[`*]+', '', ln).strip()
++                 for ln in m_desc.group(1).splitlines()
++                 if ln.strip() and not ln.strip().startswith("```")
++             ).strip()
++             low_d = cand_d.casefold()
++             if cand_d and "краткое описание сделанных изменений" not in low_d:
++                 desc = cand_d[:500]
++         if title:
++             return title, desc, True
++         if modified_files:
++             short_names = [os.path.basename(f) for f in sorted(modified_files)]
++             head_names = ", ".join(short_names[:3])
++             extra = f" (+{len(short_names) - 3})" if len(short_names) > 3 else ""
++             fallback_title = f"AI Bridge: update {head_names}{extra}"
++             fallback_desc = f"Применено изменений: {applied}. Файлы: {', '.join(sorted(modified_files))}"
++             return fallback_title, fallback_desc, False
++         return f"AI Bridge: update ({datetime.now().strftime('%H:%M:%S')})", "", False
++     def _git_commit_and_push_async(self, title: str, desc: str = "", is_auto: bool = False):
++         cwd = self.active_project
++         if not cwd or not os.path.isdir(cwd):
++             return
++         clean_title = (title or "").strip() or f"Update ({datetime.now().strftime('%Y-%m-%d %H:%M')})"
++         clean_desc = (desc or "").strip()
++         prefix = "🐙 [АВТО-PUSH]" if is_auto else "🚀 [GIT PUSH]"
++         self.log_write(f"\n{prefix} Коммит: {clean_title}\n", "log_head")
++         if clean_desc:
++             self.log_write(f"   Описание: {clean_desc}\n", "log_reason")
++         self.status_var.set(f"⏳ {prefix} Выполняю git commit & push...")
++         def worker():
++             with self._git_lock:
++                 rc, out = self._run_git(["rev-parse", "--is-inside-work-tree"], cwd=cwd, timeout=15)
++                 if rc != 0 or out.strip().lower() != "true":
++                     self.after(0, lambda: (
++                         self.log_write(
++                             "⚠️ [Git] Папка проекта не является Git-репозиторием! Нажмите «🐙 GitHub» для инициализации и привязки.\n",
++                             "log_err",
++                         ),
++                         self.status_var.set("⚠️ [Git] Нет Git-репозитория — откройте «🐙 GitHub» для настройки."),
++                     ))
++                     return
++                 rc_add, out_add = self._run_git(["add", "-A"], cwd=cwd, timeout=30)
++                 if rc_add != 0:
++                     self.after(0, lambda o=out_add: (
++                         self.log_write(f"❌ [Git] Ошибка git add: {o.strip()}\n", "log_err"),
++                         self.status_var.set("🔴 [Git] Ошибка git add (подробности в логе)."),
++                     ))
++                     return
++                 rc_st, out_st = self._run_git(["status", "--porcelain"], cwd=cwd, timeout=15)
++                 has_changes = bool(rc_st == 0 and out_st.strip())
++                 if has_changes:
++                     commit_args = []
++                     rc_un, out_un = self._run_git(["config", "user.name"], cwd=cwd, timeout=8)
++                     rc_ue, out_ue = self._run_git(["config", "user.email"], cwd=cwd, timeout=8)
++                     if rc_un != 0 or not out_un.strip():
++                         commit_args += ["-c", f"user.name={self.github_user or 'AI Studio Bridge'}"]
++                     if rc_ue != 0 or not out_ue.strip():
++                         fallback_mail = self.github_email or (
++                             f"{self.github_user}@users.noreply.github.com" if self.github_user else "ai-bridge@users.noreply.github.com"
++                         )
++                         commit_args += ["-c", f"user.email={fallback_mail}"]
++                     commit_args += ["commit", "-m", clean_title]
++                     if clean_desc:
++                         commit_args += ["-m", clean_desc]
++                     rc_cm, out_cm = self._run_git(commit_args, cwd=cwd, timeout=30)
++                     if rc_cm != 0:
++                         self.after(0, lambda o=out_cm: (
++                             self.log_write(f"❌ [Git] Ошибка коммита:\n{o.strip()}\n", "log_err"),
++                             self.status_var.set("🔴 [Git] Ошибка создания коммита (см. лог)."),
++                         ))
++                         return
++                     first_ln = next((l.strip() for l in out_cm.splitlines() if l.strip()), "Коммит создан")
++                     self.after(0, lambda m=first_ln: self.log_write(f"✅ [Git] {m}\n", "log_ok"))
++                 else:
++                     self.after(0, lambda: self.log_write("ℹ️ [Git] Новых локальных изменений нет — проверяю отправку на GitHub...\n", "log_info"))
++                 rc_rem, out_rem = self._run_git(["remote", "get-url", "origin"], cwd=cwd, timeout=10)
++                 if rc_rem != 0 or not out_rem.strip():
++                     self.after(0, lambda: (
++                         self.log_write("⚠️ [GitHub] Коммит сохранён локально, но remote 'origin' не задан. Откройте «🐙 GitHub» и укажите URL репозитория.\n", "log_reason"),
++                         self.status_var.set("⚠️ [Git] Коммит создан локально (укажите URL GitHub в «🐙 GitHub»)."),
++                     ))
++                     return
++                 rc_br, out_br = self._run_git(["branch", "--show-current"], cwd=cwd, timeout=10)
++                 branch = out_br.strip() if (rc_br == 0 and out_br.strip()) else "main"
++                 rc_p, out_p = self._run_git(["push", "-u", "origin", branch], cwd=cwd, use_auth=True, timeout=90)
++                 if rc_p == 0:
++                     self.after(0, lambda br=branch, t=clean_title: (
++                         self.log_write(f"🚀 [GitHub] Успешно отправлено в origin/{br}!\n", "log_ok"),
++                         self.status_var.set(f"🚀 [GitHub] Push в {br}: {t[:65]}"),
++                     ))
++                 else:
++                     low_err = out_p.lower()
++                     hint = ""
++                     if any(k in low_err for k in ("authentication failed", "could not read username", "permission", "403", "401", "logon failed")):
++                         hint = "💡 Нажмите «🐙 GitHub» и войдите через браузер (Email/Google) или по токену (PAT).\n"
++                     elif "rejected" in low_err or "non-fast-forward" in low_err or "fetch first" in low_err:
++                         hint = "💡 На GitHub есть более новые коммиты — откройте «🐙 GitHub» и нажмите «⬇️ Pull (Rebase)».\n"
++                     self.after(0, lambda o=out_p, h=hint: (
++                         self.log_write(f"❌ [GitHub] Ошибка push:\n{o.strip()}\n{h}", "log_err"),
++                         self.status_var.set("🔴 [GitHub] Ошибка Push! Подробности в логе."),
++                     ))
++         threading.Thread(target=worker, daemon=True).start()
++     def open_manual_commit_dialog(self):
++         if not self.active_project or not os.path.isdir(self.active_project):
++             return
++         info = self._get_git_repo_info(self.active_project)
++         if not info["is_repo"]:
++             if messagebox.askyesno("Git не настроен", "Эта папка ещё не является Git-репозиторием.\nОткрыть настройки GitHub / Git для подключения?"):
++                 self.open_github_settings_dialog()
++             return
++         win = tk.Toplevel(self)
++         win.title("🚀 Commit & Push на GitHub")
++         win.geometry("620x430")
++         win.configure(bg="#1e1e1e")
++         win.transient(self)
++         win.grab_set()
++         head_txt = f"📁 {os.path.basename(self.active_project)}  |  🌿 Ветка: {info['branch']}  |  Изменено файлов: {len(info['dirty_files'])}"
++         tk.Label(win, text=head_txt, bg="#252526", fg="#4ec9b0", font=("Segoe UI", 9, "bold"), anchor="w", padx=12, pady=8).pack(fill=tk.X)
++         body = tk.Frame(win, bg="#1e1e1e", padx=14, pady=10)
++         body.pack(fill=tk.BOTH, expand=True)
++         tk.Label(body, text="Название коммита (COMMIT_TITLE):", bg="#1e1e1e", fg="#dcdcdc", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill=tk.X)
++         title_var = tk.StringVar(value=self.last_ai_commit_title or f"Update ({datetime.now().strftime('%Y-%m-%d %H:%M')})")
++         title_ent = tk.Entry(body, textvariable=title_var, bg="#2d2d30", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Consolas", 10))
++         title_ent.pack(fill=tk.X, ipady=5, pady=(4, 10))
++         title_ent.select_range(0, tk.END)
++         title_ent.focus_set()
++         tk.Label(body, text="Описание коммита (1–2 предложения, опционально):", bg="#1e1e1e", fg="#dcdcdc", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill=tk.X)
++         desc_txt = tk.Text(body, height=4, bg="#2d2d30", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Consolas", 9), wrap=tk.WORD, padx=6, pady=6)
++         desc_txt.pack(fill=tk.X, pady=(4, 10))
++         if self.last_ai_commit_desc:
++             desc_txt.insert("1.0", self.last_ai_commit_desc)
++         tk.Label(body, text="Изменённые файлы (git status):", bg="#1e1e1e", fg="#9cdcfe", font=("Segoe UI", 8, "bold"), anchor="w").pack(fill=tk.X)
++         st_box = tk.Text(body, height=6, bg="#181818", fg="#cccccc", relief=tk.FLAT, font=("Consolas", 8), padx=6, pady=4)
++         st_box.pack(fill=tk.BOTH, expand=True, pady=(4, 10))
++         if info["dirty_files"]:
++             st_box.insert("1.0", "\n".join(info["dirty_files"]))
++         else:
++             st_box.insert("1.0", "Нет новых локальных изменений (если есть неотправленные коммиты, они будут отправлены через Push).")
++         st_box.config(state=tk.DISABLED)
++         btn_row = tk.Frame(body, bg="#1e1e1e")
++         btn_row.pack(fill=tk.X)
++         def do_push(event=None):
++             t = title_var.get().strip()
++             d = desc_txt.get("1.0", tk.END).strip()
++             if not t:
++                 messagebox.showwarning("Пустой заголовок", "Введите название коммита!", parent=win)
++                 return
++             self.last_ai_commit_title = t
++             self.last_ai_commit_desc = d
++             win.destroy()
++             self._git_commit_and_push_async(t, d, is_auto=False)
++         bs_d = {"relief": tk.FLAT, "font": ("Segoe UI", 9, "bold"), "padx": 12, "pady": 6, "cursor": "hand2"}
++         tk.Button(btn_row, text="🚀 Commit & Push", bg="#1f6f54", fg="white", activebackground="#29916e", command=do_push, **bs_d).pack(side=tk.LEFT)
++         tk.Button(btn_row, text="🐙 Настройки GitHub", bg="#3a3d41", fg="white", activebackground="#4b4e52", command=lambda: (win.destroy(), self.open_github_settings_dialog()), **bs_d).pack(side=tk.LEFT, padx=8)
++         tk.Button(btn_row, text="Отмена", bg="#333337", fg="#cccccc", activebackground="#44444a", command=win.destroy, **bs_d).pack(side=tk.RIGHT)
++         title_ent.bind("<Return>", do_push)
++     def open_github_settings_dialog(self):
++         win = tk.Toplevel(self)
++         win.title("🐙 GitHub & Git — Вход и авто-пуш")
++         win.geometry("700x660")
++         win.configure(bg="#1e1e1e")
++         win.transient(self)
++         win.grab_set()
++         repo_info = self._get_git_repo_info(self.active_project)
++         proj_name = os.path.basename(self.active_project.rstrip("/\\")) if self.active_project else "Проект"
++         tk.Label(
++             win,
++             text=f"🐙 Подключение GitHub и Git — {proj_name}",
++             bg="#252526",
++             fg="#ffffff",
++             font=("Segoe UI", 10, "bold"),
++             anchor="w",
++             padx=14,
++             pady=10,
++         ).pack(fill=tk.X)
++         wrap = tk.Frame(win, bg="#1e1e1e", padx=16, pady=12)
++         wrap.pack(fill=tk.BOTH, expand=True)
++         # --- БЛОК 1: АВТОРИЗАЦИЯ НА GITHUB ---
++         auth_box = tk.LabelFrame(
++             wrap,
++             text=" 1. Вход в аккаунт GitHub ",
++             bg="#252526",
++             fg="#4ec9b0",
++             font=("Segoe UI", 9, "bold"),
++             padx=12,
++             pady=10,
++             bd=1,
++             relief=tk.GROOVE,
++         )
++         auth_box.pack(fill=tk.X, pady=(0, 12))
++         auth_status_var = tk.StringVar(value="⏳ Проверяю статус подключения к GitHub...")
++         auth_status_lbl = tk.Label(auth_box, textvariable=auth_status_var, bg="#252526", fg="#dcdcaa", font=("Segoe UI", 9, "bold"), anchor="w")
++         auth_status_lbl.pack(fill=tk.X, pady=(0, 8))
++         mode_var = tk.StringVar(value=self.github_auth_mode or "browser")
++         mode_row = tk.Frame(auth_box, bg="#252526")
++         mode_row.pack(fill=tk.X, pady=(0, 8))
++         rb_st = {"bg": "#252526", "fg": "#e0e0e0", "selectcolor": "#0e639c", "activebackground": "#252526", "activeforeground": "#ffffff", "font": ("Segoe UI", 9), "cursor": "hand2"}
++         tk.Radiobutton(mode_row, text="🌐 Вход через браузер (Email / Google / GitHub — GCM)", variable=mode_var, value="browser", **rb_st).pack(anchor="w")
++         tk.Radiobutton(mode_row, text="🔑 Вход по ключу доступа (Personal Access Token)", variable=mode_var, value="token", **rb_st).pack(anchor="w", pady=(2, 0))
++         bs_d = {"relief": tk.FLAT, "font": ("Segoe UI", 9, "bold"), "padx": 10, "pady": 5, "cursor": "hand2"}
++         browser_row = tk.Frame(auth_box, bg="#252526")
++         browser_row.pack(fill=tk.X, pady=(4, 8))
++         token_var = tk.StringVar(value=self.github_token)
++         uname_var = tk.StringVar(value=repo_info["user_name"] or self.github_user)
++         uemail_var = tk.StringVar(value=repo_info["user_email"] or self.github_email)
++         def refresh_auth_status():
++             auth_status_var.set("⏳ Проверяю подключение к GitHub...")
++             auth_status_lbl.config(fg="#dcdcaa")
++             def worker():
++                 if mode_var.get() == "token":
++                     tok = token_var.get().strip()
++                     if not tok:
++                         msg, col = "⚪ Режим ключа: вставьте Personal Access Token ниже.", "#bbbbbb"
++                         ok_c, login = False, ""
++                     else:
++                         ok_c, res = self._verify_github_token(tok)
++                         if ok_c and isinstance(res, dict):
++                             login = res.get("login", "")
++                             em = res.get("email", "")
++                             msg = f"🟢 Вход выполнен по ключу: @{login}" + (f" ({em})" if em else "")
++                             col = "#7ee787"
++                         else:
++                             login = ""
++                             msg, col = f"🔴 {res}", "#f48771"
++                 else:
++                     accs = self._detect_browser_github_accounts()
++                     if accs:
++                         ok_c, login = True, accs[0]
++                         msg, col = f"🟢 Вход через браузер (Git Credential Manager): @{login}", "#7ee787"
++                     else:
++                         ok_c, login = False, ""
++                         msg, col = "⚪ Вход через браузер ещё не выполнен — нажмите «🌐 Войти через браузер».", "#bbbbbb"
++                 def done():
++                     if not win.winfo_exists():
++                         return
++                     auth_status_var.set(msg)
++                     auth_status_lbl.config(fg=col)
++                     if ok_c and login:
++                         self.github_user = login
++                         if not uname_var.get().strip():
++                             uname_var.set(login)
++                         self._update_github_button_ui(f"🐙 GitHub (@{login})", True)
++                     else:
++                         self._update_github_button_ui("🐙 GitHub (Войти)", False)
++                 self.after(0, done)
++             threading.Thread(target=worker, daemon=True).start()
++         def login_via_browser():
++             mode_var.set("browser")
++             self.github_auth_mode = "browser"
++             self._save_config()
++             auth_status_var.set("🌐 Открываю окно входа GitHub (войдите через Email / Google / GitHub)...")
++             auth_status_lbl.config(fg="#9cdcfe")
++             def worker():
++                 rc_v, _ = self._run_git(["credential-manager", "--version"], timeout=10)
++                 if rc_v == 0:
++                     self._run_git(["config", "--global", "credential.helper", "manager"], timeout=10)
++                     rc_l, out_l = self._run_git(["credential-manager", "github", "login"], interactive=True, timeout=180)
++                     accs = self._detect_browser_github_accounts()
++                     if accs:
++                         self.github_user = accs[0]
++                         self.github_auth_mode = "browser"
++                         self.after(0, self._save_config)
++                         self.after(0, lambda: (
++                             win.winfo_exists() and auth_status_var.set(f"🟢 Успешный вход через браузер: @{accs[0]}"),
++                             win.winfo_exists() and auth_status_lbl.config(fg="#7ee787"),
++                             win.winfo_exists() and (not uname_var.get().strip()) and uname_var.set(accs[0]),
++                             self._update_github_button_ui(f"🐙 GitHub (@{accs[0]})", True),
++                             self.log_write(f"🟢 [GitHub] Успешный вход через браузер: @{accs[0]}\n", "log_ok"),
++                         ))
++                         return
++                     self.after(0, lambda o=out_l, r=rc_l: (
++                         win.winfo_exists() and auth_status_var.set(
++                             f"⚠️ Вход не завершён (код {r}). Попробуйте снова или используйте ключ доступа."
++                         ),
++                         win.winfo_exists() and auth_status_lbl.config(fg="#f48771"),
++                         self.log_write(f"⚠️ [GitHub] Browser login ({r}): {o.strip()}\n", "log_reason"),
++                     ))
++                     return
++                 # Запасной вариант: GitHub CLI (gh), если установлен
++                 try:
++                     proc = subprocess.run(["gh", "auth", "login", "--web", "-h", "github.com"], timeout=180)
++                     if proc.returncode == 0:
++                         subprocess.run(["gh", "auth", "setup-git"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
++                         self.after(0, refresh_auth_status)
++                         return
++                 except FileNotFoundError:
++                     pass
++                 except Exception:
++                     pass
++                 # Если ни GCM, ни gh не найдены — открываем страницу создания токена в браузере
++                 webbrowser.open("https://github.com/settings/tokens/new?scopes=repo&description=AI+Studio+Bridge")
++                 self.after(0, lambda: (
++                     win.winfo_exists() and mode_var.set("token"),
++                     win.winfo_exists() and auth_status_var.set("ℹ️ Git Credential Manager не найден — открыл браузер для создания токена (вставьте его ниже)."),
++                     win.winfo_exists() and auth_status_lbl.config(fg="#dcdcaa"),
++                 ))
++             threading.Thread(target=worker, daemon=True).start()
++         def verify_and_save_token():
++             tok = token_var.get().strip()
++             if not tok:
++                 messagebox.showwarning("Нет ключа", "Вставьте Personal Access Token (ghp_... или github_pat_...).", parent=win)
++                 return
++             mode_var.set("token")
++             auth_status_var.set("⏳ Проверяю токен через GitHub API...")
++             auth_status_lbl.config(fg="#9cdcfe")
++             def worker():
++                 ok, res = self._verify_github_token(tok)
++                 def done():
++                     if ok and isinstance(res, dict):
++                         self.github_auth_mode = "token"
++                         self.github_token = tok
++                         self.github_user = res.get("login", "")
++                         if res.get("email"):
++                             self.github_email = res["email"]
++                         self._save_config()
++                         if win.winfo_exists():
++                             if not uname_var.get().strip():
++                                 uname_var.set(res.get("name") or res.get("login", ""))
++                             if not uemail_var.get().strip() and res.get("email"):
++                                 uemail_var.set(res["email"])
++                             auth_status_var.set(f"🟢 Вход выполнен по ключу: @{self.github_user} ({self.github_email})")
++                             auth_status_lbl.config(fg="#7ee787")
++                         self._update_github_button_ui(f"🐙 GitHub (@{self.github_user})", True)
++                         self.log_write(f"🟢 [GitHub] Токен подтверждён: @{self.github_user}\n", "log_ok")
++                     else:
++                         if win.winfo_exists():
++                             auth_status_var.set(f"🔴 {res}")
++                             auth_status_lbl.config(fg="#f48771")
++                 self.after(0, done)
++             threading.Thread(target=worker, daemon=True).start()
++         def logout_github():
++             old_user = self.github_user
++             self.github_token = ""
++             self.github_user = ""
++             token_var.set("")
++             self._save_config()
++             if old_user:
++                 threading.Thread(
++                     target=lambda: self._run_git(["credential-manager", "github", "logout", old_user], timeout=15),
++                     daemon=True,
++                 ).start()
++             auth_status_var.set("⚪ Вы вышли из аккаунта GitHub.")
++             auth_status_lbl.config(fg="#bbbbbb")
++             self._update_github_button_ui("🐙 GitHub (Войти)", False)
++         tk.Button(browser_row, text="🌐 Войти через браузер (Email / Google)", bg="#0e639c", fg="white", activebackground="#1177bb", command=login_via_browser, **bs_d).pack(side=tk.LEFT, padx=(0, 6))
++         tk.Button(browser_row, text="🔄 Проверить", bg="#3a3d41", fg="white", activebackground="#4b4e52", command=refresh_auth_status, **bs_d).pack(side=tk.LEFT, padx=4)
++         tk.Button(browser_row, text="🚪 Выйти", bg="#6e3630", fg="#ffcccc", activebackground="#8a443c", command=logout_github, **bs_d).pack(side=tk.RIGHT)
++         tok_lbl_row = tk.Frame(auth_box, bg="#252526")
++         tok_lbl_row.pack(fill=tk.X, pady=(4, 2))
++         tk.Label(tok_lbl_row, text="Ключ доступа GitHub (Personal Access Token — scope: repo):", bg="#252526", fg="#cccccc", font=("Segoe UI", 8)).pack(side=tk.LEFT)
++         tok_row = tk.Frame(auth_box, bg="#252526")
++         tok_row.pack(fill=tk.X, pady=(0, 6))
++         tok_entry = tk.Entry(tok_row, textvariable=token_var, show="*", bg="#333337", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Consolas", 9))
++         tok_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=4, padx=(0, 4))
++         show_tok = [False]
++         def toggle_tok_vis():
++             show_tok[0] = not show_tok[0]
++             tok_entry.config(show="" if show_tok[0] else "*")
++         tk.Button(tok_row, text="👁", bg="#3a3d41", fg="white", relief=tk.FLAT, font=("Segoe UI", 9), padx=7, pady=3, command=toggle_tok_vis, cursor="hand2").pack(side=tk.LEFT, padx=(0, 4))
++         tk.Button(tok_row, text="✅ Войти по ключу", bg="#1f6f54", fg="white", activebackground="#29916e", command=verify_and_save_token, **bs_d).pack(side=tk.LEFT, padx=(0, 4))
++         tk.Button(
++             tok_row,
++             text="🔗 Получить ключ",
++             bg="#2b5b84",
++             fg="white",
++             activebackground="#3773a6",
++             command=lambda: webbrowser.open("https://github.com/settings/tokens/new?scopes=repo&description=AI+Studio+Bridge"),
++             **bs_d,
++         ).pack(side=tk.LEFT)
++         # --- БЛОК 2: НАСТРОЙКИ РЕПОЗИТОРИЯ ПРОЕКТА ---
++         repo_box = tk.LabelFrame(
++             wrap,
++             text=f" 2. Репозиторий проекта ({proj_name}) ",
++             bg="#252526",
++             fg="#4ec9b0",
++             font=("Segoe UI", 9, "bold"),
++             padx=12,
++             pady=10,
++             bd=1,
++             relief=tk.GROOVE,
++         )
++         repo_box.pack(fill=tk.X, pady=(0, 12))
++         repo_state_txt = (
++             f"🟢 Git-репозиторий активен (ветка: {repo_info['branch']}, изменено файлов: {len(repo_info['dirty_files'])})"
++             if repo_info["is_repo"]
++             else "⚠️ В папке проекта ещё нет .git — при сохранении будет выполнен git init"
++         )
++         repo_state_lbl = tk.Label(repo_box, text=repo_state_txt, bg="#252526", fg="#7ee787" if repo_info["is_repo"] else "#dcdcaa", font=("Segoe UI", 8, "bold"), anchor="w")
++         repo_state_lbl.pack(fill=tk.X, pady=(0, 8))
++         tk.Label(repo_box, text="GitHub URL репозитория (origin), например https://github.com/user/repo.git:", bg="#252526", fg="#cccccc", font=("Segoe UI", 8), anchor="w").pack(fill=tk.X)
++         remote_var = tk.StringVar(value=repo_info["remote_url"])
++         rem_row = tk.Frame(repo_box, bg="#252526")
++         rem_row.pack(fill=tk.X, pady=(2, 8))
++         tk.Entry(rem_row, textvariable=remote_var, bg="#333337", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Consolas", 9)).pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=4, padx=(0, 6))
++         def create_new_repo():
++             tok = token_var.get().strip() or self.github_token.strip()
++             if not tok:
++                 webbrowser.open("https://github.com/new")
++                 messagebox.showinfo(
++                     "Создание репозитория",
++                     "Открыта страница github.com/new.\nСоздайте репозиторий, скопируйте его HTTPS URL (https://github.com/.../....git) и вставьте в поле URL.",
++                     parent=win,
++                 )
++                 return
++             r_name = re.sub(r'[^A-Za-z0-9_.-]', '-', proj_name).strip('-') or "ai-bridge-project"
++             is_priv = messagebox.askyesno("Приватность репозитория", f"Создать ПРИВАТНЫЙ репозиторий «{r_name}» на GitHub?\n(Нет = публичный)", parent=win)
++             def worker():
++                 ok, res = self._create_github_repo_api(tok, r_name, private=is_priv)
++                 self.after(0, lambda: (
++                     win.winfo_exists() and ok and remote_var.set(res),
++                     win.winfo_exists() and (
++                         messagebox.showinfo("Репозиторий создан", f"Создан репозиторий:\n{res}\n\nНажмите «💾 Сохранить и привязать Git».", parent=win)
++                         if ok else messagebox.showerror("Ошибка создания", f"Не удалось создать репозиторий:\n{res}", parent=win)
++                     ),
++                 ))
++             threading.Thread(target=worker, daemon=True).start()
++         tk.Button(rem_row, text="✨ Создать репо", bg="#68217a", fg="white", activebackground="#823099", command=create_new_repo, **bs_d).pack(side=tk.RIGHT)
++         grid_f = tk.Frame(repo_box, bg="#252526")
++         grid_f.pack(fill=tk.X, pady=(0, 6))
++         grid_f.columnconfigure(1, weight=1)
++         grid_f.columnconfigure(3, weight=1)
++         branch_var = tk.StringVar(value=repo_info["branch"] or "main")
++         tk.Label(grid_f, text="Ветка:", bg="#252526", fg="#cccccc", font=("Segoe UI", 8)).grid(row=0, column=0, sticky="w", padx=(0, 6), pady=3)
++         tk.Entry(grid_f, textvariable=branch_var, bg="#333337", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Consolas", 9), width=16).grid(row=0, column=1, sticky="ew", ipady=3, padx=(0, 12), pady=3)
++         tk.Label(grid_f, text="Git user.name:", bg="#252526", fg="#cccccc", font=("Segoe UI", 8)).grid(row=1, column=0, sticky="w", padx=(0, 6), pady=3)
++         tk.Entry(grid_f, textvariable=uname_var, bg="#333337", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Consolas", 9)).grid(row=1, column=1, sticky="ew", ipady=3, padx=(0, 12), pady=3)
++         tk.Label(grid_f, text="Git user.email:", bg="#252526", fg="#cccccc", font=("Segoe UI", 8)).grid(row=1, column=2, sticky="w", padx=(0, 6), pady=3)
++         tk.Entry(grid_f, textvariable=uemail_var, bg="#333337", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Consolas", 9)).grid(row=1, column=3, sticky="ew", ipady=3, pady=3)
++         tk.Checkbutton(
++             repo_box,
++             text="🐙 Автоматически делать Commit + Push после каждого применённого ответа ИИ (и просить у ИИ название коммита)",
++             variable=self.auto_git_push_var,
++             bg="#252526",
++             fg="#7ee787",
++             selectcolor="#1e1e1e",
++             activebackground="#252526",
++             font=("Segoe UI", 8, "bold"),
++             cursor="hand2",
++         ).pack(anchor="w", pady=(6, 0))
++         # --- КНОПКИ ВНИЗУ ---
++         foot = tk.Frame(wrap, bg="#1e1e1e")
++         foot.pack(fill=tk.X, pady=(4, 0))
++         def save_all_git_settings(close_after: bool = False):
++             self.github_auth_mode = mode_var.get()
++             self.github_token = token_var.get().strip()
++             if uname_var.get().strip():
++                 self.github_user = uname_var.get().strip()
++             if uemail_var.get().strip():
++                 self.github_email = uemail_var.get().strip()
++             self._save_config()
++             cwd = self.active_project
++             if cwd and os.path.isdir(cwd):
++                 info_now = self._get_git_repo_info(cwd)
++                 br = branch_var.get().strip() or "main"
++                 if not info_now["is_repo"]:
++                     rc_i, out_i = self._run_git(["init"], cwd=cwd, timeout=15)
++                     if rc_i != 0:
++                         messagebox.showerror("Ошибка git init", out_i, parent=win)
++                         return
++                     self._run_git(["checkout", "-B", br], cwd=cwd, timeout=10)
++                     self.log_write(f"🟢 [Git] Инициализирован новый репозиторий в {cwd} (ветка {br})\n", "log_ok")
++                 rem_url = remote_var.get().strip()
++                 if rem_url:
++                     rc_g, _ = self._run_git(["remote", "get-url", "origin"], cwd=cwd, timeout=8)
++                     if rc_g == 0:
++                         self._run_git(["remote", "set-url", "origin", rem_url], cwd=cwd, timeout=8)
++                     else:
++                         self._run_git(["remote", "add", "origin", rem_url], cwd=cwd, timeout=8)
++                 if uname_var.get().strip():
++                     self._run_git(["config", "user.name", uname_var.get().strip()], cwd=cwd, timeout=8)
++                 if uemail_var.get().strip():
++                     self._run_git(["config", "user.email", uemail_var.get().strip()], cwd=cwd, timeout=8)
++                 repo_state_lbl.config(text=f"🟢 Настройки Git сохранены (ветка: {br})", fg="#7ee787")
++                 self.status_var.set("🐙 Настройки GitHub / Git сохранены!")
++             self._refresh_github_status_async()
++             if close_after and win.winfo_exists():
++                 win.destroy()
++         def pull_rebase():
++             save_all_git_settings(close_after=False)
++             cwd = self.active_project
++             br = branch_var.get().strip() or "main"
++             self.log_write(f"\n⬇️ [GitHub] Выполняю git pull --rebase origin {br}...\n", "log_info")
++             def worker():
++                 with self._git_lock:
++                     rc_p, out_p = self._run_git(["pull", "--rebase", "origin", br], cwd=cwd, use_auth=True, timeout=60)
++                 self.after(0, lambda: (
++                     self.log_write(f"{'✅' if rc_p == 0 else '❌'} [GitHub Pull] {out_p.strip()}\n", "log_ok" if rc_p == 0 else "log_err"),
++                     self.reload_project(),
++                 ))
++             threading.Thread(target=worker, daemon=True).start()
++         tk.Button(foot, text="💾 Сохранить и привязать Git", bg="#0e639c", fg="white", activebackground="#1177bb", command=lambda: save_all_git_settings(False), **bs_d).pack(side=tk.LEFT)
++         tk.Button(foot, text="🚀 Commit & Push сейчас", bg="#1f6f54", fg="white", activebackground="#29916e", command=lambda: (save_all_git_settings(True), self.open_manual_commit_dialog()), **bs_d).pack(side=tk.LEFT, padx=6)
++         tk.Button(foot, text="⬇️ Pull (Rebase)", bg="#5c5218", fg="#fff3b0", activebackground="#786b20", command=pull_rebase, **bs_d).pack(side=tk.LEFT, padx=4)
++         tk.Button(foot, text="Закрыть", bg="#333337", fg="#cccccc", activebackground="#44444a", command=win.destroy, **bs_d).pack(side=tk.RIGHT)
++         refresh_auth_status()
++     # ================= ОТДЕЛЬНЫЙ ФАЙЛ ИСТОРИИ ИЗМЕНЕНИЙ (AI_CHANGES_LOG.md) =================
++     def _append_to_changes_file(self, applied: int, failed: int, commit_title: str = "", commit_desc: str = ""):
++         if not self.active_project or not self.file_diffs:
++             return
++         log_path = os.path.join(self.active_project, CHANGES_LOG_FILE)
++         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
++         entry = [f"## ⚡ Изменения от {now}"]
++         if commit_title:
++             entry.append(f"**Коммит:** {commit_title}")
++         if commit_desc:
++             entry.append(f"> {commit_desc}")
++         entry.append(f"**Файлы ({len(self.modified_files)}):** {', '.join(sorted(self.modified_files))} | **Применено:** {applied} | **Ошибок:** {failed}\n")
+```
+
+```diff
+@@ Изменение #16 @@
+- if self.modified_files:
+-             # Обновляем метку времени .csproj, чтобы Visual Studio мгновенно увидела все новые папки и .cs файлы!
+-             for k in files_content:
+-                 if k.endswith(".csproj"):
+-                     try:
+-                         os.utime(os.path.join(self.active_project, k), None)
+-                     except Exception:
+-                         pass
+-             self._append_to_changes_file(applied, failed)
+-         now_t = datetime.now().strftime("%H:%M:%S")
+-         if self.log_box.get("1.0", tk.END).strip():
+-             self.log_write("\n" + "═" * 70 + "\n", "log_head")
+-         self.log_write(f"🕒 [{now_t}] 📊 ИТОГ: Изменено: {applied} | Уже были: {already} | Ошибок: {failed} | Записано в {CHANGES_LOG_FILE}\n", "log_head")
+-         self.log_write(f"🟢 Измененные файлы: {', '.join(sorted(self.modified_files)) or 'нет'}\n", "log_ok")
+-         if failed_files:
+-             self.log_write(f"🔴 Файлы с ошибками: {', '.join(sorted(failed_files))}\n", "log_err")
+-         self.log_write("-" * 70 + "\n", "log_head")
+-         for msg, tag in log_entries:
+-             self.log_write(msg, tag)
+-         self.reload_project()
+-         if self.file_diffs:
+-             self.open_changes_log_here()
+-         self.status_var.set(f"⚡ Применено: {applied} | Ошибок: {failed} | Сохранено в {CHANGES_LOG_FILE}")
++ commit_title, commit_desc, has_ai_commit = self._extract_commit_message(raw_clip, self.modified_files, applied)
++         if self.modified_files:
++             self.last_ai_commit_title = commit_title
++             self.last_ai_commit_desc = commit_desc
++             # Обновляем метку времени .csproj, чтобы Visual Studio мгновенно увидела все новые папки и .cs файлы!
++             for k in files_content:
++                 if k.endswith(".csproj"):
++                     try:
++                         os.utime(os.path.join(self.active_project, k), None)
++                     except Exception:
++                         pass
++             self._append_to_changes_file(applied, failed, commit_title=commit_title, commit_desc=commit_desc)
++         now_t = datetime.now().strftime("%H:%M:%S")
++         if self.log_box.get("1.0", tk.END).strip():
++             self.log_write("\n" + "═" * 70 + "\n", "log_head")
++         self.log_write(f"🕒 [{now_t}] 📊 ИТОГ: Изменено: {applied} | Уже были: {already} | Ошибок: {failed} | Записано в {CHANGES_LOG_FILE}\n", "log_head")
++         if has_ai_commit:
++             self.log_write(f"📝 Коммит от ИИ: {commit_title}\n", "log_info")
++             if commit_desc:
++                 self.log_write(f"   ↳ {commit_desc}\n", "log_reason")
++         self.log_write(f"🟢 Измененные файлы: {', '.join(sorted(self.modified_files)) or 'нет'}\n", "log_ok")
++         if failed_files:
++             self.log_write(f"🔴 Файлы с ошибками: {', '.join(sorted(failed_files))}\n", "log_err")
++         self.log_write("-" * 70 + "\n", "log_head")
++         for msg, tag in log_entries:
++             self.log_write(msg, tag)
++         self.reload_project()
++         if self.file_diffs:
++             self.open_changes_log_here()
++         self.status_var.set(f"⚡ Применено: {applied} | Ошибок: {failed} | Сохранено в {CHANGES_LOG_FILE}")
++         if self.modified_files and self.auto_git_push_var.get():
++             self._git_commit_and_push_async(commit_title, commit_desc, is_auto=True)
+```
+
+---
+
 ## ⚡ Изменения от 2026-12-14 14:10:08
 **Файлы (1):** main.py | **Применено:** 3 | **Ошибок:** 0
 
