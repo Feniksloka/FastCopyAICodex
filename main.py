@@ -19,13 +19,13 @@ CHANGES_LOG_FILE = "AI_CHANGES_LOG.md"
 IGNORE_FILES = {'apply.py', 'copy_code.py', 'ai_bridge_app.py', CHANGES_LOG_FILE}
 IGNORE_DIRS = {'.git', '.venv', 'venv', '__pycache__', '.idea', '.vscode', '.vs', 'bin', 'obj', 'node_modules', 'dist', 'build', 'lib'}
 CODE_EXTS = ('.py', '.cs', '.cshtml', '.razor', '.xaml', '.csproj', '.xml', '.cpp', '.h', '.hpp', '.java', '.js', '.ts', '.tsx', '.jsx', '.html', '.css', '.scss', '.json', '.sql', '.md')
-MAX_FILE_SIZE = 350_000  # Не читаем огромные минифицированные бандлы
+MAX_FILE_SIZE = 2_000_000  # Не читаем огромные минифицированные бандлы (> 2 МБ)
 
 BROWSER_JS_SCRIPT = r"""// ==UserScript==
 // @name         AI Studio -> AutoReplacer Bridge
 // @namespace    http://tampermonkey.net/
-// @version      3.4
-// @description  Авто-мост из Google AI Studio в AI Studio Bridge (с поддержкой COMMIT_TITLE/COMMIT_DESC!)
+// @version      3.5
+// @description  Авто-мост из Google AI Studio в AI Studio Bridge (COMMIT_TITLE/DESC без дублей!)
 // @match        https://aistudio.google.com/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_setClipboard
@@ -128,7 +128,12 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
         while ((node = walker.nextNode())) {
             if (node.tagName === "PRE") {
                 chunks.push((node.textContent || "").replace(/\r\n/g, "\n"));
-            } else if (/^(P|H1|H2|H3|H4|DIV|SPAN)$/.test(node.tagName) && node.children.length <= 3) {
+            } else if (
+                /^(P|H1|H2|H3|H4|DIV|SPAN)$/.test(node.tagName) &&
+                node.children.length <= 3 &&
+                !node.closest("pre, code") &&
+                !node.querySelector("pre, code")
+            ) {
                 const t = (node.innerText || node.textContent || "").trim();
                 if (/^(?:FILE|COMMIT_TITLE|COMMIT_DESC|COMMIT)\s*:/i.test(t) && t.length < 500) chunks.push(t);
             }
@@ -250,7 +255,7 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
         idleTimer = setTimeout(() => pushToApp(false, false), 1800);
     });
     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
-    showToast("🟢 Авто-мост AI Bridge v3.4 активен!");
+    showToast("🟢 Авто-мост AI Bridge v3.5 активен!");
 })();"""
 
 BROWSER_JS_GUIDE = f"""===========================================================================
@@ -1113,12 +1118,15 @@ class AIBridgeApp(tk.Tk):
                         if os.path.getsize(abs_p) > MAX_FILE_SIZE:
                             continue
                         rel_p = os.path.relpath(abs_p, self.active_project).replace('\\', '/')
-                        with open(abs_p, 'r', encoding='utf-8') as f:
+                        with open(abs_p, 'r', encoding='utf-8', errors='replace') as f:
                             content = f.read().replace('\r\n', '\n')
                         self.files_cache[rel_p] = content
                         ext = os.path.splitext(rel_p)[1].lower()
                         if ext in ('.py', '.cs', '.cpp', '.h', '.hpp', '.java', '.js', '.ts', '.tsx', '.jsx'):
-                            self.struct_cache[rel_p] = parse_code_structure(content, ext)
+                            try:
+                                self.struct_cache[rel_p] = parse_code_structure(content, ext)
+                            except Exception:
+                                self.struct_cache[rel_p] = []
                     except Exception:
                         pass
         self.refresh_tree()
@@ -3556,10 +3564,16 @@ class AIBridgeApp(tk.Tk):
             return "behind_only", [], str(behind)
 
         rc_st, out_st = self._run_git(["status", "--porcelain"], cwd=cwd, timeout=12)
-        is_dirty = bool(rc_st == 0 and out_st.strip())
+        dirty_lines = [ln for ln in out_st.splitlines() if ln.strip()] if rc_st == 0 else []
+        tracked_dirty = [ln for ln in dirty_lines if not ln.startswith("??")]
+
+        # В фоновом Авто-Pull НИКОГДА не прячем несохранённые правки в stash — просто показываем бейдж ↓N
+        if is_auto and tracked_dirty:
+            return "behind_only", [], str(behind)
+
         stashed = False
-        if is_dirty:
-            rc_sh, out_sh = self._run_git(["stash", "push", "-u", "-m", "AI Bridge auto-pull"], cwd=cwd, timeout=30)
+        if tracked_dirty:
+            rc_sh, out_sh = self._run_git(["stash", "push", "-m", "AI Bridge auto-pull"], cwd=cwd, timeout=30)
             if rc_sh == 0 and "no local changes" not in out_sh.lower():
                 stashed = True
 
@@ -6037,6 +6051,7 @@ class AIBridgeApp(tk.Tk):
         bare_path_rx = re.compile(rf'([A-Za-z0-9_./\\-]+\.(?:{ext_pat}))\b', re.IGNORECASE)
 
         blocks = []
+        seen_blk_keys = set()
         prev_end = 0
         for m in block_rx.finditer(raw_clip):
             prefix_chunk = raw_clip[max(prev_end, m.start() - 400):m.start()]
@@ -6061,7 +6076,10 @@ class AIBridgeApp(tk.Tk):
             if hint_file:
                 hint_file = re.sub(r'(-->|\*@)\s*$', '', hint_file).strip()
 
-            blocks.append((hint_file, search_body, replace_body))
+            blk_key = (hint_file.casefold(), search_body.strip(), replace_body.strip())
+            if blk_key not in seen_blk_keys:
+                seen_blk_keys.add(blk_key)
+                blocks.append((hint_file, search_body, replace_body))
             prev_end = m.end()
 
         # Автоматически переключаемся на нужную вкладку проекта, если сейчас открыт другой проект!

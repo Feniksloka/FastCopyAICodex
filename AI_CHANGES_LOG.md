@@ -1,3 +1,113 @@
+## ⚡ Изменения от 2026-12-14 15:09:09
+**Коммит:** Безопасный Авто-Pull без скрытия файлов в stash и фикс дублирования блоков
+> Убрано автоматическое выполнение git stash push -u при фоновом Авто-Pull, чтобы локальные и неотслеживаемые файлы никогда не пропадали из папки проекта. Увеличен лимит MAX_FILE_SIZE до 2 МБ, исправлено дублирование коротких блоков в JS-скрипте (v3.5) и добавлена дедупликация блоков в apply_from_clipboard.
+**Файлы (1):** main.py | **Применено:** 7 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- // @version      3.4
+- // @description  Авто-мост из Google AI Studio в AI Studio Bridge (с поддержкой COMMIT_TITLE/COMMIT_DESC!)
++ // @version      3.5
++ // @description  Авто-мост из Google AI Studio в AI Studio Bridge (COMMIT_TITLE/DESC без дублей!)
+```
+
+```diff
+@@ Изменение #2 @@
+- if (node.tagName === "PRE") {
+-                 chunks.push((node.textContent || "").replace(/\r\n/g, "\n"));
+-             } else if (/^(P|H1|H2|H3|H4|DIV|SPAN)$/.test(node.tagName) && node.children.length <= 3) {
+-                 const t = (node.innerText || node.textContent || "").trim();
+-                 if (/^(?:FILE|COMMIT_TITLE|COMMIT_DESC|COMMIT)\s*:/i.test(t) && t.length < 500) chunks.push(t);
+-             }
++ if (node.tagName === "PRE") {
++                 chunks.push((node.textContent || "").replace(/\r\n/g, "\n"));
++             } else if (
++                 /^(P|H1|H2|H3|H4|DIV|SPAN)$/.test(node.tagName) &&
++                 node.children.length <= 3 &&
++                 !node.closest("pre, code") &&
++                 !node.querySelector("pre, code")
++             ) {
++                 const t = (node.innerText || node.textContent || "").trim();
++                 if (/^(?:FILE|COMMIT_TITLE|COMMIT_DESC|COMMIT)\s*:/i.test(t) && t.length < 500) chunks.push(t);
++             }
+```
+
+```diff
+@@ Изменение #3 @@
+- showToast("🟢 Авто-мост AI Bridge v3.4 активен!");
++ showToast("🟢 Авто-мост AI Bridge v3.5 активен!");
+```
+
+```diff
+@@ Изменение #4 @@
+- rel_p = os.path.relpath(abs_p, self.active_project).replace('\\', '/')
+-                         with open(abs_p, 'r', encoding='utf-8') as f:
+-                             content = f.read().replace('\r\n', '\n')
+-                         self.files_cache[rel_p] = content
+-                         ext = os.path.splitext(rel_p)[1].lower()
+-                         if ext in ('.py', '.cs', '.cpp', '.h', '.hpp', '.java', '.js', '.ts', '.tsx', '.jsx'):
+-                             self.struct_cache[rel_p] = parse_code_structure(content, ext)
+-                     except Exception:
+-                         pass
++ rel_p = os.path.relpath(abs_p, self.active_project).replace('\\', '/')
++                         with open(abs_p, 'r', encoding='utf-8', errors='replace') as f:
++                             content = f.read().replace('\r\n', '\n')
++                         self.files_cache[rel_p] = content
++                         ext = os.path.splitext(rel_p)[1].lower()
++                         if ext in ('.py', '.cs', '.cpp', '.h', '.hpp', '.java', '.js', '.ts', '.tsx', '.jsx'):
++                             try:
++                                 self.struct_cache[rel_p] = parse_code_structure(content, ext)
++                             except Exception:
++                                 self.struct_cache[rel_p] = []
++                     except Exception:
++                         pass
+```
+
+```diff
+@@ Изменение #5 @@
+- rc_st, out_st = self._run_git(["status", "--porcelain"], cwd=cwd, timeout=12)
+-         is_dirty = bool(rc_st == 0 and out_st.strip())
+-         stashed = False
+-         if is_dirty:
+-             rc_sh, out_sh = self._run_git(["stash", "push", "-u", "-m", "AI Bridge auto-pull"], cwd=cwd, timeout=30)
+-             if rc_sh == 0 and "no local changes" not in out_sh.lower():
+-                 stashed = True
++ rc_st, out_st = self._run_git(["status", "--porcelain"], cwd=cwd, timeout=12)
++         dirty_lines = [ln for ln in out_st.splitlines() if ln.strip()] if rc_st == 0 else []
++         tracked_dirty = [ln for ln in dirty_lines if not ln.startswith("??")]
++         # В фоновом Авто-Pull НИКОГДА не прячем несохранённые правки в stash — просто показываем бейдж ↓N
++         if is_auto and tracked_dirty:
++             return "behind_only", [], str(behind)
++         stashed = False
++         if tracked_dirty:
++             rc_sh, out_sh = self._run_git(["stash", "push", "-m", "AI Bridge auto-pull"], cwd=cwd, timeout=30)
++             if rc_sh == 0 and "no local changes" not in out_sh.lower():
++                 stashed = True
+```
+
+```diff
+@@ Изменение #6 @@
+- blocks = []
+-         prev_end = 0
++ blocks = []
++         seen_blk_keys = set()
++         prev_end = 0
+```
+
+```diff
+@@ Изменение #7 @@
+- blocks.append((hint_file, search_body, replace_body))
+-             prev_end = m.end()
++ blk_key = (hint_file.casefold(), search_body.strip(), replace_body.strip())
++             if blk_key not in seen_blk_keys:
++                 seen_blk_keys.add(blk_key)
++                 blocks.append((hint_file, search_body, replace_body))
++             prev_end = m.end()
+```
+
+---
+
 ## ⚡ Изменения от 2026-12-14 14:51:29
 **Коммит:** Интерфейс в стиле Word Ribbon и просмотр веток/графа Git как в Fork
 > Переработана верхняя панель на логические блоки с подписями в стиле Microsoft Word Ribbon (ИИ-Мост, Для ИИ, Git и GitHub, Проект, История). Добавлен встроенный просмотр веток, цветного графа коммитов, локальных изменений и diff файлов в стиле Fork с переключением, созданием и слиянием веток.
