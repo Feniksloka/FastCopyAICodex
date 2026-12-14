@@ -1,3 +1,153 @@
+## ⚡ Изменения от 2026-12-14 15:12:00
+**Коммит:** Вынос кнопок навигации редактора в верхний блок Ribbon и компактная строка заголовка
+> Кнопки «Назад» и «К реализации (F12)» перенесены в отдельный блок «НАВИГАЦИЯ» на верхней ленте, а дублирующие кнопки шпаргалок убраны из панели редактора. Панель заголовка файла и Sticky-строка объединены в одну компактную полосу, освободив больше места для кода.
+**Файлы (1):** main.py | **Применено:** 5 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- # Блок 5: ИСТОРИЯ И ОТКАТ
+-         g5_r1, g5_r2 = make_ribbon_group("ИСТОРИЯ", "#8b949e")
+-         tk.Button(g5_r1, text="📜 Лог правок", bg="#6b4616", fg="white", activebackground="#85581c", command=self.open_changes_log_here, **bs).pack(side=tk.LEFT, padx=(0, 4))
+-         tk.Button(g5_r1, text="↩️ Undo", bg="#6e3630", fg="#ffcccc", activebackground="#8a443c", command=self.undo_last_apply, **bs).pack(side=tk.LEFT)
+-         tk.Button(g5_r2, text="↗️ Открыть в Windows", command=self.open_changes_log_external, **btn_sec, **bs).pack(side=tk.LEFT, fill=tk.X, expand=True)
++ # Блок 5: ИСТОРИЯ И ОТКАТ
++         g5_r1, g5_r2 = make_ribbon_group("ИСТОРИЯ", "#8b949e")
++         tk.Button(g5_r1, text="📜 Лог правок", bg="#6b4616", fg="white", activebackground="#85581c", command=self.open_changes_log_here, **bs).pack(side=tk.LEFT, padx=(0, 4))
++         tk.Button(g5_r1, text="↩️ Undo", bg="#6e3630", fg="#ffcccc", activebackground="#8a443c", command=self.undo_last_apply, **bs).pack(side=tk.LEFT)
++         tk.Button(g5_r2, text="↗️ Открыть в Windows", command=self.open_changes_log_external, **btn_sec, **bs).pack(side=tk.LEFT, fill=tk.X, expand=True)
++         # Блок 6: НАВИГАЦИЯ ПО КОДУ
++         g6_r1, g6_r2 = make_ribbon_group("НАВИГАЦИЯ", "#569cd6")
++         tk.Button(g6_r1, text="➡️ К реализации (F12)", bg="#0e639c", fg="#ffffff", activebackground="#1479bd", command=self.goto_definition_at_cursor, **bs).pack(side=tk.LEFT, fill=tk.X, expand=True)
++         tk.Button(g6_r2, text="◀ Назад (Alt+←)", command=self.navigate_back, **btn_sec, **bs).pack(side=tk.LEFT, fill=tk.X, expand=True)
+```
+
+```diff
+@@ Изменение #2 @@
+- ed_top = tk.Frame(editor_frame, bg="#252526")
+-         ed_top.pack(side=tk.TOP, fill=tk.X)
+-         tk.Button(ed_top, text="◀ Назад", bg="#333337", fg="#dcdcdc", activebackground="#45454a", relief=tk.FLAT, font=("Segoe UI", 8, "bold"), padx=8, pady=3, command=self.navigate_back, cursor="hand2").pack(side=tk.LEFT, padx=(6, 2), pady=4)
+-         tk.Button(ed_top, text="➡️ К реализации (F12)", bg="#0e639c", fg="#ffffff", activebackground="#1177bb", relief=tk.FLAT, font=("Segoe UI", 8, "bold"), padx=8, pady=3, command=self.goto_definition_at_cursor, cursor="hand2").pack(side=tk.LEFT, padx=(2, 6), pady=4)
+-         self.view_mode_lbl = tk.Label(ed_top, text="🤖 Шпаргалка для ИИ", bg="#252526", fg="#569cd6", font=("Segoe UI", 9, "bold"), padx=6, pady=6)
+-         self.view_mode_lbl.pack(side=tk.LEFT)
+-         tk.Button(ed_top, text="Шпаргалка", bg="#333337", fg="#cccccc", relief=tk.FLAT, font=("Segoe UI", 8), padx=8, pady=3, command=self.show_cheatsheet_in_editor, cursor="hand2").pack(side=tk.RIGHT, padx=(2, 8), pady=4)
+-         tk.Button(ed_top, text="Шпаргалка (Коммит)", bg="#4b3f72", fg="#ffffff", relief=tk.FLAT, font=("Segoe UI", 8), padx=8, pady=3, command=self.show_commit_cheatsheet_in_editor, cursor="hand2").pack(side=tk.RIGHT, padx=2, pady=4)
+-         # Одна прилипающая строка сверху (Sticky Line как в PyCharm: цикл -> метод -> класс)
+-         self.sticky_var = tk.StringVar(value="")
+-         self.sticky_btn = tk.Button(
+-             editor_frame, textvariable=self.sticky_var,
+-             bg="#26262a", fg="#dcdcaa", activebackground="#33333a", activeforeground="#ffffff",
+-             relief=tk.FLAT, anchor="w", font=("Consolas", 9, "bold"),
+-             padx=12, pady=3, cursor="hand2", command=self.on_sticky_click
+-         )
+-         self.sticky_btn.pack(side=tk.TOP, fill=tk.X)
+-         tk.Frame(editor_frame, bg="#38383d", height=1).pack(side=tk.TOP, fill=tk.X)
++ # Одна компактная строка-заголовок + Sticky Line (без лишних кнопок, экономит место для кода)
++         ed_slim = tk.Frame(editor_frame, bg="#252526")
++         ed_slim.pack(side=tk.TOP, fill=tk.X)
++         self.view_mode_lbl = tk.Label(
++             ed_slim, text="🤖 Шпаргалка для ИИ", bg="#252526", fg="#569cd6",
++             font=("Segoe UI", 8, "bold"), padx=8, pady=3, anchor="w"
++         )
++         self.view_mode_lbl.pack(side=tk.LEFT)
++         self.sticky_var = tk.StringVar(value="")
++         self.sticky_btn = tk.Button(
++             ed_slim, textvariable=self.sticky_var,
++             bg="#252526", fg="#dcdcaa", activebackground="#33333a", activeforeground="#ffffff",
++             relief=tk.FLAT, anchor="w", font=("Consolas", 8, "bold"),
++             padx=8, pady=2, cursor="hand2", command=self.on_sticky_click
++         )
++         self.sticky_btn.pack(side=tk.LEFT, fill=tk.X, expand=True)
++         tk.Frame(editor_frame, bg="#333640", height=1).pack(side=tk.TOP, fill=tk.X)
+```
+
+```diff
+@@ Изменение #3 @@
+- else:
+-             self.view_mode_lbl.config(text=f"📄 {rel_path} (стр. {target_line})  |  Ctrl+Клик по методу — к реализации")
++ else:
++             self.view_mode_lbl.config(text=f"📄 {rel_path} (стр. {target_line})")
+```
+
+```diff
+@@ Изменение #4 @@
+- def show_cheatsheet_in_editor(self):
+-         if self.active_view_mode != "code":
+-             self.show_code_view()
+-         self.view_mode_lbl.config(text="🤖 Мини-шпаргалка для ИИ-агентов (только код)")
+-         self.editor.delete("1.0", tk.END)
+-         self.editor.insert(tk.END, AI_CHEATSHEET)
+-     def copy_cheatsheet_only(self):
+-         self.set_clipboard(AI_CHEATSHEET)
+-         self.status_var.set("📖 Шпаргалка (только код) скопирована в буфер!")
+-     def show_commit_cheatsheet_in_editor(self):
+-         if self.active_view_mode != "code":
+-             self.show_code_view()
+-         self.view_mode_lbl.config(text="📝 Шпаргалка для ИИ (Название коммита + 1–2 предложения + код)")
+-         self.editor.delete("1.0", tk.END)
+-         self.editor.insert(tk.END, AI_CHEATSHEET_COMMIT)
+-     def copy_commit_cheatsheet_only(self):
+-         self.show_commit_cheatsheet_in_editor()
+-         self.set_clipboard(AI_CHEATSHEET_COMMIT)
+-         self.status_var.set("📝 Шпаргалка с коммитом (COMMIT_TITLE + COMMIT_DESC) скопирована в буфер!")
+-     def show_and_copy_browser_script(self):
+-         if self.active_view_mode != "code":
+-             self.show_code_view()
+-         self.view_mode_lbl.config(text="🌐 Инструкция и JS-скрипт авто-отправки из браузера (скрипт уже скопирован в буфер!)")
++ def show_cheatsheet_in_editor(self):
++         if self.active_view_mode != "code":
++             self.show_code_view()
++         self.current_file = None
++         self.sticky_target_line = None
++         self.sticky_var.set("")
++         self.view_mode_lbl.config(text="🤖 Мини-шпаргалка для ИИ-агентов (только код)")
++         self.editor.delete("1.0", tk.END)
++         self.editor.insert(tk.END, AI_CHEATSHEET)
++     def copy_cheatsheet_only(self):
++         self.show_cheatsheet_in_editor()
++         self.set_clipboard(AI_CHEATSHEET)
++         self.status_var.set("📖 Шпаргалка (только код) скопирована в буфер!")
++     def show_commit_cheatsheet_in_editor(self):
++         if self.active_view_mode != "code":
++             self.show_code_view()
++         self.current_file = None
++         self.sticky_target_line = None
++         self.sticky_var.set("")
++         self.view_mode_lbl.config(text="📝 Шпаргалка для ИИ (Название коммита + 1–2 предложения + код)")
++         self.editor.delete("1.0", tk.END)
++         self.editor.insert(tk.END, AI_CHEATSHEET_COMMIT)
++     def copy_commit_cheatsheet_only(self):
++         self.show_commit_cheatsheet_in_editor()
++         self.set_clipboard(AI_CHEATSHEET_COMMIT)
++         self.status_var.set("📝 Шпаргалка с коммитом (COMMIT_TITLE + COMMIT_DESC) скопирована в буфер!")
++     def show_and_copy_browser_script(self):
++         if self.active_view_mode != "code":
++             self.show_code_view()
++         self.current_file = None
++         self.sticky_target_line = None
++         self.sticky_var.set("")
++         self.view_mode_lbl.config(text="🌐 Инструкция и JS-скрипт авто-отправки из браузера (скрипт уже скопирован в буфер!)")
+```
+
+```diff
+@@ Изменение #5 @@
+- def open_changes_log_here(self):
+-         if self.active_view_mode != "code":
+-             self.show_code_view()
+-         log_path = os.path.join(self.active_project, CHANGES_LOG_FILE)
+-         self.view_mode_lbl.config(text=f"📜 Файл изменений: {CHANGES_LOG_FILE}")
++ def open_changes_log_here(self):
++         if self.active_view_mode != "code":
++             self.show_code_view()
++         self.current_file = None
++         self.sticky_target_line = None
++         self.sticky_var.set("")
++         log_path = os.path.join(self.active_project, CHANGES_LOG_FILE)
++         self.view_mode_lbl.config(text=f"📜 Файл изменений: {CHANGES_LOG_FILE}")
+```
+
+---
+
 ## ⚡ Изменения от 2026-12-14 15:09:09
 **Коммит:** Безопасный Авто-Pull без скрытия файлов в stash и фикс дублирования блоков
 > Убрано автоматическое выполнение git stash push -u при фоновом Авто-Pull, чтобы локальные и неотслеживаемые файлы никогда не пропадали из папки проекта. Увеличен лимит MAX_FILE_SIZE до 2 МБ, исправлено дублирование коротких блоков в JS-скрипте (v3.5) и добавлена дедупликация блоков в apply_from_clipboard.
