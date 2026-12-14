@@ -1,3 +1,392 @@
+## ⚡ Изменения от 2026-12-14 14:10:08
+**Файлы (1):** main.py | **Применено:** 3 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._search_after_id = None
+-         self._last_seen_clipboard = ""
+-         self.current_file = None
++ self._search_after_id = None
++         self._last_seen_clipboard = ""
++         self._last_collected_bundle = ""
++         self.current_file = None
+```
+
+```diff
+@@ Изменение #2 @@
+- # 2. ПАНЕЛЬ КНОПОК
+-         toolbar = tk.Frame(self, bg="#252526", pady=7, padx=10)
+-         self.toolbar = toolbar
+-         toolbar.pack(side=tk.TOP, fill=tk.X)
+-         bs = {"relief": tk.FLAT, "font": ("Segoe UI", 9, "bold"), "padx": 10, "pady": 5, "cursor": "hand2"}
+-         tk.Button(toolbar, text="⚡ ПРИМЕНИТЬ ИЗ БУФЕРА", bg="#0e639c", fg="white", activebackground="#1177bb", command=self.apply_from_clipboard, **bs).pack(side=tk.LEFT, padx=(0, 6))
+-         tk.Checkbutton(toolbar, text="🟢 Авто-применение", variable=self.auto_apply_var, bg="#252526", fg="#4ec9b0", selectcolor="#1e1e1e", activebackground="#252526", font=("Segoe UI", 9, "bold"), cursor="hand2").pack(side=tk.LEFT, padx=(2, 8))
+-         tk.Button(toolbar, text="📄 Копировать файл/класс", bg="#68217a", fg="white", activebackground="#823099", command=self.copy_selected_item, **bs).pack(side=tk.LEFT, padx=4)
+-         tk.Button(toolbar, text="📋 Весь проект + Шпаргалка", bg="#2ea043", fg="white", activebackground="#3fb950", command=self.copy_project_with_prompt, **bs).pack(side=tk.LEFT, padx=4)
+-         tk.Button(toolbar, text="📖 Шпаргалка", bg="#3a3d41", fg="#e0e0e0", activebackground="#4b4e52", command=self.copy_cheatsheet_only, **bs).pack(side=tk.LEFT, padx=4)
+-         tk.Button(toolbar, text="🌐 Скрипт для браузера", bg="#2b5b84", fg="#ffffff", activebackground="#3773a6", command=self.show_and_copy_browser_script, **bs).pack(side=tk.LEFT, padx=4)
+-         tk.Button(toolbar, text="📜 Файл изменений", bg="#8a5a19", fg="white", activebackground="#a86e20", command=self.open_changes_log_here, **bs).pack(side=tk.LEFT, padx=4)
+-         tk.Button(toolbar, text="↗️ Открыть лог в Windows", bg="#4e4e52", fg="white", activebackground="#636368", command=self.open_changes_log_external, **bs).pack(side=tk.LEFT, padx=4)
+-         tk.Button(toolbar, text="↩️ Undo", bg="#6e3630", fg="#ffcccc", activebackground="#8a443c", command=self.undo_last_apply, **bs).pack(side=tk.LEFT, padx=4)
+-         tk.Button(toolbar, text="🔨 Сборка", bg="#5c5218", fg="#fff3b0", activebackground="#786b20", command=self.build_project, **bs).pack(side=tk.LEFT, padx=(8, 3))
+-         tk.Button(toolbar, text="▶️ Запуск", bg="#1e6f3d", fg="#ffffff", activebackground="#278f4f", command=self.run_project, **bs).pack(side=tk.LEFT, padx=3)
+-         tk.Button(toolbar, text="⏹ Стоп", bg="#8c2323", fg="#ffffff", activebackground="#b02c2c", command=self.stop_project, **bs).pack(side=tk.LEFT, padx=3)
+-         tk.Button(toolbar, text="🔄 Обновить", bg="#333337", fg="#cccccc", activebackground="#44444a", command=self.reload_project, **bs).pack(side=tk.RIGHT, padx=4)
++ # 2. ПАНЕЛЬ КНОПОК
++         toolbar = tk.Frame(self, bg="#252526", pady=4, padx=10)
++         self.toolbar = toolbar
++         toolbar.pack(side=tk.TOP, fill=tk.X)
++         bs = {"relief": tk.FLAT, "font": ("Segoe UI", 9, "bold"), "padx": 10, "pady": 4, "cursor": "hand2"}
++         tb_row1 = tk.Frame(toolbar, bg="#252526")
++         tb_row1.pack(side=tk.TOP, fill=tk.X, pady=(0, 3))
++         tb_row2 = tk.Frame(toolbar, bg="#252526")
++         tb_row2.pack(side=tk.TOP, fill=tk.X)
++         tk.Button(tb_row1, text="⚡ ПРИМЕНИТЬ ИЗ БУФЕРА", bg="#0e639c", fg="white", activebackground="#1177bb", command=self.apply_from_clipboard, **bs).pack(side=tk.LEFT, padx=(0, 6))
++         tk.Checkbutton(tb_row1, text="🟢 Авто-применение", variable=self.auto_apply_var, bg="#252526", fg="#4ec9b0", selectcolor="#1e1e1e", activebackground="#252526", font=("Segoe UI", 9, "bold"), cursor="hand2").pack(side=tk.LEFT, padx=(2, 8))
++         tk.Button(tb_row1, text="📥 Найти файлы из ответа", bg="#007f7f", fg="white", activebackground="#009e9e", command=self.collect_requested_files_from_clipboard, **bs).pack(side=tk.LEFT, padx=4)
++         tk.Button(tb_row1, text="📄 Копировать файл/класс", bg="#68217a", fg="white", activebackground="#823099", command=self.copy_selected_item, **bs).pack(side=tk.LEFT, padx=4)
++         tk.Button(tb_row1, text="📋 Весь проект + Шпаргалка", bg="#2ea043", fg="white", activebackground="#3fb950", command=self.copy_project_with_prompt, **bs).pack(side=tk.LEFT, padx=4)
++         tk.Button(tb_row1, text="📖 Шпаргалка", bg="#3a3d41", fg="#e0e0e0", activebackground="#4b4e52", command=self.copy_cheatsheet_only, **bs).pack(side=tk.LEFT, padx=4)
++         tk.Button(tb_row1, text="🌐 Скрипт для браузера", bg="#2b5b84", fg="#ffffff", activebackground="#3773a6", command=self.show_and_copy_browser_script, **bs).pack(side=tk.LEFT, padx=4)
++         tk.Button(tb_row2, text="🔨 Сборка", bg="#5c5218", fg="#fff3b0", activebackground="#786b20", command=self.build_project, **bs).pack(side=tk.LEFT, padx=(0, 4))
++         tk.Button(tb_row2, text="▶️ Запуск", bg="#1e6f3d", fg="#ffffff", activebackground="#278f4f", command=self.run_project, **bs).pack(side=tk.LEFT, padx=4)
++         tk.Button(tb_row2, text="⏹ Стоп", bg="#8c2323", fg="#ffffff", activebackground="#b02c2c", command=self.stop_project, **bs).pack(side=tk.LEFT, padx=4)
++         tk.Button(tb_row2, text="↩️ Undo", bg="#6e3630", fg="#ffcccc", activebackground="#8a443c", command=self.undo_last_apply, **bs).pack(side=tk.LEFT, padx=(10, 4))
++         tk.Button(tb_row2, text="📜 Файл изменений", bg="#8a5a19", fg="white", activebackground="#a86e20", command=self.open_changes_log_here, **bs).pack(side=tk.LEFT, padx=4)
++         tk.Button(tb_row2, text="↗️ Открыть лог в Windows", bg="#4e4e52", fg="white", activebackground="#636368", command=self.open_changes_log_external, **bs).pack(side=tk.LEFT, padx=4)
++         tk.Button(tb_row2, text="🔄 Обновить", bg="#333337", fg="#cccccc", activebackground="#44444a", command=self.reload_project, **bs).pack(side=tk.RIGHT, padx=4)
+```
+
+```diff
+@@ Изменение #3 @@
+- self.status_var.set(
+-             f"📋 Скопирована структура проекта ({len(self.files_cache)} файлов: классы, поля, свойства, методы) + Шпаргалка!")
+-     # ================= ОТДЕЛЬНЫЙ ФАЙЛ ИСТОРИИ ИЗМЕНЕНИЙ (AI_CHANGES_LOG.md) =================
++ self.status_var.set(
++             f"📋 Скопирована структура проекта ({len(self.files_cache)} файлов: классы, поля, свойства, методы) + Шпаргалка!")
++     # ================= АВТОСБОР ФАЙЛОВ ПО ЗАПРОСУ ИЗ ОТВЕТА ИИ =================
++     def _guess_code_lang(self, rel_path: str) -> str:
++         ext = os.path.splitext(rel_path)[1].lower()
++         return {
++             '.cs': 'csharp', '.cshtml': 'cshtml', '.razor': 'razor', '.py': 'python',
++             '.js': 'javascript', '.ts': 'typescript', '.tsx': 'tsx', '.jsx': 'jsx',
++             '.html': 'html', '.css': 'css', '.scss': 'scss', '.json': 'json',
++             '.xml': 'xml', '.csproj': 'xml', '.xaml': 'xml', '.config': 'xml',
++             '.sql': 'sql', '.cpp': 'cpp', '.h': 'cpp', '.hpp': 'cpp', '.java': 'java',
++             '.md': 'markdown', '.yml': 'yaml', '.yaml': 'yaml',
++         }.get(ext, '')
++     def _match_dir_hint(self, dir_cand: str, all_dirs: dict[str, str]) -> str | None:
++         norm_d = dir_cand.strip().replace('\\', '/').strip('/')
++         if not norm_d:
++             return None
++         low_d = norm_d.casefold()
++         if low_d in all_dirs:
++             return all_dirs[low_d]
++         suf = [v for k, v in all_dirs.items() if k.endswith('/' + low_d)]
++         if suf:
++             return min(suf, key=len)
++         parts = low_d.split('/')
++         for cut in range(1, len(parts)):
++             sub = '/'.join(parts[cut:])
++             if sub in all_dirs:
++                 return all_dirs[sub]
++             suf = [v for k, v in all_dirs.items() if k.endswith('/' + sub)]
++             if suf:
++                 return min(suf, key=len)
++         return None
++     def _resolve_requested_file_in_keys(
++         self,
++         cand: str,
++         files_keys: list[str],
++         proj_name: str,
++         line_dir: str | None,
++         last_dir: str | None,
++         line_tokens: set[str],
++     ) -> str | None:
++         norm = cand.strip().replace('\\', '/')
++         while norm.startswith(('./', '/')):
++             norm = norm[2:] if norm.startswith('./') else norm[1:]
++         if not norm:
++             return None
++         norm_low = norm.casefold()
++         base_low = os.path.basename(norm).casefold()
++         for k in files_keys:
++             if k.casefold() == norm_low:
++                 return k
++         def pick_best(cands: list[str]) -> str:
++             if len(cands) == 1:
++                 return cands[0]
++             def score(k: str):
++                 d_low = os.path.dirname(k).casefold()
++                 ld_low = line_dir.casefold() if line_dir else ""
++                 prev_low = last_dir.casefold() if last_dir else ""
++                 same_line_dir = 1 if (ld_low and d_low == ld_low) else 0
++                 rel_line_dir = 1 if (ld_low and (d_low.startswith(ld_low + '/') or ld_low.startswith(d_low + '/'))) else 0
++                 dir_parts = {p for p in d_low.split('/') if p}
++                 tok_hits = len(dir_parts & line_tokens)
++                 same_last_dir = 1 if (prev_low and d_low == prev_low) else 0
++                 return (same_line_dir, rel_line_dir, tok_hits, same_last_dir, -k.count('/'), -len(k))
++             return max(cands, key=score)
++         if '/' in norm_low:
++             suffix_hits = [k for k in files_keys if k.casefold().endswith('/' + norm_low)]
++             if suffix_hits:
++                 return pick_best(suffix_hits)
++             parts = norm_low.split('/')
++             for cut in range(1, len(parts)):
++                 sub = '/'.join(parts[cut:])
++                 if '/' not in sub:
++                     same_base = [k for k in files_keys if os.path.basename(k).casefold() == sub]
++                     if len(same_base) == 1:
++                         return same_base[0]
++                     if proj_name and parts[0] == proj_name and same_base:
++                         exact_root = [k for k in same_base if k.casefold() == sub]
++                         if exact_root:
++                             return exact_root[0]
++                         return pick_best(same_base)
++                     break
++                 exact_sub = [k for k in files_keys if k.casefold() == sub]
++                 if exact_sub:
++                     return pick_best(exact_sub)
++                 suf_sub = [k for k in files_keys if k.casefold().endswith('/' + sub)]
++                 if suf_sub:
++                     return pick_best(suf_sub)
++             return None
++         same_base = [k for k in files_keys if os.path.basename(k).casefold() == base_low]
++         if not same_base:
++             return None
++         return pick_best(same_base)
++     def _try_resolve_on_disk(self, cand: str, proj_path: str | None, proj_name: str) -> str | None:
++         if not proj_path or not os.path.isdir(proj_path):
++             return None
++         norm = cand.strip().replace('\\', '/')
++         while norm.startswith(('./', '/')):
++             norm = norm[2:] if norm.startswith('./') else norm[1:]
++         if not norm:
++             return None
++         attempts = [norm]
++         parts = norm.split('/')
++         if len(parts) > 1 and proj_name and parts[0].casefold() == proj_name:
++             attempts.append('/'.join(parts[1:]))
++         for rel_try in attempts:
++             abs_p = os.path.normpath(os.path.join(proj_path, rel_try))
++             try:
++                 if os.path.isfile(abs_p) and os.path.getsize(abs_p) <= MAX_FILE_SIZE:
++                     rel_real = os.path.relpath(abs_p, proj_path).replace('\\', '/')
++                     if not rel_real.startswith('..') and not any(seg in IGNORE_DIRS for seg in rel_real.split('/')):
++                         return rel_real
++             except Exception:
++                 pass
++         return None
++     def _extract_and_resolve_requested_files(
++         self,
++         raw_text: str,
++         proj_path: str | None,
++         files_map: dict[str, str],
++         struct_map: dict | None = None,
++     ) -> tuple[list[str], list[str]]:
++         files_keys = list(files_map.keys())
++         proj_name = os.path.basename(proj_path.rstrip('/\\')).casefold() if proj_path else ""
++         all_dirs = {os.path.dirname(k).casefold(): os.path.dirname(k) for k in files_keys if '/' in k}
++         all_exts = tuple(dict.fromkeys(CODE_EXTS + ('.config', '.yml', '.yaml', '.txt', '.sln', '.props')))
++         ext_pat = "|".join(re.escape(e.lstrip('.')) for e in sorted(all_exts, key=len, reverse=True))
++         mention_rx = re.compile(
++             rf'(?<![A-Za-z0-9_./\\])([A-Za-z0-9_./\\-]+\.(?:{ext_pat}))(?![A-Za-z0-9_])',
++             re.IGNORECASE,
++         )
++         dir_rx = re.compile(r'(?<![A-Za-z0-9_./\\])([A-Za-z0-9_.-]+(?:[/\\][A-Za-z0-9_.-]+)+[/\\]?)(?![A-Za-z0-9_.-])')
++         found, seen_found = [], set()
++         missing, seen_missing = [], set()
++         last_dir = None
++         for line in raw_text.split('\n'):
++             line_tokens = {w.casefold() for w in re.findall(r'[A-Za-z0-9_]{2,}', line)}
++             line_dir = None
++             for dm in dir_rx.finditer(line):
++                 before_d = line[max(0, dm.start() - 8):dm.start()].lower()
++                 if before_d.endswith(('http://', 'https://')):
++                     continue
++                 matched_d = self._match_dir_hint(dm.group(1), all_dirs)
++                 if matched_d:
++                     line_dir = matched_d
++                     last_dir = matched_d
++                     break
++             raw_matches = []
++             for m in mention_rx.finditer(line):
++                 before = line[max(0, m.start() - 8):m.start()].lower()
++                 if before.endswith(('http://', 'https://')) or '://' in m.group(1):
++                     continue
++                 raw_matches.append(m.group(1))
++             if not raw_matches:
++                 continue
++             # Если на строке есть полный путь, используем его папку как контекст даже если короткое имя стоит раньше
++             if line_dir is None:
++                 for cand in raw_matches:
++                     if '/' in cand or '\\' in cand:
++                         pre_res = self._resolve_requested_file_in_keys(cand, files_keys, proj_name, None, last_dir, line_tokens)
++                         if pre_res:
++                             d = os.path.dirname(pre_res)
++                             if d:
++                                 line_dir = d
++                                 break
++             for cand in raw_matches:
++                 resolved = self._resolve_requested_file_in_keys(cand, files_keys, proj_name, line_dir, last_dir, line_tokens)
++                 if not resolved:
++                     resolved = self._try_resolve_on_disk(cand, proj_path, proj_name)
++                 if resolved:
++                     if resolved not in seen_found:
++                         seen_found.add(resolved)
++                         found.append(resolved)
++                     d = os.path.dirname(resolved)
++                     if d and ('/' in cand or '\\' in cand or line_dir is None):
++                         line_dir = d
++                         last_dir = d
++                 else:
++                     norm_m = cand.replace('\\', '/')
++                     if norm_m.casefold() not in seen_missing:
++                         seen_missing.add(norm_m.casefold())
++                         missing.append(norm_m)
++         # Запасной режим (только если в тексте вообще не было имен с расширениями): ищем по именам файлов/классов в `...` или **...**
++         if not found and not missing:
++             stem_map: dict[str, list[str]] = {}
++             for k in files_keys:
++                 st = os.path.splitext(os.path.basename(k))[0].casefold()
++                 stem_map.setdefault(st, []).append(k)
++             class_map: dict[str, list[str]] = {}
++             if struct_map:
++                 for rel_p, items in struct_map.items():
++                     for it in items:
++                         if it.get('kind') == 'class':
++                             class_map.setdefault(it['raw_name'].casefold(), []).append(rel_p)
++             toks = re.findall(r'`([A-Za-z_][A-Za-z0-9_]{2,})`|\*\*([A-Za-z_][A-Za-z0-9_]{2,})\*\*', raw_text)
++             candidates = [a or b for a, b in toks]
++             if not candidates:
++                 candidates = re.findall(r'\b([A-Za-z_][A-Za-z0-9_]{3,})\b', raw_text)
++             for tok in candidates:
++                 tl = tok.casefold()
++                 hits = stem_map.get(tl) or class_map.get(tl) or []
++                 for h in hits:
++                     if h not in seen_found:
++                         seen_found.add(h)
++                         found.append(h)
++         return found, missing
++     def collect_requested_files_from_clipboard(self):
++         raw_clip = self.get_clipboard().replace('\r\n', '\n')
++         if not raw_clip.strip():
++             self.status_var.set("⚠️ Буфер обмена пуст! Скопируйте ответ ИИ со списком нужных файлов.")
++             messagebox.showinfo("Буфер пуст", "Сначала скопируйте сообщение нейросети со списком файлов, затем нажмите эту кнопку.")
++             return
++         if (
++             (self._last_collected_bundle and raw_clip.strip() == self._last_collected_bundle.strip())
++             or raw_clip.lstrip().startswith("Вот запрошенные файлы (")
++         ):
++             self.status_var.set("ℹ️ Собранные файлы уже в буфере обмена — просто нажмите Ctrl+V в чате с ИИ!")
++             return
++         self.reload_project()
++         found_paths, missing_mentions = self._extract_and_resolve_requested_files(
++             raw_clip, self.active_project, self.files_cache, self.struct_cache
++         )
++         # Если открыта не та вкладка проекта — автоматически находим проект, где этих файлов больше!
++         switched_to = None
++         if len(self.projects) > 1 and (not found_paths or missing_mentions):
++             best_proj = self.active_project
++             best_count = len(found_paths)
++             for proj_path in self.projects:
++                 if proj_path == self.active_project:
++                     continue
++                 p_files = self._read_project_files_quick(proj_path)
++                 cand_found, _ = self._extract_and_resolve_requested_files(raw_clip, proj_path, p_files, None)
++                 if len(cand_found) > best_count:
++                     best_count = len(cand_found)
++                     best_proj = proj_path
++             if best_proj != self.active_project:
++                 self.switch_project(best_proj)
++                 switched_to = os.path.basename(best_proj.rstrip('/\\'))
++                 found_paths, missing_mentions = self._extract_and_resolve_requested_files(
++                     raw_clip, self.active_project, self.files_cache, self.struct_cache
++                 )
++         now_t = datetime.now().strftime("%H:%M:%S")
++         if self.log_box.get("1.0", tk.END).strip():
++             self.log_write("\n" + "═" * 70 + "\n", "log_head")
++         if not found_paths:
++             self.log_write(f"🕒 [{now_t}] 📥 ПОИСК ФАЙЛОВ ИЗ ОТВЕТА ИИ: совпадений не найдено.\n", "log_err")
++             if missing_mentions:
++                 self.log_write(f"❌ Упомянуты, но не найдены в проекте: {', '.join(missing_mentions)}\n", "log_reason")
++             else:
++                 self.log_write("ℹ️ В тексте из буфера не обнаружено названий файлов проекта.\n", "log_info")
++             self.status_var.set("⚠️ Не удалось найти файлы проекта в тексте из буфера обмена.")
++             return
++         collected = []
++         for rel_path in found_paths:
++             content = self.files_cache.get(rel_path)
++             if content is None and self.active_project:
++                 abs_p = os.path.join(self.active_project, rel_path)
++                 try:
++                     with open(abs_p, "r", encoding="utf-8", errors="replace") as f:
++                         content = f.read().replace('\r\n', '\n')
++                 except Exception:
++                     content = None
++             if content is not None:
++                 collected.append((rel_path, content))
++             elif rel_path not in missing_mentions:
++                 missing_mentions.append(rel_path)
++         parts = []
++         total_lines = 0
++         for rel_path, content in collected:
++             lang = self._guess_code_lang(rel_path)
++             clean_c = content.rstrip('\n')
++             total_lines += clean_c.count('\n') + 1 if clean_c else 0
++             parts.append(f"FILE: {rel_path}\n```{lang}\n{clean_c}\n```")
++         bundle = (
++             f"Вот запрошенные файлы ({len(collected)} шт.):\n\n"
++             + "\n\n".join(parts)
++             + "\n\nОтветь ТОЛЬКО блоками кода с FILE: и SEARCH/REPLACE (без объяснений)."
++         )
++         total_kb = len(bundle.encode("utf-8")) / 1024.0
++         self._last_collected_bundle = bundle
++         self.set_clipboard(bundle)
++         if switched_to:
++             self.log_write(f"🔀 АВТО-ПЕРЕКЛЮЧЕНИЕ ВКЛАДКИ ПРОЕКТА НА: [{switched_to}]\n", "log_info")
++         self.log_write(
++             f"🕒 [{now_t}] 📥 СОБРАНО ФАЙЛОВ ИЗ ОТВЕТА ИИ: {len(collected)} шт. | Не найдено: {len(missing_mentions)} | {total_lines} стр. ({total_kb:.1f} КБ)\n",
++             "log_head",
++         )
++         self.log_write("-" * 70 + "\n", "log_head")
++         for idx, (rel_path, content) in enumerate(collected, 1):
++             ln_cnt = content.count('\n') + 1 if content else 0
++             self.log_write(f"✅ {idx:2d}. {rel_path} ({ln_cnt} стр.)\n", "log_ok")
++         for miss in missing_mentions:
++             self.log_write(f"❌ Не найден: {miss}\n", "log_err")
++         self.log_write("📋 Готовый пакет файлов скопирован в буфер обмена — просто нажмите Ctrl+V в чате!\n", "log_info")
++         self.current_file = None
++         self.sticky_target_line = None
++         self.sticky_var.set("")
++         self.view_mode_lbl.config(
++             text=f"📥 Собрано файлов для ИИ: {len(collected)} шт. ({total_kb:.1f} КБ) — ГОТОВО К ВСТАВКЕ (Ctrl+V)!"
++         )
++         self.editor.delete("1.0", tk.END)
++         self.editor.insert(
++             tk.END,
++             f"=== 📥 СОБРАНО ФАЙЛОВ: {len(collected)} шт. ({total_lines} стр., {total_kb:.1f} КБ) — УЖЕ В БУФЕРЕ (Ctrl+V)! ===\n",
++             "header",
++         )
++         for idx, (rel_path, content) in enumerate(collected, 1):
++             ln_cnt = content.count('\n') + 1 if content else 0
++             self.editor.insert(tk.END, f"+ {idx:2d}. {rel_path} ({ln_cnt} стр.)\n", "diff_add")
++         if missing_mentions:
++             self.editor.insert(tk.END, "\n=== ❌ НЕ НАЙДЕНО В ПРОЕКТЕ ===\n", "header")
++             for miss in missing_mentions:
++                 self.editor.insert(tk.END, f"- {miss}\n", "diff_del")
++         self.editor.insert(tk.END, f"\n{'=' * 70}\n=== 📋 ТЕКСТ, СКОПИРОВАННЫЙ В БУФЕР ОБМЕНА ===\n\n", "header")
++         self.editor.insert(tk.END, bundle)
++         miss_note = f" | ❌ Не найдено: {len(missing_mentions)}" if missing_mentions else ""
++         self.status_var.set(
++             f"📥 Собрано файлов: {len(collected)} шт. ({total_lines} стр., {total_kb:.1f} КБ){miss_note} — ГОТОВО К ВСТАВКЕ (Ctrl+V)!"
++         )
++     # ================= ОТДЕЛЬНЫЙ ФАЙЛ ИСТОРИИ ИЗМЕНЕНИЙ (AI_CHANGES_LOG.md) =================
+```
+
+---
+
 ## ⚡ Изменения от 2026-12-10 10:26:19
 **Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
 
