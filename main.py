@@ -570,6 +570,17 @@ class AIBridgeApp(tk.Tk):
         self._conflict_win = None
         self._pending_stash_pop = False
         self._auto_pull_busy = False
+        self.active_view_mode = "code"
+        self._git_commits_data = []
+        self._git_filtered_commits = []
+        self._git_selected_sha = None
+        self._git_branch_filter = None
+        self._git_show_local_changes = False
+        self._git_current_branch = "main"
+        self._git_sel_rect_id = None
+        self._git_search_var = tk.StringVar()
+        self._git_search_after_id = None
+        self._git_canvas_resize_id = None
 
         self._setup_styles()
         self._build_ui()
@@ -762,47 +773,101 @@ class AIBridgeApp(tk.Tk):
         style.map("Search.Treeview", background=[("selected", "#094771")], foreground=[("selected", "#ffffff")])
 
     def _build_ui(self):
-        # 1. ВКЛАДКИ ПРОЕКТОВ (СВЕРХУ КАК В FORK)
-        top_frame = tk.Frame(self, bg="#181818", height=40)
+        # 1. ВКЛАДКИ ПРОЕКТОВ И ПЕРЕКЛЮЧАТЕЛЬ РЕЖИМОВ (СВЕРХУ КАК В FORK)
+        top_frame = tk.Frame(self, bg="#16171a", height=40)
         top_frame.pack(side=tk.TOP, fill=tk.X)
-        self.tabs_container = tk.Frame(top_frame, bg="#181818")
-        self.tabs_container.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5, pady=4)
-        tk.Button(top_frame, text="➕ Открыть проект", bg="#2d2d2d", fg="#ffffff", activebackground="#3e3e42", relief=tk.FLAT, font=("Segoe UI", 9, "bold"), padx=12, pady=4, command=self.add_project_dialog, cursor="hand2").pack(side=tk.RIGHT, padx=8, pady=4)
+        self.tabs_container = tk.Frame(top_frame, bg="#16171a")
+        self.tabs_container.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6, pady=4)
 
-        # 2. ПАНЕЛЬ КНОПОК
-        toolbar = tk.Frame(self, bg="#252526", pady=4, padx=10)
+        tk.Button(
+            top_frame, text="➕ Открыть проект", bg="#2b2e36", fg="#e6edf3",
+            activebackground="#3a3f4a", relief=tk.FLAT, font=("Segoe UI", 9, "bold"),
+            padx=12, pady=4, command=self.add_project_dialog, cursor="hand2"
+        ).pack(side=tk.RIGHT, padx=(4, 8), pady=4)
+
+        mode_sw = tk.Frame(top_frame, bg="#22252c", highlightbackground="#343844", highlightthickness=1)
+        mode_sw.pack(side=tk.RIGHT, padx=6, pady=4)
+        self.mode_code_btn = tk.Button(
+            mode_sw, text="💻 Код", bg="#0e639c", fg="#ffffff", activebackground="#1177bb",
+            relief=tk.FLAT, font=("Segoe UI", 9, "bold"), padx=11, pady=3,
+            command=self.show_code_view, cursor="hand2"
+        )
+        self.mode_code_btn.pack(side=tk.LEFT)
+        self.mode_git_btn = tk.Button(
+            mode_sw, text="🌿 Git / Ветки", bg="#22252c", fg="#b0b8c4", activebackground="#343946",
+            relief=tk.FLAT, font=("Segoe UI", 9, "bold"), padx=11, pady=3,
+            command=self.show_git_fork_view, cursor="hand2"
+        )
+        self.mode_git_btn.pack(side=tk.LEFT)
+
+        # 2. ЛЕНТА КОМАНД ПО БЛОКАМ (В СТИЛЕ MICROSOFT WORD RIBBON)
+        toolbar = tk.Frame(self, bg="#1c1e23")
         self.toolbar = toolbar
         toolbar.pack(side=tk.TOP, fill=tk.X)
-        bs = {"relief": tk.FLAT, "font": ("Segoe UI", 9, "bold"), "padx": 10, "pady": 4, "cursor": "hand2"}
 
-        tb_row1 = tk.Frame(toolbar, bg="#252526")
-        tb_row1.pack(side=tk.TOP, fill=tk.X, pady=(0, 3))
-        tb_row2 = tk.Frame(toolbar, bg="#252526")
-        tb_row2.pack(side=tk.TOP, fill=tk.X)
+        ribbon_inner = tk.Frame(toolbar, bg="#1c1e23", padx=8, pady=5)
+        ribbon_inner.pack(side=tk.TOP, fill=tk.X)
+        tk.Frame(toolbar, bg="#30343e", height=1).pack(side=tk.BOTTOM, fill=tk.X)
 
-        tk.Button(tb_row1, text="⚡ ПРИМЕНИТЬ ИЗ БУФЕРА", bg="#0e639c", fg="white", activebackground="#1177bb", command=self.apply_from_clipboard, **bs).pack(side=tk.LEFT, padx=(0, 6))
-        tk.Checkbutton(tb_row1, text="🟢 Авто-применение", variable=self.auto_apply_var, bg="#252526", fg="#4ec9b0", selectcolor="#1e1e1e", activebackground="#252526", font=("Segoe UI", 9, "bold"), cursor="hand2").pack(side=tk.LEFT, padx=(2, 8))
-        tk.Button(tb_row1, text="📥 Найти файлы из ответа", bg="#007f7f", fg="white", activebackground="#009e9e", command=self.collect_requested_files_from_clipboard, **bs).pack(side=tk.LEFT, padx=4)
-        tk.Button(tb_row1, text="📄 Копировать файл/класс", bg="#68217a", fg="white", activebackground="#823099", command=self.copy_selected_item, **bs).pack(side=tk.LEFT, padx=4)
-        tk.Button(tb_row1, text="📋 Весь проект + Шпаргалка", bg="#2ea043", fg="white", activebackground="#3fb950", command=self.copy_project_with_prompt, **bs).pack(side=tk.LEFT, padx=4)
-        tk.Button(tb_row1, text="📖 Шпаргалка", bg="#3a3d41", fg="#e0e0e0", activebackground="#4b4e52", command=self.copy_cheatsheet_only, **bs).pack(side=tk.LEFT, padx=4)
-        tk.Button(tb_row1, text="📝 Шпаргалка (Коммит)", bg="#4b3f72", fg="#ffffff", activebackground="#605191", command=self.copy_commit_cheatsheet_only, **bs).pack(side=tk.LEFT, padx=4)
-        tk.Button(tb_row1, text="🌐 Скрипт для браузера", bg="#2b5b84", fg="#ffffff", activebackground="#3773a6", command=self.show_and_copy_browser_script, **bs).pack(side=tk.LEFT, padx=4)
+        card_bg = "#24272e"
+        btn_sec = {"bg": "#30343e", "fg": "#e6edf3", "activebackground": "#3e4350", "activeforeground": "#ffffff"}
+        bs = {"relief": tk.FLAT, "font": ("Segoe UI", 8, "bold"), "padx": 8, "pady": 4, "cursor": "hand2"}
+        cb_st = {
+            "bg": card_bg, "selectcolor": "#16181d", "activebackground": card_bg,
+            "activeforeground": "#ffffff", "font": ("Segoe UI", 8, "bold"), "cursor": "hand2",
+        }
 
-        tk.Button(tb_row2, text="🔨 Сборка", bg="#5c5218", fg="#fff3b0", activebackground="#786b20", command=self.build_project, **bs).pack(side=tk.LEFT, padx=(0, 4))
-        tk.Button(tb_row2, text="▶️ Запуск", bg="#1e6f3d", fg="#ffffff", activebackground="#278f4f", command=self.run_project, **bs).pack(side=tk.LEFT, padx=4)
-        tk.Button(tb_row2, text="⏹ Стоп", bg="#8c2323", fg="#ffffff", activebackground="#b02c2c", command=self.stop_project, **bs).pack(side=tk.LEFT, padx=4)
-        tk.Button(tb_row2, text="↩️ Undo", bg="#6e3630", fg="#ffcccc", activebackground="#8a443c", command=self.undo_last_apply, **bs).pack(side=tk.LEFT, padx=(10, 4))
-        tk.Button(tb_row2, text="📜 Файл изменений", bg="#8a5a19", fg="white", activebackground="#a86e20", command=self.open_changes_log_here, **bs).pack(side=tk.LEFT, padx=4)
-        tk.Button(tb_row2, text="↗️ Открыть лог в Windows", bg="#4e4e52", fg="white", activebackground="#636368", command=self.open_changes_log_external, **bs).pack(side=tk.LEFT, padx=4)
-        tk.Checkbutton(tb_row2, text="🐙 Авто-коммит + Push", variable=self.auto_git_push_var, bg="#252526", fg="#7ee787", selectcolor="#1e1e1e", activebackground="#252526", font=("Segoe UI", 9, "bold"), cursor="hand2").pack(side=tk.LEFT, padx=(10, 2))
-        tk.Checkbutton(tb_row2, text="⬇️ Авто-Pull", variable=self.auto_git_pull_var, bg="#252526", fg="#9cdcfe", selectcolor="#1e1e1e", activebackground="#252526", font=("Segoe UI", 9, "bold"), cursor="hand2").pack(side=tk.LEFT, padx=(2, 4))
-        self.git_pull_btn = tk.Button(tb_row2, text="⬇️ Pull", bg="#2b5b84", fg="#ffffff", activebackground="#3773a6", command=self._on_git_pull_button_click, **bs)
-        self.git_pull_btn.pack(side=tk.LEFT, padx=3)
-        tk.Button(tb_row2, text="🚀 Commit & Push", bg="#1f6f54", fg="#ffffff", activebackground="#29916e", command=self.open_manual_commit_dialog, **bs).pack(side=tk.LEFT, padx=3)
-        self.github_btn = tk.Button(tb_row2, text="🐙 GitHub", bg="#3a3d41", fg="#ffffff", activebackground="#4b4e52", command=self.open_github_settings_dialog, **bs)
-        self.github_btn.pack(side=tk.LEFT, padx=3)
-        tk.Button(tb_row2, text="🔄 Обновить", bg="#333337", fg="#cccccc", activebackground="#44444a", command=self.reload_project, **bs).pack(side=tk.RIGHT, padx=4)
+        def make_ribbon_group(title: str, accent: str):
+            card = tk.Frame(ribbon_inner, bg=card_bg, highlightbackground="#333742", highlightthickness=1)
+            card.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 7))
+            tk.Frame(card, bg=accent, height=2).pack(side=tk.TOP, fill=tk.X)
+            body = tk.Frame(card, bg=card_bg, padx=6, pady=4)
+            body.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+            r1 = tk.Frame(body, bg=card_bg)
+            r1.pack(side=tk.TOP, fill=tk.X, pady=(0, 3))
+            r2 = tk.Frame(body, bg=card_bg)
+            r2.pack(side=tk.TOP, fill=tk.X)
+            tk.Label(card, text=title, bg="#1f2228", fg="#8b949e", font=("Segoe UI", 7, "bold"), pady=2).pack(side=tk.BOTTOM, fill=tk.X)
+            return r1, r2
+
+        # Блок 1: ИИ-МОСТ
+        g1_r1, g1_r2 = make_ribbon_group("ИИ-МОСТ", "#1f8ad6")
+        tk.Button(g1_r1, text="⚡ Применить", bg="#0e639c", fg="white", activebackground="#1479bd", command=self.apply_from_clipboard, **bs).pack(side=tk.LEFT, padx=(0, 4))
+        tk.Button(g1_r1, text="📥 Файлы из ответа", bg="#0f7474", fg="white", activebackground="#159191", command=self.collect_requested_files_from_clipboard, **bs).pack(side=tk.LEFT)
+        tk.Checkbutton(g1_r2, text="Авто-применение", variable=self.auto_apply_var, fg="#4ec9b0", **cb_st).pack(side=tk.LEFT, padx=(0, 6))
+        tk.Button(g1_r2, text="🌐 Скрипт", command=self.show_and_copy_browser_script, **btn_sec, **bs).pack(side=tk.RIGHT)
+
+        # Блок 2: КОПИРОВАНИЕ ДЛЯ ИИ
+        g2_r1, g2_r2 = make_ribbon_group("КОПИРОВАНИЕ ДЛЯ ИИ", "#2ea043")
+        tk.Button(g2_r1, text="📋 Весь проект", bg="#238636", fg="white", activebackground="#2ea043", command=self.copy_project_with_prompt, **bs).pack(side=tk.LEFT, padx=(0, 4))
+        tk.Button(g2_r1, text="📄 Файл / класс", command=self.copy_selected_item, **btn_sec, **bs).pack(side=tk.LEFT)
+        tk.Button(g2_r2, text="📖 Шпаргалка", command=self.copy_cheatsheet_only, **btn_sec, **bs).pack(side=tk.LEFT, padx=(0, 4))
+        tk.Button(g2_r2, text="📝 С коммитом", bg="#433866", fg="#ffffff", activebackground="#554780", command=self.copy_commit_cheatsheet_only, **bs).pack(side=tk.LEFT)
+
+        # Блок 3: GIT И GITHUB (FORK)
+        g3_r1, g3_r2 = make_ribbon_group("GIT И GITHUB (FORK)", "#8957e5")
+        self.ribbon_git_view_btn = tk.Button(g3_r1, text="🌿 Ветки и Граф", bg="#4f3d8a", fg="white", activebackground="#634dab", command=self.toggle_git_fork_view, **bs)
+        self.ribbon_git_view_btn.pack(side=tk.LEFT, padx=(0, 4))
+        self.git_pull_btn = tk.Button(g3_r1, text="⬇️ Pull", bg="#2b5b84", fg="#ffffff", activebackground="#3773a6", command=self._on_git_pull_button_click, **bs)
+        self.git_pull_btn.pack(side=tk.LEFT, padx=(0, 4))
+        tk.Button(g3_r1, text="🚀 Commit & Push", bg="#1f6f54", fg="#ffffff", activebackground="#29916e", command=self.open_manual_commit_dialog, **bs).pack(side=tk.LEFT)
+        tk.Checkbutton(g3_r2, text="Авто-Push", variable=self.auto_git_push_var, fg="#7ee787", **cb_st).pack(side=tk.LEFT, padx=(0, 4))
+        tk.Checkbutton(g3_r2, text="Авто-Pull", variable=self.auto_git_pull_var, fg="#9cdcfe", **cb_st).pack(side=tk.LEFT, padx=(0, 6))
+        self.github_btn = tk.Button(g3_r2, text="🐙 GitHub", bg="#30343e", fg="#ffffff", activebackground="#3e4350", command=self.open_github_settings_dialog, **bs)
+        self.github_btn.pack(side=tk.RIGHT)
+
+        # Блок 4: СБОРКА И ЗАПУСК
+        g4_r1, g4_r2 = make_ribbon_group("СБОРКА И ЗАПУСК", "#d29922")
+        tk.Button(g4_r1, text="🔨 Сборка", bg="#5c5218", fg="#fff3b0", activebackground="#756820", command=self.build_project, **bs).pack(side=tk.LEFT, padx=(0, 4))
+        tk.Button(g4_r1, text="▶️ Запуск", bg="#1e6f3d", fg="#ffffff", activebackground="#278f4f", command=self.run_project, **bs).pack(side=tk.LEFT, padx=(0, 4))
+        tk.Button(g4_r1, text="⏹ Стоп", bg="#8c2323", fg="#ffffff", activebackground="#b02c2c", command=self.stop_project, **bs).pack(side=tk.LEFT)
+        tk.Button(g4_r2, text="🔄 Обновить файлы", command=self.reload_project, **btn_sec, **bs).pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        # Блок 5: ИСТОРИЯ И ОТКАТ
+        g5_r1, g5_r2 = make_ribbon_group("ИСТОРИЯ", "#8b949e")
+        tk.Button(g5_r1, text="📜 Лог правок", bg="#6b4616", fg="white", activebackground="#85581c", command=self.open_changes_log_here, **bs).pack(side=tk.LEFT, padx=(0, 4))
+        tk.Button(g5_r1, text="↩️ Undo", bg="#6e3630", fg="#ffcccc", activebackground="#8a443c", command=self.undo_last_apply, **bs).pack(side=tk.LEFT)
+        tk.Button(g5_r2, text="↗️ Открыть в Windows", command=self.open_changes_log_external, **btn_sec, **bs).pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         # 2.5 ПАНЕЛЬ EF CORE МИГРАЦИЙ (видна только для C# проектов с DbContext)
         self.ef_bar = tk.Frame(self, bg="#1d242d", pady=5, padx=10)
@@ -817,8 +882,12 @@ class AIBridgeApp(tk.Tk):
         tk.Button(self.ef_bar, text="🗄️ Миграция + Update DB", bg="#1b6e78", fg="white", activebackground="#238c99", command=self.run_ef_migrate_and_update, **ef_bs).pack(side=tk.LEFT, padx=3)
         tk.Button(self.ef_bar, text="⬆️ Только Update DB", bg="#33557a", fg="white", activebackground="#416c9c", command=self.run_ef_update_only, **ef_bs).pack(side=tk.LEFT, padx=3)
 
-        # 3. ТРЕХКОЛОНОЧНАЯ ОБЛАСТЬ: [СЛЕВА ДЕРЕВО VS] | [ЦЕНТР КОД + ЛОГ СНИЗУ] | [СПРАВА ПОИСК ПО КЛАССАМ]
-        main_paned = tk.PanedWindow(self, orient=tk.HORIZONTAL, bg="#1e1e1e", sashwidth=5, bd=0)
+        # 3. КОНТЕЙНЕР РАБОЧЕЙ ОБЛАСТИ (ПЕРЕКЛЮЧЕНИЕ МЕЖДУ РЕДАКТОРОМ КОДА И GIT FORK VIEW)
+        self.workspace_container = tk.Frame(self, bg="#1e1e1e")
+        self.workspace_container.pack(fill=tk.BOTH, expand=True)
+
+        # ТРЕХКОЛОНОЧНАЯ ОБЛАСТЬ КОДА: [СЛЕВА ДЕРЕВО VS] | [ЦЕНТР КОД + ЛОГ СНИЗУ] | [СПРАВА ПОИСК ПО КЛАССАМ]
+        main_paned = tk.PanedWindow(self.workspace_container, orient=tk.HORIZONTAL, bg="#1e1e1e", sashwidth=5, bd=0)
         self.main_paned = main_paned
         main_paned.pack(fill=tk.BOTH, expand=True)
         main_paned.bind("<ButtonRelease-1>", lambda e: self.after(60, self._on_sash_dragged))
@@ -1019,6 +1088,9 @@ class AIBridgeApp(tk.Tk):
         self.search_tree.bind("<<TreeviewSelect>>", self.on_search_class_click)
 
         tk.Button(right_frame, text="📋 Копировать выбранный класс (для ИИ)", bg="#0e639c", fg="white", activebackground="#1177bb", relief=tk.FLAT, font=("Segoe UI", 9, "bold"), pady=7, command=self.copy_selected_search_class, cursor="hand2").pack(side=tk.BOTTOM, fill=tk.X, padx=8, pady=8)
+
+        # Встроенный Fork-интерфейс просмотра веток и графа коммитов
+        self._build_git_fork_view()
 
         # Статус-бар
         self.status_var = tk.StringVar(value="Готов к работе! Вводите слово в поиске справа, чтобы найти нужные классы.")
@@ -1388,6 +1460,8 @@ class AIBridgeApp(tk.Tk):
                     self.editor.tag_add("search_hit", f"{ln}.{col0 + m.start()}", f"{ln}.{col0 + m.end()}")
 
     def _open_file_in_editor(self, rel_path: str, target_line: int = 1, save_history: bool = True):
+        if self.active_view_mode != "code":
+            self.show_code_view()
         content = self.files_cache.get(rel_path)
         if content is None:
             abs_p = os.path.join(self.active_project, rel_path)
@@ -1745,7 +1819,7 @@ class AIBridgeApp(tk.Tk):
 
     def _on_sash_dragged(self):
         """Запоминаем ширину/высоту панелей ТОЛЬКО когда пользователь сам двигает разделитель."""
-        if not self._layout_restored or self.winfo_width() <= 500:
+        if self.active_view_mode != "code" or not self._layout_restored or self.winfo_width() <= 500:
             return
         try:
             total_w = self.main_paned.winfo_width()
@@ -1761,6 +1835,8 @@ class AIBridgeApp(tk.Tk):
             pass
 
     def _restore_sashes(self):
+        if self.active_view_mode != "code":
+            return
         self.update_idletasks()
         try:
             total_w = self.main_paned.winfo_width()
@@ -2269,11 +2345,16 @@ class AIBridgeApp(tk.Tk):
         self.file_diffs.clear()
         self.last_ai_commit_title = ""
         self.last_ai_commit_desc = ""
+        self._git_branch_filter = None
+        self._git_selected_sha = None
+        self._git_show_local_changes = False
         self.search_var.set("")
         self._update_git_pull_button_ui(conflicts=0, behind=0)
         self._save_config()
         self._render_project_tabs()
         self.reload_project()
+        if self.active_view_mode == "git":
+            self.refresh_git_fork_view()
         self.status_var.set(f"Активный проект: {proj_path}")
         self.after(400, lambda: self._git_sync_pull_async(is_auto=True, silent_auth=True))
 
@@ -2310,6 +2391,8 @@ class AIBridgeApp(tk.Tk):
             self.status_var.set(f"📋 Файл [{vals[0]}] + {mode_lbl} скопированы!")
 
     def show_cheatsheet_in_editor(self):
+        if self.active_view_mode != "code":
+            self.show_code_view()
         self.view_mode_lbl.config(text="🤖 Мини-шпаргалка для ИИ-агентов (только код)")
         self.editor.delete("1.0", tk.END)
         self.editor.insert(tk.END, AI_CHEATSHEET)
@@ -2319,6 +2402,8 @@ class AIBridgeApp(tk.Tk):
         self.status_var.set("📖 Шпаргалка (только код) скопирована в буфер!")
 
     def show_commit_cheatsheet_in_editor(self):
+        if self.active_view_mode != "code":
+            self.show_code_view()
         self.view_mode_lbl.config(text="📝 Шпаргалка для ИИ (Название коммита + 1–2 предложения + код)")
         self.editor.delete("1.0", tk.END)
         self.editor.insert(tk.END, AI_CHEATSHEET_COMMIT)
@@ -2329,6 +2414,8 @@ class AIBridgeApp(tk.Tk):
         self.status_var.set("📝 Шпаргалка с коммитом (COMMIT_TITLE + COMMIT_DESC) скопирована в буфер!")
 
     def show_and_copy_browser_script(self):
+        if self.active_view_mode != "code":
+            self.show_code_view()
         self.view_mode_lbl.config(text="🌐 Инструкция и JS-скрипт авто-отправки из браузера (скрипт уже скопирован в буфер!)")
         self.editor.delete("1.0", tk.END)
         self.editor.insert(tk.END, BROWSER_JS_GUIDE)
@@ -3139,7 +3226,7 @@ class AIBridgeApp(tk.Tk):
                         self.github_user = user_lbl
                         self.after(0, self._save_config)
 
-            btn_text = f"🐙 GitHub (@{user_lbl})" if (connected and user_lbl) else "🐙 GitHub (Войти)"
+            btn_text = f"🐙 @{user_lbl}" if (connected and user_lbl) else "🐙 Войти"
             self.after(0, lambda t=btn_text, c=connected: self._update_github_button_ui(t, c))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -3303,6 +3390,7 @@ class AIBridgeApp(tk.Tk):
                         self._update_git_pull_button_ui(conflicts=0, behind=0),
                         self.log_write(f"🚀 [GitHub] Успешно отправлено в origin/{br}!\n", "log_ok"),
                         self.status_var.set(f"🚀 [GitHub] Push в {br}: {t[:65]}"),
+                        self.active_view_mode == "git" and self.refresh_git_fork_view(),
                     ))
                 else:
                     low_err = out_p.lower()
@@ -3561,6 +3649,8 @@ class AIBridgeApp(tk.Tk):
                         tag_p = "⬇️ [АВТО-PULL]" if is_auto else "⬇️ [PULL]"
                         self.log_write(f"✅ {tag_p} {details}\n", "log_ok")
                         self.reload_project()
+                        if self.active_view_mode == "git":
+                            self.refresh_git_fork_view()
                         self.status_var.set(f"✅ {tag_p} {details}")
                         if is_auto:
                             self.bell()
@@ -4768,7 +4858,1098 @@ class AIBridgeApp(tk.Tk):
         with open(log_path, "w", encoding="utf-8") as f:
             f.write("\n".join(entry) + old)
 
+    # ================= ПРОСМОТР ВЕТОК, ГРАФА КОММИТОВ И DIFF (КАК В FORK) =================
+    def show_code_view(self):
+        if self.active_view_mode == "code":
+            return
+        self.active_view_mode = "code"
+        self.git_fork_frame.pack_forget()
+        self.main_paned.pack(fill=tk.BOTH, expand=True)
+        self.mode_code_btn.config(bg="#0e639c", fg="#ffffff")
+        self.mode_git_btn.config(bg="#22252c", fg="#b0b8c4")
+        self.ribbon_git_view_btn.config(bg="#4f3d8a", text="🌿 Ветки и Граф")
+        self.after(40, self._restore_sashes)
+
+    def show_git_fork_view(self):
+        if self.active_view_mode != "git":
+            self.active_view_mode = "git"
+            self.main_paned.pack_forget()
+            self.git_fork_frame.pack(fill=tk.BOTH, expand=True)
+            self.mode_code_btn.config(bg="#22252c", fg="#b0b8c4")
+            self.mode_git_btn.config(bg="#4f3d8a", fg="#ffffff")
+            self.ribbon_git_view_btn.config(bg="#684cb8", text="💻 Вернуться к коду")
+        self.refresh_git_fork_view()
+
+    def toggle_git_fork_view(self):
+        if self.active_view_mode == "git":
+            self.show_code_view()
+        else:
+            self.show_git_fork_view()
+
+    def _build_git_fork_view(self):
+        self.git_fork_frame = tk.Frame(self.workspace_container, bg="#191a1e")
+
+        # Верхняя панель Git-режима (как шапка Fork)
+        top_g = tk.Frame(self.git_fork_frame, bg="#22242a", padx=10, pady=6)
+        top_g.pack(side=tk.TOP, fill=tk.X)
+        tk.Frame(self.git_fork_frame, bg="#32353f", height=1).pack(side=tk.TOP, fill=tk.X)
+
+        self.git_view_title_var = tk.StringVar(value="🌿 Git Репозиторий")
+        tk.Label(top_g, textvariable=self.git_view_title_var, bg="#22242a", fg="#ffffff", font=("Segoe UI", 10, "bold")).pack(side=tk.LEFT, padx=(0, 12))
+
+        self.git_filter_badge = tk.Label(top_g, text="Все ветки", bg="#2f333d", fg="#9cdcfe", font=("Consolas", 8, "bold"), padx=8, pady=3)
+        self.git_filter_badge.pack(side=tk.LEFT, padx=(0, 10))
+
+        gbs = {"relief": tk.FLAT, "font": ("Segoe UI", 8, "bold"), "padx": 9, "pady": 4, "cursor": "hand2"}
+        tk.Button(top_g, text="🔄 Fetch & Обновить", bg="#2b5b84", fg="white", activebackground="#3773a6", command=lambda: self.refresh_git_fork_view(do_fetch=True), **gbs).pack(side=tk.LEFT, padx=3)
+        tk.Button(top_g, text="➕ Новая ветка", bg="#238636", fg="white", activebackground="#2ea043", command=lambda: self._git_create_branch_dialog(), **gbs).pack(side=tk.LEFT, padx=3)
+        tk.Button(top_g, text="🔀 Merge ветку", bg="#68217a", fg="white", activebackground="#823099", command=self._git_merge_selected_sidebar_branch, **gbs).pack(side=tk.LEFT, padx=3)
+        tk.Button(top_g, text="💻 К коду", bg="#30343e", fg="#e6edf3", activebackground="#3e4350", command=self.show_code_view, **gbs).pack(side=tk.RIGHT, padx=(6, 0))
+
+        # Поиск по коммитам справа в шапке
+        s_wrap = tk.Frame(top_g, bg="#22242a")
+        s_wrap.pack(side=tk.RIGHT, padx=6)
+        tk.Label(s_wrap, text="🔍", bg="#22242a", fg="#8b949e", font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(0, 3))
+        tk.Entry(
+            s_wrap, textvariable=self._git_search_var, bg="#2f323b", fg="#ffffff",
+            insertbackground="white", relief=tk.FLAT, font=("Segoe UI", 9), width=24
+        ).pack(side=tk.LEFT, ipady=3)
+        tk.Button(
+            s_wrap, text="✕", bg="#3a3e49", fg="#cccccc", relief=tk.FLAT,
+            font=("Segoe UI", 8), padx=6, pady=2, command=lambda: self._git_search_var.set(""), cursor="hand2"
+        ).pack(side=tk.LEFT, padx=(2, 0))
+        self._git_search_var.trace_add("write", lambda *_: self._schedule_git_graph_filter())
+
+        # 3-колоночный PanedWindow как в Fork: [Branches/Remotes] | [Commit Graph] | [Commit Details + Files + Diff]
+        git_paned = tk.PanedWindow(self.git_fork_frame, orient=tk.HORIZONTAL, bg="#191a1e", sashwidth=5, bd=0)
+        git_paned.pack(fill=tk.BOTH, expand=True)
+
+        # --- КОЛОНКА 1 (СЛЕВА): LOCAL CHANGES / ALL COMMITS / BRANCHES / REMOTES / TAGS ---
+        sb_frame = tk.Frame(git_paned, bg="#1d1e22")
+        git_paned.add(sb_frame, minsize=180, width=230, stretch="never")
+
+        sb_scroll = ttk.Scrollbar(sb_frame)
+        sb_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.git_sidebar_tree = ttk.Treeview(sb_frame, yscrollcommand=sb_scroll.set, show="tree")
+        self.git_sidebar_tree.pack(fill=tk.BOTH, expand=True)
+        sb_scroll.config(command=self.git_sidebar_tree.yview)
+
+        self.git_sidebar_tree.tag_configure("sec_hdr", foreground="#8b949e", font=("Segoe UI", 9, "bold"))
+        self.git_sidebar_tree.tag_configure("nav_item", foreground="#e6edf3", font=("Segoe UI", 9, "bold"))
+        self.git_sidebar_tree.tag_configure("dirty_nav", foreground="#ffb86c", font=("Segoe UI", 9, "bold"))
+        self.git_sidebar_tree.tag_configure("branch_head", foreground="#7ee787", font=("Consolas", 9, "bold"))
+        self.git_sidebar_tree.tag_configure("branch_local", foreground="#dcdcdc", font=("Consolas", 9))
+        self.git_sidebar_tree.tag_configure("branch_remote", foreground="#9cdcfe", font=("Consolas", 9))
+        self.git_sidebar_tree.tag_configure("tag_item", foreground="#e5c07b", font=("Consolas", 9))
+
+        self.git_sidebar_tree.bind("<<TreeviewSelect>>", self._on_git_sidebar_select)
+        self.git_sidebar_tree.bind("<Double-1>", self._on_git_sidebar_double_click)
+        self.git_sidebar_tree.bind("<Button-3>", self._on_git_sidebar_right_click)
+
+        # --- КОЛОНКА 2 (ЦЕНТР): ЦВЕТНОЙ ГРАФ КОММИТОВ НА CANVAS (КАК В FORK) ---
+        graph_frame = tk.Frame(git_paned, bg="#1b1c20")
+        git_paned.add(graph_frame, minsize=360, width=540, stretch="always")
+
+        g_sy = ttk.Scrollbar(graph_frame, orient=tk.VERTICAL)
+        g_sy.pack(side=tk.RIGHT, fill=tk.Y)
+        g_sx = ttk.Scrollbar(graph_frame, orient=tk.HORIZONTAL)
+        g_sx.pack(side=tk.BOTTOM, fill=tk.X)
+
+        self.git_graph_canvas = tk.Canvas(
+            graph_frame, bg="#1b1c20", highlightthickness=0, bd=0,
+            yscrollcommand=g_sy.set, xscrollcommand=g_sx.set
+        )
+        self.git_graph_canvas.pack(fill=tk.BOTH, expand=True)
+        g_sy.config(command=self.git_graph_canvas.yview)
+        g_sx.config(command=self.git_graph_canvas.xview)
+
+        self.git_graph_canvas.bind("<Button-1>", self._on_git_graph_click)
+        self.git_graph_canvas.bind("<Button-3>", self._on_git_graph_right_click)
+        self.git_graph_canvas.bind("<MouseWheel>", lambda e: self.git_graph_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units"))
+        self.git_graph_canvas.bind("<Configure>", self._on_git_graph_resize)
+
+        # --- КОЛОНКА 3 (СПРАВА): ДЕТАЛИ КОММИТА + СПИСОК ФАЙЛОВ + ЦВЕТНОЙ DIFF ---
+        right_paned = tk.PanedWindow(git_paned, orient=tk.VERTICAL, bg="#191a1e", sashwidth=5, bd=0)
+        git_paned.add(right_paned, minsize=340, width=560, stretch="always")
+
+        # Верх справа: Метаданные коммита (или панель Local Changes)
+        meta_wrap = tk.Frame(right_paned, bg="#22242a")
+        right_paned.add(meta_wrap, minsize=145, height=185, stretch="never")
+
+        self.git_commit_meta_frame = tk.Frame(meta_wrap, bg="#22242a", padx=12, pady=8)
+        self.git_commit_meta_frame.pack(fill=tk.BOTH, expand=True)
+
+        m_top = tk.Frame(self.git_commit_meta_frame, bg="#22242a")
+        m_top.pack(fill=tk.X, pady=(0, 6))
+        self.git_avatar_lbl = tk.Label(m_top, text="?", bg="#68217a", fg="white", font=("Segoe UI", 10, "bold"), width=3, pady=4)
+        self.git_avatar_lbl.pack(side=tk.LEFT, padx=(0, 8))
+
+        m_auth = tk.Frame(m_top, bg="#22242a")
+        m_auth.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.git_meta_author_var = tk.StringVar(value="Выберите коммит в графе")
+        self.git_meta_date_var = tk.StringVar(value="")
+        tk.Label(m_auth, textvariable=self.git_meta_author_var, bg="#22242a", fg="#ffffff", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill=tk.X)
+        tk.Label(m_auth, textvariable=self.git_meta_date_var, bg="#22242a", fg="#8b949e", font=("Segoe UI", 8), anchor="w").pack(fill=tk.X)
+
+        tk.Button(
+            m_top, text="📋 Diff для ИИ", bg="#30343e", fg="#e6edf3", activebackground="#3e4350",
+            relief=tk.FLAT, font=("Segoe UI", 8, "bold"), padx=8, pady=3,
+            command=self._copy_selected_commit_diff_for_ai, cursor="hand2"
+        ).pack(side=tk.RIGHT)
+
+        self.git_meta_info_var = tk.StringVar(value="")
+        tk.Label(self.git_commit_meta_frame, textvariable=self.git_meta_info_var, bg="#22242a", fg="#9cdcfe", font=("Consolas", 8), anchor="w").pack(fill=tk.X, pady=(0, 4))
+
+        self.git_parents_row = tk.Frame(self.git_commit_meta_frame, bg="#22242a")
+        self.git_parents_row.pack(fill=tk.X, pady=(0, 4))
+
+        self.git_meta_msg_box = tk.Text(
+            self.git_commit_meta_frame, height=3, bg="#1b1c20", fg="#e6edf3",
+            font=("Segoe UI", 9), relief=tk.FLAT, padx=8, pady=5, wrap=tk.WORD
+        )
+        self.git_meta_msg_box.pack(fill=tk.BOTH, expand=True)
+
+        # Панель действий для Local Changes (показывается вместо метаданных коммита)
+        self.git_local_bar_frame = tk.Frame(meta_wrap, bg="#22242a", padx=12, pady=10)
+        self.git_local_title_var = tk.StringVar(value="📝 Локальные изменения")
+        tk.Label(self.git_local_bar_frame, textvariable=self.git_local_title_var, bg="#22242a", fg="#ffb86c", font=("Segoe UI", 10, "bold"), anchor="w").pack(fill=tk.X, pady=(0, 8))
+        lb_row = tk.Frame(self.git_local_bar_frame, bg="#22242a")
+        lb_row.pack(fill=tk.X)
+        tk.Button(lb_row, text="🚀 Commit & Push", bg="#1f6f54", fg="white", activebackground="#29916e", command=self.open_manual_commit_dialog, **gbs).pack(side=tk.LEFT, padx=(0, 6))
+        tk.Button(lb_row, text="⚠️ Решить конфликты", bg="#b02c2c", fg="white", activebackground="#d43838", command=lambda: self.open_conflict_resolver_dialog(push_after=False), **gbs).pack(side=tk.LEFT, padx=(0, 6))
+        tk.Button(lb_row, text="↩️ Откатить выбранный файл", bg="#6e3630", fg="#ffcccc", activebackground="#8a443c", command=self._discard_selected_local_file, **gbs).pack(side=tk.LEFT)
+
+        # Середина справа: Список изменённых файлов
+        files_wrap = tk.Frame(right_paned, bg="#1e1f24")
+        right_paned.add(files_wrap, minsize=120, height=195, stretch="always")
+
+        self.git_files_hdr_var = tk.StringVar(value="📂 Изменённые файлы")
+        tk.Label(files_wrap, textvariable=self.git_files_hdr_var, bg="#282a31", fg="#dcdcdc", font=("Segoe UI", 8, "bold"), anchor="w", padx=10, pady=4).pack(fill=tk.X)
+
+        gf_sy = ttk.Scrollbar(files_wrap)
+        gf_sy.pack(side=tk.RIGHT, fill=tk.Y)
+        self.git_files_tree = ttk.Treeview(files_wrap, yscrollcommand=gf_sy.set, show="tree")
+        self.git_files_tree.pack(fill=tk.BOTH, expand=True)
+        gf_sy.config(command=self.git_files_tree.yview)
+
+        self.git_files_tree.tag_configure("st_M", foreground="#e5c07b", font=("Consolas", 9))
+        self.git_files_tree.tag_configure("st_A", foreground="#7ee787", font=("Consolas", 9))
+        self.git_files_tree.tag_configure("st_D", foreground="#f48771", font=("Consolas", 9))
+        self.git_files_tree.tag_configure("st_R", foreground="#9cdcfe", font=("Consolas", 9))
+        self.git_files_tree.tag_configure("st_U", foreground="#ff6b6b", font=("Consolas", 9, "bold"))
+
+        self.git_files_tree.bind("<<TreeviewSelect>>", self._on_git_file_select)
+        self.git_files_tree.bind("<Double-1>", self._on_git_file_double_click)
+
+        # Низ справа: Цветной Diff выбранного файла
+        diff_wrap = tk.Frame(right_paned, bg="#18191c")
+        right_paned.add(diff_wrap, minsize=160, height=280, stretch="always")
+
+        self.git_diff_hdr_var = tk.StringVar(value="🔍 Diff файла")
+        tk.Label(diff_wrap, textvariable=self.git_diff_hdr_var, bg="#282a31", fg="#9cdcfe", font=("Consolas", 8, "bold"), anchor="w", padx=10, pady=4).pack(fill=tk.X)
+
+        gd_sy = ttk.Scrollbar(diff_wrap)
+        gd_sy.pack(side=tk.RIGHT, fill=tk.Y)
+        gd_sx = ttk.Scrollbar(diff_wrap, orient=tk.HORIZONTAL)
+        gd_sx.pack(side=tk.BOTTOM, fill=tk.X)
+
+        self.git_diff_text = tk.Text(
+            diff_wrap, bg="#18191c", fg="#dcdcdc", font=("Consolas", 9),
+            relief=tk.FLAT, padx=8, pady=6, yscrollcommand=gd_sy.set, xscrollcommand=gd_sx.set, wrap=tk.NONE
+        )
+        self.git_diff_text.pack(fill=tk.BOTH, expand=True)
+        gd_sy.config(command=self.git_diff_text.yview)
+        gd_sx.config(command=self.git_diff_text.xview)
+
+        self.git_diff_text.tag_configure("d_add", background="#1e3a29", foreground="#7ee787")
+        self.git_diff_text.tag_configure("d_del", background="#442326", foreground="#ffa198")
+        self.git_diff_text.tag_configure("d_hunk", background="#1d2d44", foreground="#79c0ff", font=("Consolas", 9, "bold"))
+        self.git_diff_text.tag_configure("d_meta", foreground="#8b949e")
+
+    def _author_avatar_info(self, author: str) -> tuple[str, str]:
+        palette = ["#8e44ad", "#2980b9", "#16a085", "#d35400", "#c0392b", "#27ae60", "#2c6fbb", "#a86e20"]
+        clean = (author or "?").strip()
+        parts = [p for p in re.split(r'[\s._-]+', clean) if p]
+        if len(parts) >= 2:
+            init = (parts[0][0] + parts[1][0]).upper()
+        else:
+            init = clean[:2].upper() if clean else "?"
+        h = sum(ord(ch) for ch in clean) % len(palette)
+        return init, palette[h]
+
+    def _compute_git_graph_lanes(self, commits: list[dict]):
+        colors = ["#f0a030", "#56b6c2", "#c678dd", "#98c379", "#e06c75", "#61afef", "#d19a66", "#e5c07b"]
+        lanes: list[str | None] = []
+        lane_colors: dict[int, str] = {}
+        next_color = [0]
+
+        def get_col_color(col_idx: int) -> str:
+            if col_idx not in lane_colors:
+                lane_colors[col_idx] = colors[next_color[0] % len(colors)]
+                next_color[0] += 1
+            return lane_colors[col_idx]
+
+        for c in commits:
+            sha = c["sha"]
+            parents = c["parents"]
+            matching = [i for i, h in enumerate(lanes) if h == sha]
+            merge_in: list[tuple[int, str]] = []
+
+            if matching:
+                col = matching[0]
+                has_in = True
+                for extra_i in matching[1:]:
+                    merge_in.append((extra_i, get_col_color(extra_i)))
+                    lanes[extra_i] = None
+            else:
+                has_in = False
+                if None in lanes:
+                    col = lanes.index(None)
+                else:
+                    col = len(lanes)
+                    lanes.append(None)
+                lane_colors[col] = colors[next_color[0] % len(colors)]
+                next_color[0] += 1
+
+            my_color = get_col_color(col)
+            pass_cols = [(i, get_col_color(i)) for i, h in enumerate(lanes) if h is not None and i != col]
+            edges_down: list[tuple[int, int, str]] = []
+
+            if not parents:
+                lanes[col] = None
+            else:
+                p0 = parents[0]
+                if p0 in lanes and lanes.index(p0) != col:
+                    t_col = lanes.index(p0)
+                    lanes[col] = None
+                    edges_down.append((col, t_col, my_color))
+                else:
+                    lanes[col] = p0
+                    edges_down.append((col, col, my_color))
+
+                for p_ext in parents[1:]:
+                    if p_ext in lanes:
+                        t_col = lanes.index(p_ext)
+                        edges_down.append((col, t_col, get_col_color(t_col)))
+                    else:
+                        if None in lanes:
+                            n_col = lanes.index(None)
+                            lanes[n_col] = p_ext
+                        else:
+                            n_col = len(lanes)
+                            lanes.append(p_ext)
+                        lane_colors[n_col] = colors[next_color[0] % len(colors)]
+                        next_color[0] += 1
+                        edges_down.append((col, n_col, lane_colors[n_col]))
+
+            while lanes and lanes[-1] is None:
+                lanes.pop()
+
+            c["col"] = col
+            c["color"] = my_color
+            c["has_in"] = has_in
+            c["merge_in"] = merge_in
+            c["pass_cols"] = pass_cols
+            c["edges_down"] = edges_down
+            used_cols = [col] + [i for i, _ in pass_cols] + [i for i, _ in merge_in] + [t for _, t, _ in edges_down]
+            c["max_lane"] = (max(used_cols) + 1) if used_cols else 1
+
+    def refresh_git_fork_view(self, do_fetch: bool = False):
+        cwd = self.active_project
+        if not cwd or not os.path.isdir(cwd):
+            return
+        proj_name = os.path.basename(cwd.rstrip("/\\"))
+        self.git_view_title_var.set(f"⏳ Загрузка Git-истории ({proj_name})...")
+        branch_filter = self._git_branch_filter
+
+        def worker():
+            with self._git_lock:
+                rc, out = self._run_git(["rev-parse", "--is-inside-work-tree"], cwd=cwd, timeout=10)
+                if rc != 0 or out.strip().lower() != "true":
+                    self.after(0, lambda: self._render_git_not_a_repo(proj_name))
+                    return
+
+                if do_fetch:
+                    self._run_git(["fetch", "--all", "--prune"], cwd=cwd, use_auth=True, silent_auth=False, timeout=45)
+
+                rc_b, out_b = self._run_git(["branch", "--show-current"], cwd=cwd, timeout=10)
+                cur_branch = out_b.strip() if (rc_b == 0 and out_b.strip()) else "HEAD"
+
+                # Локальные ветки
+                local_branches = []
+                rc_lb, out_lb = self._run_git(
+                    ["for-each-ref", "--sort=-committerdate", "--format=%(HEAD)\x1f%(refname:short)\x1f%(objectname)\x1f%(upstream:track)", "refs/heads"],
+                    cwd=cwd, timeout=12,
+                )
+                if rc_lb == 0:
+                    for ln in out_lb.splitlines():
+                        parts = ln.split("\x1f")
+                        if len(parts) >= 3:
+                            local_branches.append({
+                                "is_head": parts[0].strip() == "*",
+                                "name": parts[1].strip(),
+                                "sha": parts[2].strip(),
+                                "track": parts[3].strip() if len(parts) > 3 else "",
+                            })
+
+                # Удалённые ветки
+                remote_branches = []
+                rc_rb, out_rb = self._run_git(
+                    ["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)\x1f%(objectname)", "refs/remotes"],
+                    cwd=cwd, timeout=12,
+                )
+                if rc_rb == 0:
+                    for ln in out_rb.splitlines():
+                        parts = ln.split("\x1f")
+                        if len(parts) >= 2 and not parts[0].endswith("/HEAD"):
+                            remote_branches.append({"name": parts[0].strip(), "sha": parts[1].strip()})
+
+                # Теги
+                tags = []
+                rc_tg, out_tg = self._run_git(
+                    ["for-each-ref", "--sort=-creatordate", "--count=25", "--format=%(refname:short)\x1f%(objectname)", "refs/tags"],
+                    cwd=cwd, timeout=10,
+                )
+                if rc_tg == 0:
+                    for ln in out_tg.splitlines():
+                        parts = ln.split("\x1f")
+                        if len(parts) >= 2:
+                            tags.append({"name": parts[0].strip(), "sha": parts[1].strip()})
+
+                # Локальные изменения
+                dirty_items = []
+                rc_st, out_st = self._run_git(["status", "--porcelain"], cwd=cwd, timeout=12)
+                if rc_st == 0:
+                    for ln in out_st.splitlines():
+                        if len(ln) >= 4:
+                            code = ln[:2]
+                            p = ln[3:].strip()
+                            if " -> " in p:
+                                p = p.split(" -> ", 1)[1].strip()
+                            if p.startswith('"') and p.endswith('"'):
+                                p = p[1:-1]
+                            dirty_items.append((code, p.replace("\\", "/")))
+
+                # Граф коммитов
+                log_args = ["log", "--date-order", "--max-count=220"]
+                if branch_filter:
+                    log_args.append(branch_filter)
+                else:
+                    log_args.append("--all")
+                log_args += ["--format=%H\x1f%h\x1f%P\x1f%an\x1f%ae\x1f%ad\x1f%D\x1f%s", "--date=format:%d.%m.%Y %H:%M"]
+
+                commits = []
+                rc_lg, out_lg = self._run_git(log_args, cwd=cwd, timeout=20)
+                if rc_lg == 0:
+                    for ln in out_lg.splitlines():
+                        parts = ln.split("\x1f")
+                        if len(parts) < 8:
+                            continue
+                        refs_raw = [r.strip() for r in parts[6].split(",") if r.strip()]
+                        is_head = any(r.startswith("HEAD ->") or r == "HEAD" for r in refs_raw)
+                        commits.append({
+                            "sha": parts[0],
+                            "short": parts[1],
+                            "parents": [p for p in parts[2].split() if p],
+                            "author": parts[3],
+                            "email": parts[4],
+                            "date": parts[5],
+                            "refs": refs_raw,
+                            "is_head": is_head,
+                            "subject": parts[7],
+                        })
+
+            self.after(0, lambda: self._populate_git_fork_ui(
+                proj_name, cur_branch, local_branches, remote_branches, tags, dirty_items, commits
+            ))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _render_git_not_a_repo(self, proj_name: str):
+        self.git_view_title_var.set(f"⚠️ {proj_name} — нет Git-репозитория")
+        self.git_sidebar_tree.delete(*self.git_sidebar_tree.get_children())
+        self.git_graph_canvas.delete("all")
+        self.git_graph_canvas.create_text(
+            260, 110,
+            text="В папке этого проекта ещё нет Git-репозитория.\nНажмите «🐙 GitHub» на ленте сверху, чтобы подключить Git и GitHub!",
+            fill="#dcdcaa", font=("Segoe UI", 10, "bold"), justify=tk.CENTER,
+        )
+        self.git_files_tree.delete(*self.git_files_tree.get_children())
+        self.git_diff_text.delete("1.0", tk.END)
+
+    def _populate_git_fork_ui(self, proj_name, cur_branch, local_branches, remote_branches, tags, dirty_items, commits):
+        self._git_current_branch = cur_branch
+        self._git_commits_data = commits
+        self._git_dirty_items = dirty_items
+        self._git_branch_tips = {b["name"]: b["sha"] for b in local_branches}
+        for rb in remote_branches:
+            self._git_branch_tips[rb["name"]] = rb["sha"]
+        for tg in tags:
+            self._git_branch_tips[tg["name"]] = tg["sha"]
+
+        self.git_view_title_var.set(f"📁 {proj_name}   •   🌿 {cur_branch}")
+        if self._git_branch_filter:
+            self.git_filter_badge.config(text=f"Ветка: {self._git_branch_filter}", fg="#7ee787")
+        else:
+            self.git_filter_badge.config(text=f"Все ветки ({len(commits)} комм.)", fg="#9cdcfe")
+
+        # Заполняем левое дерево веток (как в Fork)
+        self.git_sidebar_tree.delete(*self.git_sidebar_tree.get_children())
+        lc_lbl = f"📝 Local Changes ({len(dirty_items)})" if dirty_items else "📝 Local Changes"
+        self.git_sidebar_tree.insert("", tk.END, iid="nav:local", text=lc_lbl, tags=("dirty_nav" if dirty_items else "nav_item",))
+        self.git_sidebar_tree.insert("", tk.END, iid="nav:all", text=f"🌐 All Commits ({len(commits)})", tags=("nav_item",))
+
+        br_root = self.git_sidebar_tree.insert("", tk.END, iid="sec:branches", text="Branches", open=True, tags=("sec_hdr",))
+        for b in local_branches:
+            tr = f" {b['track']}" if b["track"] else ""
+            lbl = f"✓ {b['name']}{tr}" if b["is_head"] else f"🌿 {b['name']}{tr}"
+            self.git_sidebar_tree.insert(
+                br_root, tk.END, iid=f"local:{b['name']}", text=lbl,
+                values=("local", b["name"], b["sha"]),
+                tags=("branch_head" if b["is_head"] else "branch_local",),
+            )
+
+        rem_root = self.git_sidebar_tree.insert("", tk.END, iid="sec:remotes", text="Remotes", open=True, tags=("sec_hdr",))
+        for rb in remote_branches:
+            self.git_sidebar_tree.insert(
+                rem_root, tk.END, iid=f"remote:{rb['name']}", text=f"☁️ {rb['name']}",
+                values=("remote", rb["name"], rb["sha"]),
+                tags=("branch_remote",),
+            )
+
+        if tags:
+            tg_root = self.git_sidebar_tree.insert("", tk.END, iid="sec:tags", text="Tags", open=False, tags=("sec_hdr",))
+            for tg in tags:
+                self.git_sidebar_tree.insert(
+                    tg_root, tk.END, iid=f"tag:{tg['name']}", text=f"🏷️ {tg['name']}",
+                    values=("tag", tg["name"], tg["sha"]),
+                    tags=("tag_item",),
+                )
+
+        self._draw_git_graph_canvas()
+
+        if self._git_show_local_changes:
+            self._show_git_local_changes_panel()
+        elif self._git_filtered_commits:
+            target_idx = 0
+            if self._git_selected_sha:
+                for i, c in enumerate(self._git_filtered_commits):
+                    if c["sha"] == self._git_selected_sha:
+                        target_idx = i
+                        break
+            self._select_git_commit_row(target_idx)
+
+    def _schedule_git_graph_filter(self):
+        if self._git_search_after_id:
+            self.after_cancel(self._git_search_after_id)
+        self._git_search_after_id = self.after(180, self._draw_git_graph_canvas)
+
+    def _on_git_graph_resize(self, event):
+        if self.active_view_mode != "git" or not self._git_filtered_commits:
+            return
+        if self._git_canvas_resize_id:
+            self.after_cancel(self._git_canvas_resize_id)
+        self._git_canvas_resize_id = self.after(120, self._draw_git_graph_canvas)
+
+    def _draw_git_graph_canvas(self):
+        q = self._git_search_var.get().strip().casefold()
+        if q:
+            commits = [
+                dict(c) for c in self._git_commits_data
+                if q in c["subject"].casefold()
+                or q in c["author"].casefold()
+                or q in c["short"].casefold()
+                or q in c["sha"].casefold()
+                or any(q in r.casefold() for r in c["refs"])
+            ]
+        else:
+            commits = [dict(c) for c in self._git_commits_data]
+
+        self._git_filtered_commits = commits
+        self._compute_git_graph_lanes(commits)
+
+        cv = self.git_graph_canvas
+        cv.delete("all")
+        self._git_sel_rect_id = None
+
+        if not commits:
+            cv.create_text(220, 80, text="Коммиты не найдены.", fill="#8b949e", font=("Segoe UI", 10))
+            cv.configure(scrollregion=(0, 0, 440, 200))
+            return
+
+        ROW_H = 44
+        LANE_W = 16
+        LEFT_PAD = 14
+        max_lanes = max((c["max_lane"] for c in commits), default=1)
+        graph_w = LEFT_PAD + max(max_lanes, 2) * LANE_W + 10
+        canvas_w = max(cv.winfo_width(), graph_w + 460)
+        total_h = len(commits) * ROW_H + 12
+        cv.configure(scrollregion=(0, 0, canvas_w, total_h))
+
+        # Зебра-фон строк
+        for idx in range(len(commits)):
+            y0 = idx * ROW_H
+            bg_c = "#1e2026" if idx % 2 == 0 else "#191b20"
+            cv.create_rectangle(0, y0, canvas_w, y0 + ROW_H, fill=bg_c, outline="")
+
+        # Прямоугольник выделения активного коммита (перемещается мгновенно)
+        self._git_sel_rect_id = cv.create_rectangle(-10, -10, -10, -10, fill="#243b55", outline="#3c6ea8", width=1)
+
+        def lane_x(col_idx: int) -> int:
+            return LEFT_PAD + col_idx * LANE_W
+
+        for idx, c in enumerate(commits):
+            y0 = idx * ROW_H
+            y1 = y0 + ROW_H
+            ym = y0 + ROW_H // 2
+            cx = lane_x(c["col"])
+
+            # 1. Проходящие мимо вертикальные ветки
+            for p_col, p_color in c["pass_cols"]:
+                px = lane_x(p_col)
+                cv.create_line(px, y0, px, y1, fill=p_color, width=2)
+
+            # 2. Входящие в этот коммит линии сверху
+            if c["has_in"]:
+                cv.create_line(cx, y0, cx, ym, fill=c["color"], width=2)
+            for m_col, m_color in c["merge_in"]:
+                mx = lane_x(m_col)
+                cv.create_line(mx, y0, mx, y0 + 12, cx, ym - 10, cx, ym, fill=m_color, width=2, smooth=True)
+
+            # 3. Исходящие к родителям линии вниз (прямые и кривые merge)
+            for f_col, t_col, e_color in c["edges_down"]:
+                fx, tx = lane_x(f_col), lane_x(t_col)
+                if f_col == t_col:
+                    cv.create_line(fx, ym, tx, y1, fill=e_color, width=2)
+                else:
+                    cv.create_line(fx, ym, fx, ym + 12, tx, y1 - 10, tx, y1, fill=e_color, width=2, smooth=True)
+
+            # 4. Точка коммита (для HEAD — крупнее с золотистым кольцом)
+            if c["is_head"]:
+                cv.create_oval(cx - 6, ym - 6, cx + 6, ym + 6, fill=c["color"], outline="#ffffff", width=2)
+            else:
+                cv.create_oval(cx - 4.5, ym - 4.5, cx + 4.5, ym + 4.5, fill=c["color"], outline="#191b20", width=1.5)
+
+            # 5. Верхняя строка: бейджи веток (как в Fork!) + заголовок коммита + дата справа
+            cur_x = graph_w
+            date_x = canvas_w - 10
+            cv.create_text(date_x, y0 + 13, text=c["date"], fill="#8b949e", font=("Segoe UI", 8), anchor="e")
+
+            for ref_txt in c["refs"][:3]:
+                if ref_txt.startswith("HEAD -> "):
+                    disp = "✓ " + ref_txt[8:]
+                    bg_b, bd_b, fg_b = "#264628", "#6cc644", "#b7f5b0"
+                elif ref_txt.startswith("tag: "):
+                    disp = "🏷 " + ref_txt[5:]
+                    bg_b, bd_b, fg_b = "#4a3b1c", "#d29922", "#ffe08a"
+                elif "/" in ref_txt:
+                    disp = ref_txt
+                    bg_b, bd_b, fg_b = "#282c36", "#5c6678", "#b0c4de"
+                else:
+                    disp = ref_txt
+                    bg_b, bd_b, fg_b = "#1e3754", "#4ea1ff", "#cce4ff"
+
+                pill_w = max(36, len(disp) * 7 + 12)
+                if cur_x + pill_w < date_x - 110:
+                    cv.create_rectangle(cur_x, y0 + 4, cur_x + pill_w, y0 + 21, fill=bg_b, outline=bd_b, width=1)
+                    cv.create_text(cur_x + 6, y0 + 13, text=disp, fill=fg_b, font=("Consolas", 8, "bold"), anchor="w")
+                    cur_x += pill_w + 5
+
+            avail_chars = max(14, int((date_x - 95 - cur_x) / 7.2))
+            subj = c["subject"] if len(c["subject"]) <= avail_chars else (c["subject"][:avail_chars - 1] + "…")
+            cv.create_text(cur_x, y0 + 13, text=subj, fill="#e6edf3", font=("Segoe UI", 9, "bold"), anchor="w")
+
+            # 6. Нижняя строка: цветной аватар автора + автор + короткий SHA
+            init, av_col = self._author_avatar_info(c["author"])
+            ax = graph_w
+            cv.create_rectangle(ax, y0 + 24, ax + 18, y0 + 39, fill=av_col, outline="")
+            cv.create_text(ax + 9, y0 + 31, text=init, fill="#ffffff", font=("Segoe UI", 7, "bold"))
+            cv.create_text(ax + 24, y0 + 31, text=c["author"], fill="#9cdcfe", font=("Segoe UI", 8), anchor="w")
+            sha_x = ax + 24 + min(len(c["author"]), 24) * 6.5 + 14
+            cv.create_text(sha_x, y0 + 31, text=c["short"], fill="#7d8590", font=("Consolas", 8), anchor="w")
+
+        # Восстанавливаем подсветку выбранного коммита
+        if self._git_selected_sha:
+            for idx, c in enumerate(commits):
+                if c["sha"] == self._git_selected_sha:
+                    y0 = idx * ROW_H
+                    cv.coords(self._git_sel_rect_id, 0, y0, canvas_w, y0 + ROW_H)
+                    break
+
+    def _select_git_commit_row(self, row_idx: int, scroll_to: bool = False):
+        if row_idx < 0 or row_idx >= len(self._git_filtered_commits):
+            return
+        self._git_show_local_changes = False
+        c = self._git_filtered_commits[row_idx]
+        self._git_selected_sha = c["sha"]
+
+        ROW_H = 44
+        cv = self.git_graph_canvas
+        if self._git_sel_rect_id:
+            sr = cv.cget("scrollregion").split()
+            w = float(sr[2]) if len(sr) == 4 else max(cv.winfo_width(), 540)
+            y0 = row_idx * ROW_H
+            cv.coords(self._git_sel_rect_id, 0, y0, w, y0 + ROW_H)
+            if scroll_to and self._git_filtered_commits:
+                cv.yview_moveto(max(0.0, (row_idx - 3) / max(len(self._git_filtered_commits), 1)))
+
+        self._load_commit_details_async(c)
+
+    def _on_git_graph_click(self, event):
+        if not self._git_filtered_commits:
+            return
+        y = self.git_graph_canvas.canvasy(event.y)
+        row_idx = int(y // 44)
+        if 0 <= row_idx < len(self._git_filtered_commits):
+            self._select_git_commit_row(row_idx)
+
+    def _on_git_graph_right_click(self, event):
+        if not self._git_filtered_commits:
+            return
+        y = self.git_graph_canvas.canvasy(event.y)
+        row_idx = int(y // 44)
+        if not (0 <= row_idx < len(self._git_filtered_commits)):
+            return
+        self._select_git_commit_row(row_idx)
+        c = self._git_filtered_commits[row_idx]
+
+        menu = tk.Menu(self, tearoff=0, bg="#2d2d30", fg="white", activebackground="#0e639c")
+        menu.add_command(label=f"🌿 Создать ветку от {c['short']}", command=lambda sha=c["sha"]: self._git_create_branch_dialog(start_point=sha))
+        menu.add_command(label=f"🍒 Cherry-pick ({c['short']})", command=lambda sha=c["sha"]: self._git_cherry_pick_commit(sha))
+        menu.add_separator()
+        menu.add_command(label=f"📋 Копировать SHA ({c['short']})", command=lambda sha=c["sha"]: (self.set_clipboard(sha), self.status_var.set(f"📋 Скопирован SHA: {sha}")))
+        menu.add_command(label="📋 Копировать Diff коммита (для ИИ)", command=self._copy_selected_commit_diff_for_ai)
+        menu.post(event.x_root, event.y_root)
+
+    def _load_commit_details_async(self, commit: dict):
+        cwd = self.active_project
+        if not cwd:
+            return
+        sha = commit["sha"]
+
+        self.git_local_bar_frame.pack_forget()
+        if not self.git_commit_meta_frame.winfo_ismapped():
+            self.git_commit_meta_frame.pack(fill=tk.BOTH, expand=True)
+
+        init, av_col = self._author_avatar_info(commit["author"])
+        self.git_avatar_lbl.config(text=init, bg=av_col)
+        self.git_meta_author_var.set(f"{commit['author']}   <{commit['email']}>")
+        self.git_meta_date_var.set(commit["date"])
+        refs_str = f"REFS: {', '.join(commit['refs'])}   |   " if commit["refs"] else ""
+        self.git_meta_info_var.set(f"{refs_str}SHA: {sha}")
+
+        for w in self.git_parents_row.winfo_children():
+            w.destroy()
+        if commit["parents"]:
+            tk.Label(self.git_parents_row, text="PARENTS:", bg="#22242a", fg="#8b949e", font=("Consolas", 8, "bold")).pack(side=tk.LEFT, padx=(0, 6))
+            for p_sha in commit["parents"]:
+                tk.Button(
+                    self.git_parents_row, text=p_sha[:7], bg="#2e3442", fg="#79c0ff",
+                    activebackground="#3b4457", relief=tk.FLAT, font=("Consolas", 8, "bold"),
+                    padx=6, pady=1, cursor="hand2",
+                    command=lambda ps=p_sha: self._jump_to_commit_sha(ps),
+                ).pack(side=tk.LEFT, padx=(0, 4))
+
+        def worker():
+            rc_m, out_m = self._run_git(["show", "-s", "--format=%B", sha], cwd=cwd, timeout=10)
+            full_msg = out_m.strip() if rc_m == 0 else commit["subject"]
+
+            rc_f, out_f = self._run_git(["diff-tree", "--no-commit-id", "--name-status", "-r", "--root", sha], cwd=cwd, timeout=15)
+            files = []
+            if rc_f == 0:
+                for ln in out_f.splitlines():
+                    parts = ln.split("\t")
+                    if len(parts) >= 2:
+                        st_code = parts[0].strip()
+                        fpath = parts[-1].strip().replace("\\", "/")
+                        files.append((st_code, fpath))
+
+            self.after(0, lambda: self._populate_commit_details_ui(sha, full_msg, files))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _populate_commit_details_ui(self, sha: str, full_msg: str, files: list[tuple[str, str]]):
+        if self._git_selected_sha != sha or self._git_show_local_changes:
+            return
+        self.git_meta_msg_box.config(state=tk.NORMAL)
+        self.git_meta_msg_box.delete("1.0", tk.END)
+        self.git_meta_msg_box.insert("1.0", full_msg)
+        self.git_meta_msg_box.config(state=tk.DISABLED)
+
+        self.git_files_hdr_var.set(f"📂 Изменённые файлы в коммите ({len(files)} шт.)")
+        self.git_files_tree.delete(*self.git_files_tree.get_children())
+        badge_map = {"M": "M", "A": "+", "D": "-", "R": "R", "C": "C"}
+        for st_code, fpath in files:
+            k = st_code[0] if st_code else "M"
+            icon = badge_map.get(k, k)
+            tag = f"st_{k}" if k in ("M", "A", "D", "R") else "st_M"
+            self.git_files_tree.insert("", tk.END, text=f"[{icon}]  {fpath}", values=("commit", sha, fpath, st_code), tags=(tag,))
+
+        children = self.git_files_tree.get_children()
+        if children:
+            self.git_files_tree.selection_set(children[0])
+            self._load_git_file_diff_async("commit", sha, files[0][1], files[0][0])
+        else:
+            self.git_diff_hdr_var.set("🔍 Нет изменённых файлов")
+            self.git_diff_text.delete("1.0", tk.END)
+
+    def _show_git_local_changes_panel(self):
+        self._git_show_local_changes = True
+        self.git_commit_meta_frame.pack_forget()
+        if not self.git_local_bar_frame.winfo_ismapped():
+            self.git_local_bar_frame.pack(fill=tk.BOTH, expand=True)
+
+        dirty = getattr(self, "_git_dirty_items", [])
+        self.git_local_title_var.set(f"📝 Локальные изменения в ветке {self._git_current_branch} ({len(dirty)} файл.)")
+        self.git_files_hdr_var.set(f"📂 Изменённые локальные файлы ({len(dirty)} шт.)")
+        self.git_files_tree.delete(*self.git_files_tree.get_children())
+
+        for code, fpath in dirty:
+            c_strip = code.strip()
+            if code in ("UU", "AA", "DU", "UD", "DD", "AU", "UA"):
+                icon, tag = "!", "st_U"
+            elif "?" in code or "A" in code:
+                icon, tag = "+", "st_A"
+            elif "D" in code:
+                icon, tag = "-", "st_D"
+            else:
+                icon, tag = "M", "st_M"
+            self.git_files_tree.insert("", tk.END, text=f"[{icon} {c_strip or code}]  {fpath}", values=("local", "", fpath, code), tags=(tag,))
+
+        children = self.git_files_tree.get_children()
+        if children:
+            self.git_files_tree.selection_set(children[0])
+            self._load_git_file_diff_async("local", "", dirty[0][1], dirty[0][0])
+        else:
+            self.git_diff_hdr_var.set("🔍 Локальных изменений нет — рабочее дерево чистое!")
+            self.git_diff_text.delete("1.0", tk.END)
+            self.git_diff_text.insert("1.0", "✅ Все файлы совпадают с последним коммитом.")
+
+    def _on_git_file_select(self, event):
+        sel = self.git_files_tree.selection()
+        if not sel:
+            return
+        vals = self.git_files_tree.item(sel[0], "values")
+        if vals and len(vals) >= 4:
+            self._load_git_file_diff_async(vals[0], vals[1], vals[2], vals[3])
+
+    def _on_git_file_double_click(self, event):
+        sel = self.git_files_tree.selection()
+        if not sel:
+            return
+        vals = self.git_files_tree.item(sel[0], "values")
+        if vals and len(vals) >= 3:
+            self._open_file_in_editor(vals[2], target_line=1)
+
+    def _load_git_file_diff_async(self, mode: str, sha: str, fpath: str, st_code: str):
+        cwd = self.active_project
+        if not cwd:
+            return
+        self.git_diff_hdr_var.set(f"🔍 Diff: {fpath}")
+
+        def worker():
+            if mode == "commit":
+                rc, out = self._run_git(["show", "--format=", "--patch", sha, "--", fpath], cwd=cwd, timeout=15)
+                diff_txt = out if rc == 0 else f"Не удалось получить diff:\n{out}"
+            else:
+                if "?" in st_code:
+                    abs_p = os.path.join(cwd, fpath)
+                    try:
+                        with open(abs_p, "r", encoding="utf-8", errors="replace") as f:
+                            lines = f.read().replace("\r\n", "\n").split("\n")
+                        diff_txt = f"+++ Новый неотслеживаемый файл: {fpath}\n" + "\n".join(f"+{l}" for l in lines[:400])
+                    except Exception as ex:
+                        diff_txt = str(ex)
+                else:
+                    rc, out = self._run_git(["diff", "HEAD", "--", fpath], cwd=cwd, timeout=15)
+                    if rc != 0 or not out.strip():
+                        rc, out = self._run_git(["diff", "--", fpath], cwd=cwd, timeout=15)
+                    diff_txt = out if out.strip() else "(бинарный файл или нет текстовых отличий)"
+
+            self.after(0, lambda t=diff_txt: self._render_git_diff_text(t))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _render_git_diff_text(self, diff_txt: str):
+        self.git_diff_text.delete("1.0", tk.END)
+        for ln in diff_txt.replace("\r\n", "\n").split("\n"):
+            if ln.startswith("+++") or ln.startswith("---") or ln.startswith(("diff --git", "index ", "new file", "deleted file")):
+                self.git_diff_text.insert(tk.END, ln + "\n", "d_meta")
+            elif ln.startswith("@@"):
+                self.git_diff_text.insert(tk.END, ln + "\n", "d_hunk")
+            elif ln.startswith("+"):
+                self.git_diff_text.insert(tk.END, ln + "\n", "d_add")
+            elif ln.startswith("-"):
+                self.git_diff_text.insert(tk.END, ln + "\n", "d_del")
+            else:
+                self.git_diff_text.insert(tk.END, ln + "\n")
+
+    def _jump_to_commit_sha(self, target_sha: str):
+        for i, c in enumerate(self._git_filtered_commits):
+            if c["sha"] == target_sha or c["sha"].startswith(target_sha):
+                self._select_git_commit_row(i, scroll_to=True)
+                return
+        self.status_var.set(f"ℹ️ Коммит {target_sha[:7]} за пределами текущего фильтра.")
+
+    def _on_git_sidebar_select(self, event):
+        sel = self.git_sidebar_tree.selection()
+        if not sel:
+            return
+        iid = sel[0]
+        if iid == "nav:local":
+            self._show_git_local_changes_panel()
+        elif iid == "nav:all":
+            self._git_show_local_changes = False
+            if self._git_branch_filter is not None:
+                self._git_branch_filter = None
+                self.refresh_git_fork_view()
+            elif self._git_filtered_commits:
+                self._select_git_commit_row(0, scroll_to=True)
+        else:
+            vals = self.git_sidebar_tree.item(iid, "values")
+            if vals and len(vals) >= 3:
+                self._git_show_local_changes = False
+                self._jump_to_commit_sha(vals[2])
+
+    def _on_git_sidebar_double_click(self, event):
+        sel = self.git_sidebar_tree.selection()
+        if not sel:
+            return
+        vals = self.git_sidebar_tree.item(sel[0], "values")
+        if not vals or len(vals) < 2:
+            return
+        kind, bname = vals[0], vals[1]
+        if kind == "local" and bname != self._git_current_branch:
+            self._git_checkout_branch(bname, is_remote=False)
+        elif kind == "remote":
+            self._git_checkout_branch(bname, is_remote=True)
+
+    def _on_git_sidebar_right_click(self, event):
+        row = self.git_sidebar_tree.identify_row(event.y)
+        if not row:
+            return
+        self.git_sidebar_tree.selection_set(row)
+        vals = self.git_sidebar_tree.item(row, "values")
+        if not vals or len(vals) < 2:
+            return
+        kind, bname = vals[0], vals[1]
+
+        menu = tk.Menu(self, tearoff=0, bg="#2d2d30", fg="white", activebackground="#0e639c")
+        if kind == "local":
+            if bname != self._git_current_branch:
+                menu.add_command(label=f"✓ Переключиться на «{bname}» (Checkout)", command=lambda b=bname: self._git_checkout_branch(b, is_remote=False))
+                menu.add_command(label=f"🔀 Влить «{bname}» в «{self._git_current_branch}» (Merge)", command=lambda b=bname: self._git_merge_branch(b))
+            menu.add_command(label=f"🔍 Показать только ветку «{bname}»", command=lambda b=bname: self._set_git_branch_filter(b))
+            menu.add_command(label=f"➕ Новая ветка от «{bname}»", command=lambda b=bname: self._git_create_branch_dialog(start_point=b))
+            menu.add_command(label=f"🚀 Push «{bname}» на GitHub", command=lambda b=bname: self._git_push_branch_async(b))
+            if bname != self._git_current_branch:
+                menu.add_separator()
+                menu.add_command(label=f"🗑️ Удалить ветку «{bname}»", command=lambda b=bname: self._git_delete_branch(b))
+        elif kind == "remote":
+            menu.add_command(label=f"🌿 Checkout «{bname}» как локальную ветку", command=lambda b=bname: self._git_checkout_branch(b, is_remote=True))
+            menu.add_command(label=f"🔀 Влить «{bname}» в «{self._git_current_branch}» (Merge)", command=lambda b=bname: self._git_merge_branch(b))
+            menu.add_command(label=f"🔍 Показать только «{bname}»", command=lambda b=bname: self._set_git_branch_filter(b))
+        elif kind == "tag":
+            menu.add_command(label=f"🌿 Создать ветку от тега «{bname}»", command=lambda b=bname: self._git_create_branch_dialog(start_point=b))
+        menu.post(event.x_root, event.y_root)
+
+    def _set_git_branch_filter(self, branch_name: str | None):
+        self._git_branch_filter = branch_name
+        self._git_show_local_changes = False
+        self.refresh_git_fork_view()
+
+    def _git_create_branch_dialog(self, start_point: str | None = None):
+        cwd = self.active_project
+        if not cwd:
+            return
+        win = tk.Toplevel(self)
+        win.title("🌿 Новая ветка Git")
+        win.geometry("440x210")
+        win.configure(bg="#1e1e1e")
+        win.transient(self)
+        win.grab_set()
+
+        base_lbl = start_point[:12] if start_point else self._git_current_branch
+        tk.Label(win, text=f"🌿 Создать ветку от: {base_lbl}", bg="#252526", fg="#4ec9b0", font=("Segoe UI", 9, "bold"), anchor="w", padx=12, pady=8).pack(fill=tk.X)
+        body = tk.Frame(win, bg="#1e1e1e", padx=14, pady=12)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        tk.Label(body, text="Название новой ветки (например feature/catalog):", bg="#1e1e1e", fg="#dcdcdc", font=("Segoe UI", 9), anchor="w").pack(fill=tk.X)
+        name_var = tk.StringVar()
+        ent = tk.Entry(body, textvariable=name_var, bg="#2d2d30", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Consolas", 10))
+        ent.pack(fill=tk.X, ipady=5, pady=(4, 8))
+        ent.focus_set()
+
+        checkout_var = tk.BooleanVar(value=True)
+        tk.Checkbutton(body, text="Сразу переключиться на новую ветку (checkout)", variable=checkout_var, bg="#1e1e1e", fg="#7ee787", selectcolor="#16181d", activebackground="#1e1e1e", font=("Segoe UI", 9)).pack(anchor="w", pady=(0, 10))
+
+        def create_now(event=None):
+            raw = re.sub(r'\s+', '-', name_var.get().strip())
+            if not raw:
+                messagebox.showwarning("Пустое имя", "Введите название ветки!", parent=win)
+                return
+            args = (["checkout", "-b", raw] if checkout_var.get() else ["branch", raw]) + ([start_point] if start_point else [])
+            rc, out = self._run_git(args, cwd=cwd, timeout=20)
+            if rc != 0:
+                messagebox.showerror("Ошибка создания ветки", out, parent=win)
+                return
+            win.destroy()
+            self.log_write(f"🌿 [Git] Создана ветка «{raw}»" + (" (переключено)\n" if checkout_var.get() else "\n"), "log_ok")
+            self.reload_project()
+            self.refresh_git_fork_view()
+
+        row_b = tk.Frame(body, bg="#1e1e1e")
+        row_b.pack(fill=tk.X)
+        tk.Button(row_b, text="✅ Создать ветку", bg="#238636", fg="white", activebackground="#2ea043", relief=tk.FLAT, font=("Segoe UI", 9, "bold"), padx=12, pady=5, command=create_now, cursor="hand2").pack(side=tk.LEFT)
+        tk.Button(row_b, text="Отмена", bg="#333337", fg="#cccccc", relief=tk.FLAT, font=("Segoe UI", 9), padx=12, pady=5, command=win.destroy, cursor="hand2").pack(side=tk.RIGHT)
+        ent.bind("<Return>", create_now)
+
+    def _git_checkout_branch(self, branch_name: str, is_remote: bool = False):
+        cwd = self.active_project
+        if not cwd:
+            return
+        if is_remote and "/" in branch_name:
+            local_n = branch_name.split("/", 1)[1]
+            rc_ex, _ = self._run_git(["show-ref", "--verify", f"refs/heads/{local_n}"], cwd=cwd, timeout=8)
+            args = ["checkout", local_n] if rc_ex == 0 else ["checkout", "-b", local_n, "--track", branch_name]
+        else:
+            args = ["checkout", branch_name]
+
+        rc, out = self._run_git(args, cwd=cwd, timeout=25)
+        if rc != 0:
+            messagebox.showerror("Не удалось переключить ветку", out)
+            self.log_write(f"❌ [Git Checkout] {out.strip()}\n", "log_err")
+            return
+        self.log_write(f"✓ [Git] Переключено на ветку «{branch_name}»\n", "log_ok")
+        self.reload_project()
+        self.refresh_git_fork_view()
+
+    def _git_merge_selected_sidebar_branch(self):
+        sel = self.git_sidebar_tree.selection()
+        if sel:
+            vals = self.git_sidebar_tree.item(sel[0], "values")
+            if vals and vals[0] in ("local", "remote") and vals[1] != self._git_current_branch:
+                self._git_merge_branch(vals[1])
+                return
+        messagebox.showinfo("Выбор ветки", "Сначала выберите в списке слева ветку (не текущую), которую хотите влить в текущую ветку.")
+
+    def _git_merge_branch(self, branch_name: str):
+        cwd = self.active_project
+        if not cwd:
+            return
+        if not messagebox.askyesno("Слияние веток (Merge)", f"Влить ветку «{branch_name}» в текущую ветку «{self._git_current_branch}»?"):
+            return
+        id_args = self._build_git_identity_args(cwd)
+        rc, out = self._run_git(id_args + ["merge", "--no-edit", branch_name], cwd=cwd, timeout=30, extra_env={"GIT_EDITOR": "true"})
+        conflicts = self._get_conflicted_files(cwd)
+        if conflicts:
+            self._update_git_pull_button_ui(conflicts=len(conflicts), behind=0)
+            self.log_write(f"⚠️ [Git Merge] Конфликты при слиянии «{branch_name}» ({len(conflicts)} файл.)!\n", "log_err")
+            self.open_conflict_resolver_dialog(push_after=False)
+            return
+        if rc != 0:
+            messagebox.showerror("Ошибка Merge", out)
+            return
+        self.log_write(f"🔀 [Git Merge] Ветка «{branch_name}» успешно влита в «{self._git_current_branch}»!\n", "log_ok")
+        self.reload_project()
+        self.refresh_git_fork_view()
+
+    def _git_delete_branch(self, branch_name: str):
+        cwd = self.active_project
+        if not cwd or branch_name == self._git_current_branch:
+            return
+        if not messagebox.askyesno("Удаление ветки", f"Удалить локальную ветку «{branch_name}»?"):
+            return
+        rc, out = self._run_git(["branch", "-d", branch_name], cwd=cwd, timeout=15)
+        if rc != 0:
+            if messagebox.askyesno("Ветка не влита", f"Ветка «{branch_name}» содержит невлитые коммиты.\nУдалить принудительно (git branch -D)?"):
+                rc, out = self._run_git(["branch", "-D", branch_name], cwd=cwd, timeout=15)
+            else:
+                return
+        if rc == 0:
+            self.log_write(f"🗑️ [Git] Ветка «{branch_name}» удалена.\n", "log_info")
+            if self._git_branch_filter == branch_name:
+                self._git_branch_filter = None
+            self.refresh_git_fork_view()
+        else:
+            messagebox.showerror("Ошибка удаления", out)
+
+    def _git_push_branch_async(self, branch_name: str):
+        cwd = self.active_project
+        if not cwd:
+            return
+        self.log_write(f"\n🚀 [GitHub] Отправляю ветку «{branch_name}» на origin...\n", "log_info")
+
+        def worker():
+            with self._git_lock:
+                rc, out = self._run_git(["push", "-u", "origin", branch_name], cwd=cwd, use_auth=True, timeout=90)
+            self.after(0, lambda: (
+                self.log_write(f"{'✅' if rc == 0 else '❌'} [GitHub Push {branch_name}] {out.strip()}\n", "log_ok" if rc == 0 else "log_err"),
+                self.refresh_git_fork_view(),
+            ))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _git_cherry_pick_commit(self, sha: str):
+        cwd = self.active_project
+        if not cwd:
+            return
+        if not messagebox.askyesno("Cherry-pick", f"Применить изменения коммита {sha[:7]} в текущую ветку «{self._git_current_branch}»?"):
+            return
+        id_args = self._build_git_identity_args(cwd)
+        rc, out = self._run_git(id_args + ["cherry-pick", sha], cwd=cwd, timeout=25)
+        conflicts = self._get_conflicted_files(cwd)
+        if conflicts:
+            self._update_git_pull_button_ui(conflicts=len(conflicts), behind=0)
+            self.open_conflict_resolver_dialog(push_after=False)
+            return
+        if rc != 0:
+            messagebox.showerror("Ошибка Cherry-pick", out)
+            return
+        self.log_write(f"🍒 [Git] Коммит {sha[:7]} применён (cherry-pick).\n", "log_ok")
+        self.reload_project()
+        self.refresh_git_fork_view()
+
+    def _copy_selected_commit_diff_for_ai(self):
+        cwd = self.active_project
+        sha = self._git_selected_sha
+        if not cwd or not sha:
+            return
+        rc, out = self._run_git(["show", "--stat", "--patch", sha], cwd=cwd, timeout=20)
+        if rc == 0 and out.strip():
+            self.set_clipboard(f"Коммит {sha[:7]}:\n```diff\n{out[:120_000]}\n```")
+            self.status_var.set(f"📋 Diff коммита {sha[:7]} скопирован в буфер обмена!")
+
+    def _discard_selected_local_file(self):
+        cwd = self.active_project
+        sel = self.git_files_tree.selection()
+        if not cwd or not sel:
+            messagebox.showinfo("Выбор файла", "Выберите изменённый файл в списке.")
+            return
+        vals = self.git_files_tree.item(sel[0], "values")
+        if not vals or vals[0] != "local":
+            return
+        fpath, st_code = vals[2], vals[3]
+        if not messagebox.askyesno("Откатить файл?", f"Отменить ВСЕ локальные изменения в файле:\n{fpath}?"):
+            return
+        if "?" in st_code:
+            try:
+                os.remove(os.path.join(cwd, fpath))
+            except Exception as ex:
+                messagebox.showerror("Ошибка", str(ex))
+                return
+        else:
+            rc, out = self._run_git(["checkout", "--", fpath], cwd=cwd, timeout=15)
+            if rc != 0:
+                messagebox.showerror("Ошибка отката", out)
+                return
+        self.log_write(f"↩️ [Git] Откачены локальные изменения в {fpath}\n", "log_info")
+        self.reload_project()
+        self.refresh_git_fork_view()
+
     def open_changes_log_here(self):
+        if self.active_view_mode != "code":
+            self.show_code_view()
         log_path = os.path.join(self.active_project, CHANGES_LOG_FILE)
         self.view_mode_lbl.config(text=f"📜 Файл изменений: {CHANGES_LOG_FILE}")
         self.editor.delete("1.0", tk.END)
