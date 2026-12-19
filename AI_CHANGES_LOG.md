@@ -1,3 +1,2936 @@
+## ⚡ Изменения от 2026-12-19 15:45:21
+**Коммит:** Персональные Git-настройки проектов и Автопилот по шагам (v4.0)
+> Сделаны отдельные настройки Авто-Push/Pull/Tags для каждого проекта, добавлена левая панель Авто-шагов (зелёный/жёлтый/красный, сохранение, авто-сборка и авто-запуск с остановкой), двусторонний браузерный мост v4.0 и формат PLAN_STEPS в шпаргалках ИИ.
+**Файлы (1):** main.py | **Применено:** 15 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- import json
+- import sys
+- from datetime import datetime
+- import base64
+- import threading
+- import subprocess
+- import webbrowser
+- import urllib.request
+- import urllib.error
+- from http.server import BaseHTTPRequestHandler, HTTPServer
++ import json
++ import sys
++ import time
++ from datetime import datetime
++ import base64
++ import threading
++ import subprocess
++ import webbrowser
++ import urllib.request
++ import urllib.error
++ from http.server import BaseHTTPRequestHandler, HTTPServer
++ try:
++     from http.server import ThreadingHTTPServer
++ except ImportError:
++     ThreadingHTTPServer = HTTPServer
+```
+
+```diff
+@@ Изменение #2 @@
+- BROWSER_JS_SCRIPT = r"""// ==UserScript==
+- // @name         AI Studio -> AutoReplacer Bridge
+- // @namespace    http://tampermonkey.net/
+- // @version      3.5
+- // @description  Авто-мост из Google AI Studio в AI Studio Bridge (COMMIT_TITLE/DESC без дублей!)
+- // @match        https://aistudio.google.com/*
+- // @grant        GM_xmlhttpRequest
+- // @grant        GM_setClipboard
+- // @connect      127.0.0.1
+- // @connect      localhost
+- // ==/UserScript==
+- (function() {
+-     'use strict';
+-     let lastSentSig = "";
+-     let idleTimer = null;
+-     const expandedTurns = new WeakSet();
+-     function showToast(msg, color = "#0e639c") {
+-         let t = document.createElement("div");
+-         t.textContent = msg;
+-         t.style = `position:fixed;bottom:65px;right:20px;background:${color};color:#fff;padding:10px 18px;border-radius:8px;font-family:sans-serif;font-size:13px;font-weight:bold;z-index:999999;box-shadow:0 4px 12px rgba(0,0,0,0.4);`;
+-         document.body.appendChild(t);
+-         setTimeout(() => t.remove(), 3500);
+-     }
+-     function isModelStillGenerating() {
+-         const stopBtn = document.querySelector(
+-             'button[aria-label*="Stop" i], button[aria-label*="Cancel" i], button[aria-label*="Остановить" i], ms-run-button .stoppable, ms-run-button button.stop'
+-         );
+-         return Boolean(stopBtn && stopBtn.offsetParent !== null);
+-     }
+-     function getLatestModelTurn() {
+-         const selectors = [
+-             "ms-chat-turn",
+-             "[data-turn-role='model']",
+-             ".chat-turn-container"
+-         ];
+-         for (const sel of selectors) {
+-             const els = Array.from(document.querySelectorAll(sel));
+-             for (let i = els.length - 1; i >= 0; i--) {
+-                 const txt = (els[i].textContent || "").trim();
+-                 if (txt.length > 5 && !els[i].querySelector("textarea")) {
+-                     return els[i];
+-                 }
+-             }
+-         }
+-         return null;
+-     }
+-     function isBlockCollapsed(blk) {
+-         const pre = blk.querySelector("pre, code");
+-         if (!pre) return true;
+-         if (pre.offsetParent === null || pre.clientHeight < 5) return true;
+-         return false;
+-     }
+-     function expandCollapsedCodeBlocks(turnEl) {
+-         if (!turnEl) return 0;
+-         let clicked = 0;
+-         // Ищем СТРОГО теги ms-code-block, не трогая кнопки меню чата (⋮)
+-         const codeBlocks = turnEl.querySelectorAll("ms-code-block");
+-         for (const blk of codeBlocks) {
+-             if (!isBlockCollapsed(blk)) continue;
+-             const btns = Array.from(blk.querySelectorAll("button"));
+-             for (const b of btns) {
+-                 // Никогда не нажимаем кнопки с выпадающим меню (⋮)
+-                 if (b.hasAttribute("aria-haspopup") || b.classList.contains("mat-mdc-menu-trigger")) continue;
+-                 const label = ((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")).toLowerCase();
+-                 if (
+-                     label.includes("more_vert") ||
+-                     label.includes("download") ||
+-                     label.includes("copy") ||
+-                     label.includes("run") ||
+-                     label.includes("play") ||
+-                     label.includes("скачат") ||
+-                     label.includes("копир")
+-                 ) continue;
+-                 if (
+-                     label.includes("expand") ||
+-                     label.includes("arrow_down") ||
+-                     label.includes("expand_more") ||
+-                     label.includes("chevron") ||
+-                     label.includes("разверн")
+-                 ) {
+-                     b.click();
+-                     clicked++;
+-                     break;
+-                 }
+-             }
+-         }
+-         return clicked;
+-     }
+-     function extractTextSmart(turnEl) {
+-         if (!turnEl) return "";
+-         const chunks = [];
+-         const walker = document.createTreeWalker(turnEl, NodeFilter.SHOW_ELEMENT);
+-         let node;
+-         while ((node = walker.nextNode())) {
+-             if (node.tagName === "PRE") {
+-                 chunks.push((node.textContent || "").replace(/\r\n/g, "\n"));
+-             } else if (
+-                 /^(P|H1|H2|H3|H4|DIV|SPAN)$/.test(node.tagName) &&
+-                 node.children.length <= 3 &&
+-                 !node.closest("pre, code") &&
+-                 !node.querySelector("pre, code")
+-             ) {
+-                 const t = (node.innerText || node.textContent || "").trim();
+-                 if (/^(?:FILE|COMMIT_TITLE|COMMIT_DESC|COMMIT)\s*:/i.test(t) && t.length < 500) chunks.push(t);
+-             }
+-         }
+-         const combined = chunks.join("\n\n");
+-         const sLineTest = /^[ \t]*<{5,12}[ \t]*SEARCH[ \t]*$/m;
+-         if (sLineTest.test(combined)) return combined;
+-         const visText = (turnEl.innerText || "").replace(/\r\n/g, "\n");
+-         if (sLineTest.test(visText)) return visText;
+-         const rawText = (turnEl.textContent || "").replace(/\r\n/g, "\n");
+-         return sLineTest.test(rawText) ? rawText : "";
+-     }
+-     function computeBlocksSignature(text) {
+-         const rx = /^[ \t]*<{5,12}[ \t]*SEARCH[ \t]*\n([\s\S]*?)^[ \t]*={5,12}[ \t]*\n([\s\S]*?)^[ \t]*>{5,12}[ \t]*REPLACE[ \t]*$/gm;
+-         const parts = [];
+-         let m;
+-         while ((m = rx.exec(text)) !== null) {
+-             parts.push(m[1].trim() + ":::" + m[2].trim());
+-         }
+-         return parts.join("|||");
+-     }
+-     function fallbackClipboard(payload, blockCount) {
+-         if (typeof GM_setClipboard === "function") {
+-             try {
+-                 GM_setClipboard(payload, "text");
+-                 showToast(`⚡ Отправлено через буфер (${blockCount} блок.)!`, "#2ea043");
+-                 return;
+-             } catch (e) {}
+-         }
+-         if (navigator.clipboard && navigator.clipboard.writeText) {
+-             navigator.clipboard.writeText(payload).then(() => {
+-                 showToast(`⚡ Отправлено через буфер (${blockCount} блок.)!`, "#2ea043");
+-             }).catch(() => {});
+-         }
+-     }
+-     function pushToApp(force = false, alreadyExpanded = false) {
+-         if (!force && isModelStillGenerating()) return;
+-         const latestTurn = getLatestModelTurn();
+-         if (!latestTurn) return;
+-         // Раскрываем свернутые ms-code-block ТОЛЬКО 1 раз для каждого ответа (или по кнопке force)
+-         if (!alreadyExpanded && (force || !expandedTurns.has(latestTurn))) {
+-             expandedTurns.add(latestTurn);
+-             const openedNow = expandCollapsedCodeBlocks(latestTurn);
+-             if (openedNow > 0) {
+-                 if (force) showToast(`📂 Раскрываю блоки кода (${openedNow} шт.)...`, "#0e639c");
+-                 setTimeout(() => pushToApp(force, true), 500);
+-                 return;
+-             }
+-         }
+-         let fullText = extractTextSmart(latestTurn);
+-         if (!fullText) {
+-             if (force) showToast("⚠️ В последнем ответе не найдено блоков SEARCH/REPLACE", "#a86e20");
+-             return;
+-         }
+-         const sMatches = [...fullText.matchAll(/^[ \t]*<{5,12}[ \t]*SEARCH[ \t]*$/gm)];
+-         const rMatches = [...fullText.matchAll(/^[ \t]*>{5,12}[ \t]*REPLACE[ \t]*$/gm)];
+-         if (rMatches.length === 0) {
+-             if (force) showToast("⏳ ИИ ещё печатает первый блок...", "#a86e20");
+-             return;
+-         }
+-         const lastS = sMatches[sMatches.length - 1].index;
+-         const lastR = rMatches[rMatches.length - 1].index;
+-         if (!force && (rMatches.length < sMatches.length || lastR < lastS)) return;
+-         const sig = computeBlocksSignature(fullText);
+-         if (!sig) return;
+-         if (!force && sig === lastSentSig) return;
+-         lastSentSig = sig;
+-         const payload = force ? (fullText + `\n<!-- push_${Date.now()} -->`) : fullText;
+-         if (typeof GM_xmlhttpRequest === "function") {
+-             GM_xmlhttpRequest({
+-                 method: "POST",
+-                 url: "http://127.0.0.1:17321/apply",
+-                 headers: { "Content-Type": "text/plain;charset=utf-8" },
+-                 data: payload,
+-                 timeout: 5000,
+-                 onload: () => showToast(`⚡ Отправлено в AI Bridge (${rMatches.length} блок.)!`, "#2ea043"),
+-                 onerror: () => fallbackClipboard(payload, rMatches.length),
+-                 ontimeout: () => fallbackClipboard(payload, rMatches.length)
+-             });
+-         } else {
+-             fallbackClipboard(payload, rMatches.length);
+-         }
+-     }
+-     setTimeout(() => {
+-         const t = getLatestModelTurn();
+-         if (t) {
+-             expandedTurns.add(t);
+-             const initText = extractTextSmart(t);
+-             if (initText) lastSentSig = computeBlocksSignature(initText);
+-         }
+-     }, 1500);
+-     const oldBtn = document.getElementById("ai-bridge-push-btn");
+-     if (oldBtn) oldBtn.remove();
+-     const btn = document.createElement("button");
+-     btn.id = "ai-bridge-push-btn";
+-     btn.textContent = "⚡ Отправить в AI Bridge";
+-     btn.style = "position:fixed;bottom:18px;right:20px;background:#0e639c;color:#fff;border:none;padding:9px 16px;border-radius:8px;font-family:sans-serif;font-size:13px;font-weight:bold;cursor:pointer;z-index:999999;box-shadow:0 4px 12px rgba(0,0,0,0.4);";
+-     btn.onclick = () => pushToApp(true, false);
+-     document.body.appendChild(btn);
+-     const observer = new MutationObserver(() => {
+-         clearTimeout(idleTimer);
+-         idleTimer = setTimeout(() => pushToApp(false, false), 1800);
+-     });
+-     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+-     showToast("🟢 Авто-мост AI Bridge v3.5 активен!");
+- })();"""
+- BROWSER_JS_GUIDE = f"""===========================================================================
+- 🌐 ИНСТРУКЦИЯ: КАК ПОДКЛЮЧИТЬ АВТО-ОТПРАВКУ ИЗ БРАУЗЕРА В ПРОГРАММУ
+- ===========================================================================
+- ✅ САМ JS-СКРИПТ УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
+- Этот скрипт соединяет вкладку Google AI Studio с вашей программой напрямую
+- через локальный порт http://127.0.0.1:17321/apply.
+- Как только ИИ допишет ответ с блоками SEARCH/REPLACE — браузер САМ через
+- 1 секунду перешлет код в программу, и файлы обновятся вообще без нажатия Copy!
+- Также в правом нижнем углу сайта AI Studio появится синяя кнопка:
+- [⚡ Отправить в AI Bridge] — на случай, если захотите отправить ответ вручную.
++ BROWSER_JS_SCRIPT = r"""// ==UserScript==
++ // @name         AI Studio -> AutoReplacer Bridge
++ // @namespace    http://tampermonkey.net/
++ // @version      4.0
++ // @description  Двусторонний авто-мост + Автопилот по шагам между Google AI Studio и AI Studio Bridge
++ // @match        https://aistudio.google.com/*
++ // @grant        GM_xmlhttpRequest
++ // @grant        GM_setClipboard
++ // @connect      127.0.0.1
++ // @connect      localhost
++ // ==/UserScript==
++ (function() {
++     'use strict';
++     const BASE_URL = "http://127.0.0.1:17321";
++     let lastSentSig = "";
++     let lastHandledPromptId = "";
++     let idleTimer = null;
++     let injectBusy = false;
++     let awaitingAutopilotReply = false;
++     let promptSentAt = 0;
++     let turnBeforeSend = null;
++     let turnCountBeforeSend = 0;
++     let turnTextBeforeSend = "";
++     const expandedTurns = new WeakSet();
++     function showToast(msg, color = "#0e639c") {
++         let t = document.createElement("div");
++         t.textContent = msg;
++         t.style = `position:fixed;bottom:65px;right:20px;background:${color};color:#fff;padding:10px 18px;border-radius:8px;font-family:sans-serif;font-size:13px;font-weight:bold;z-index:999999;box-shadow:0 4px 12px rgba(0,0,0,0.4);max-width:420px;`;
++         document.body.appendChild(t);
++         setTimeout(() => t.remove(), 3500);
++     }
++     function isModelStillGenerating() {
++         const stopBtn = document.querySelector(
++             'button[aria-label*="Stop" i], button[aria-label*="Cancel" i], button[aria-label*="Остановить" i], ms-run-button .stoppable, ms-run-button button.stop'
++         );
++         return Boolean(stopBtn && stopBtn.offsetParent !== null);
++     }
++     function getModelTurns() {
++         const selectors = [
++             "ms-chat-turn",
++             "[data-turn-role='model']",
++             ".chat-turn-container"
++         ];
++         for (const sel of selectors) {
++             const els = Array.from(document.querySelectorAll(sel)).filter(el => {
++                 const txt = (el.textContent || "").trim();
++                 return txt.length > 5 && !el.querySelector("textarea");
++             });
++             if (els.length > 0) return els;
++         }
++         return [];
++     }
++     function getLatestModelTurn() {
++         const els = getModelTurns();
++         return els.length ? els[els.length - 1] : null;
++     }
++     function isBlockCollapsed(blk) {
++         const pre = blk.querySelector("pre, code");
++         if (!pre) return true;
++         if (pre.offsetParent === null || pre.clientHeight < 5) return true;
++         return false;
++     }
++     function expandCollapsedCodeBlocks(turnEl) {
++         if (!turnEl) return 0;
++         let clicked = 0;
++         const codeBlocks = turnEl.querySelectorAll("ms-code-block");
++         for (const blk of codeBlocks) {
++             if (!isBlockCollapsed(blk)) continue;
++             const btns = Array.from(blk.querySelectorAll("button"));
++             for (const b of btns) {
++                 if (b.hasAttribute("aria-haspopup") || b.classList.contains("mat-mdc-menu-trigger")) continue;
++                 const label = ((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")).toLowerCase();
++                 if (
++                     label.includes("more_vert") || label.includes("download") ||
++                     label.includes("copy") || label.includes("run") ||
++                     label.includes("play") || label.includes("скачат") || label.includes("копир")
++                 ) continue;
++                 if (
++                     label.includes("expand") || label.includes("arrow_down") ||
++                     label.includes("expand_more") || label.includes("chevron") || label.includes("разверн")
++                 ) {
++                     b.click();
++                     clicked++;
++                     break;
++                 }
++             }
++         }
++         return clicked;
++     }
++     function extractTurnPayload(turnEl) {
++         if (!turnEl) return { kind: "", text: "", blockCount: 0 };
++         const chunks = [];
++         const walker = document.createTreeWalker(turnEl, NodeFilter.SHOW_ELEMENT);
++         let node;
++         while ((node = walker.nextNode())) {
++             if (node.tagName === "PRE") {
++                 chunks.push((node.textContent || "").replace(/\r\n/g, "\n"));
++             } else if (
++                 /^(P|H1|H2|H3|H4|LI|DIV|SPAN)$/.test(node.tagName) &&
++                 node.children.length <= 3 &&
++                 !node.closest("pre, code") &&
++                 !node.querySelector("pre, code")
++             ) {
++                 const t = (node.innerText || node.textContent || "").trim();
++                 if (/^(?:FILE|COMMIT_TITLE|COMMIT_DESC|COMMIT|PLAN_STEPS|STEP\s+\d+|NEED_METHODS|NEED_FILES)\s*:/i.test(t) && t.length < 800) {
++                     chunks.push(t);
++                 }
++             }
++         }
++         const combined = chunks.join("\n\n");
++         const visText = (turnEl.innerText || "").replace(/\r\n/g, "\n");
++         const rawText = (turnEl.textContent || "").replace(/\r\n/g, "\n");
++         const sLineTest = /^[ \t]*<{5,12}[ \t]*SEARCH[ \t]*$/m;
++         // 1. SEARCH/REPLACE блоки
++         const codeCandidate = sLineTest.test(combined) ? combined : (sLineTest.test(visText) ? visText : (sLineTest.test(rawText) ? rawText : ""));
++         if (codeCandidate) {
++             const sMatches = [...codeCandidate.matchAll(/^[ \t]*<{5,12}[ \t]*SEARCH[ \t]*$/gm)];
++             const rMatches = [...codeCandidate.matchAll(/^[ \t]*>{5,12}[ \t]*REPLACE[ \t]*$/gm)];
++             if (rMatches.length > 0) {
++                 const lastS = sMatches[sMatches.length - 1].index;
++                 const lastR = rMatches[rMatches.length - 1].index;
++                 if (rMatches.length >= sMatches.length && lastR > lastS) {
++                     return { kind: "code", text: codeCandidate, blockCount: rMatches.length };
++                 }
++                 return { kind: "incomplete_code", text: codeCandidate, blockCount: rMatches.length };
++             }
++             return { kind: "incomplete_code", text: codeCandidate, blockCount: 0 };
++         }
++         const bestText = (combined.trim().length > 15 ? combined : visText).trim();
++         if (!bestText) return { kind: "", text: "", blockCount: 0 };
++         // 2. План шагов (PLAN_STEPS: или >=2 строк STEP N:)
++         const stepLines = bestText.match(/^[ \t]*(?:STEP|ШАГ)\s*\d+\s*[:.)]/gim) || [];
++         if (/^[ \t]*PLAN_STEPS\s*:/im.test(bestText) || stepLines.length >= 2) {
++             return { kind: "plan", text: bestText, blockCount: stepLines.length };
++         }
++         // 3. Запрос методов / файлов (NEED_METHODS: / NEED_FILES:)
++         if (/^[ \t]*(?:NEED_METHODS|NEED_FILES)\s*:/im.test(bestText)) {
++             return { kind: "need_code", text: bestText, blockCount: 1 };
++         }
++         return { kind: "text", text: bestText, blockCount: 0 };
++     }
++     function computePayloadSignature(kind, text) {
++         if (kind === "code") {
++             const rx = /^[ \t]*<{5,12}[ \t]*SEARCH[ \t]*\n([\s\S]*?)^[ \t]*={5,12}[ \t]*\n([\s\S]*?)^[ \t]*>{5,12}[ \t]*REPLACE[ \t]*$/gm;
++             const parts = [];
++             let m;
++             while ((m = rx.exec(text)) !== null) {
++                 parts.push(m[1].trim() + ":::" + m[2].trim());
++             }
++             return "code:" + parts.join("|||");
++         }
++         return kind + ":" + text.trim().slice(0, 4000);
++     }
++     function postJson(path, obj, onOk, onErr) {
++         if (typeof GM_xmlhttpRequest !== "function") {
++             if (onErr) onErr();
++             return;
++         }
++         GM_xmlhttpRequest({
++             method: "POST",
++             url: BASE_URL + path,
++             headers: { "Content-Type": "application/json;charset=utf-8" },
++             data: JSON.stringify(obj),
++             timeout: 8000,
++             onload: (resp) => { if (onOk) onOk(resp); },
++             onerror: () => { if (onErr) onErr(); },
++             ontimeout: () => { if (onErr) onErr(); }
++         });
++     }
++     function fallbackClipboard(payload, label) {
++         if (typeof GM_setClipboard === "function") {
++             try {
++                 GM_setClipboard(payload, "text");
++                 showToast(`⚡ Скопировано в буфер (${label})!`, "#2ea043");
++                 return;
++             } catch (e) {}
++         }
++         if (navigator.clipboard && navigator.clipboard.writeText) {
++             navigator.clipboard.writeText(payload).then(() => {
++                 showToast(`⚡ Скопировано в буфер (${label})!`, "#2ea043");
++             }).catch(() => {});
++         }
++     }
++     function pushToApp(force = false, alreadyExpanded = false) {
++         if (!force && isModelStillGenerating()) return;
++         const latestTurn = getLatestModelTurn();
++         if (!latestTurn) return;
++         // Если ждём ответ на только что отправленный авто-шаг — убеждаемся, что ответ новый
++         if (!force && awaitingAutopilotReply) {
++             const curCount = getModelTurns().length;
++             const curRaw = (latestTurn.textContent || "").trim();
++             const isNewTurn = (latestTurn !== turnBeforeSend) || (curCount > turnCountBeforeSend) || (curRaw && curRaw !== turnTextBeforeSend);
++             if (!isNewTurn) {
++                 if (Date.now() - promptSentAt < 60000) return;
++             }
++         }
++         if (!alreadyExpanded && (force || !expandedTurns.has(latestTurn))) {
++             expandedTurns.add(latestTurn);
++             const openedNow = expandCollapsedCodeBlocks(latestTurn);
++             if (openedNow > 0) {
++                 if (force) showToast(`📂 Раскрываю блоки кода (${openedNow} шт.)...`, "#0e639c");
++                 setTimeout(() => pushToApp(force, true), 500);
++                 return;
++             }
++         }
++         const res = extractTurnPayload(latestTurn);
++         if (!res.kind || res.kind === "incomplete_code") {
++             if (force) showToast("⏳ ИИ ещё печатает или не найдено блоков кода/шагов", "#a86e20");
++             return;
++         }
++         // Обычный текст отправляем ТОЛЬКО если Автопилот ждёт ответ на текущий шаг
++         if (res.kind === "text" && !awaitingAutopilotReply && !force) return;
++         const sig = computePayloadSignature(res.kind, res.text);
++         if (!sig) return;
++         if (!force && sig === lastSentSig) return;
++         lastSentSig = sig;
++         awaitingAutopilotReply = false;
++         const payloadText = (force && res.kind === "code") ? (res.text + `\n<!-- push_${Date.now()} -->`) : res.text;
++         const labels = {
++             code: `код (${res.blockCount} блок.)`,
++             plan: `план шагов (${res.blockCount} шт.)`,
++             need_code: "запрос методов/файлов",
++             text: "текстовый ответ"
++         };
++         postJson(
++             "/ai_event",
++             { kind: res.kind, text: payloadText, sig: sig, manual: force },
++             () => showToast(`⚡ Отправлено в AI Bridge: ${labels[res.kind] || res.kind}!`, "#2ea043"),
++             () => fallbackClipboard(payloadText, labels[res.kind] || res.kind)
++         );
++     }
++     function findPromptInput() {
++         const selectors = [
++             'ms-prompt-input-wrapper textarea',
++             'ms-autosize-textarea textarea',
++             'footer textarea',
++             'textarea[aria-label*="prompt" i]',
++             'textarea[aria-label*="Type" i]',
++             'textarea[aria-label*="Введите" i]',
++             'textarea[placeholder]',
++             'ms-prompt-input-wrapper [contenteditable="true"]',
++             'div[contenteditable="true"][role="textbox"]'
++         ];
++         for (const sel of selectors) {
++             const els = Array.from(document.querySelectorAll(sel));
++             for (const el of els) {
++                 if (el.offsetParent !== null && !el.disabled && !el.readOnly) {
++                     const r = el.getBoundingClientRect();
++                     if (r.width > 100 && r.height > 15) return el;
++                 }
++             }
++         }
++         return null;
++     }
++     function setPromptText(el, text) {
++         el.focus();
++         if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
++             const proto = el.tagName === "TEXTAREA" ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
++             const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
++             if (setter) setter.call(el, text);
++             else el.value = text;
++             el.dispatchEvent(new Event("input", { bubbles: true }));
++             el.dispatchEvent(new Event("change", { bubbles: true }));
++         } else {
++             el.textContent = text;
++             el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
++         }
++     }
++     function findRunButton() {
++         const selectors = [
++             'ms-run-button button[type="submit"]',
++             'ms-run-button button:not([disabled])',
++             'button[aria-label="Run" i]',
++             'button[aria-label*="Run" i]',
++             'button[aria-label*="Send" i]',
++             'button[aria-label*="Отправ" i]',
++             'button[aria-label*="Выполн" i]',
++             'button.run-button'
++         ];
++         for (const sel of selectors) {
++             const els = Array.from(document.querySelectorAll(sel));
++             for (const b of els) {
++                 if (b.offsetParent === null || b.disabled || b.getAttribute("aria-disabled") === "true") continue;
++                 const lbl = ((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")).toLowerCase();
++                 if (lbl.includes("stop") || lbl.includes("cancel") || lbl.includes("останов")) continue;
++                 return b;
++             }
++         }
++         return null;
++     }
++     function injectAndSendPrompt(promptText, expectReply) {
++         const inputEl = findPromptInput();
++         if (!inputEl) {
++             injectBusy = false;
++             showToast("❌ Не найдено поле ввода промпта в AI Studio!", "#b02c2c");
++             postJson("/browser_error", { error: "Не найдено поле ввода промпта в Google AI Studio" });
++             return;
++         }
++         turnBeforeSend = getLatestModelTurn();
++         turnCountBeforeSend = getModelTurns().length;
++         turnTextBeforeSend = turnBeforeSend ? (turnBeforeSend.textContent || "").trim() : "";
++         setPromptText(inputEl, promptText);
++         function tryClick(attempt) {
++             const runBtn = findRunButton();
++             if (runBtn) {
++                 runBtn.click();
++                 awaitingAutopilotReply = Boolean(expectReply);
++                 promptSentAt = Date.now();
++                 injectBusy = false;
++                 showToast("🤖 Автопилот: промпт отправлен в AI Studio!", "#1f6f54");
++                 return;
++             }
++             if (attempt < 3) {
++                 setTimeout(() => tryClick(attempt + 1), 350);
++                 return;
++             }
++             // Запасной способ: Ctrl+Enter в поле ввода
++             inputEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", ctrlKey: true, bubbles: true }));
++             awaitingAutopilotReply = Boolean(expectReply);
++             promptSentAt = Date.now();
++             injectBusy = false;
++             showToast("🤖 Автопилот: отправлено (Ctrl+Enter)!", "#1f6f54");
++         }
++         setTimeout(() => tryClick(1), 300);
++     }
++     function pollNextPrompt() {
++         if (injectBusy || isModelStillGenerating() || typeof GM_xmlhttpRequest !== "function") return;
++         GM_xmlhttpRequest({
++             method: "GET",
++             url: BASE_URL + "/next_prompt",
++             timeout: 3000,
++             onload: (resp) => {
++                 if (resp.status !== 200 || !resp.responseText) return;
++                 try {
++                     const data = JSON.parse(resp.responseText);
++                     if (data && data.id && data.text && data.id !== lastHandledPromptId) {
++                         lastHandledPromptId = data.id;
++                         injectBusy = true;
++                         injectAndSendPrompt(data.text, data.expect_reply !== false);
++                     }
++                 } catch (e) {}
++             }
++         });
++     }
++     setTimeout(() => {
++         const t = getLatestModelTurn();
++         if (t) {
++             expandedTurns.add(t);
++             const initRes = extractTurnPayload(t);
++             if (initRes.kind) lastSentSig = computePayloadSignature(initRes.kind, initRes.text);
++         }
++     }, 1500);
++     const oldBtn = document.getElementById("ai-bridge-push-btn");
++     if (oldBtn) oldBtn.remove();
++     const btn = document.createElement("button");
++     btn.id = "ai-bridge-push-btn";
++     btn.textContent = "⚡ Отправить в AI Bridge";
++     btn.style = "position:fixed;bottom:18px;right:20px;background:#0e639c;color:#fff;border:none;padding:9px 16px;border-radius:8px;font-family:sans-serif;font-size:13px;font-weight:bold;cursor:pointer;z-index:999999;box-shadow:0 4px 12px rgba(0,0,0,0.4);";
++     btn.onclick = () => pushToApp(true, false);
++     document.body.appendChild(btn);
++     const observer = new MutationObserver(() => {
++         clearTimeout(idleTimer);
++         idleTimer = setTimeout(() => pushToApp(false, false), 1800);
++     });
++     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
++     setInterval(pollNextPrompt, 1200);
++     showToast("🟢 Авто-мост + Автопилот AI Bridge v4.0 активен!");
++ })();"""
++ BROWSER_JS_GUIDE = f"""===========================================================================
++ 🌐 ИНСТРУКЦИЯ: КАК ПОДКЛЮЧИТЬ ДВУСТОРОННИЙ АВТО-МОСТ + АВТОПИЛОТ (v4.0)
++ ===========================================================================
++ ✅ САМ JS-СКРИПТ v4.0 УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
++ Этот скрипт двусторонне соединяет Google AI Studio с программой через
++ локальный порт http://127.0.0.1:17321:
++ • Автоматически пересылает ответы ИИ (SEARCH/REPLACE, PLAN_STEPS, NEED_METHODS/FILES) в программу.
++ • В режиме «Авто-шаги (Autopilot)» САМ вставляет промпт шага и запрошенные классы/методы
++   в поле ввода Google AI Studio и нажимает Run!
++ Также в правом нижнем углу сайта AI Studio появится синяя кнопка:
++ [⚡ Отправить в AI Bridge] — на случай, если захотите отправить ответ вручную.
+```
+
+```diff
+@@ Изменение #3 @@
+- 5. ЗАПРОС КОДА ПЕРЕД ПРАВКОЙ (если из карты проекта не хватает реализации):
+- • НЕ выдумывай существующий код. Если перед правкой нужно увидеть реализацию конкретных методов или файлов,
+-   ответь БЕЗ блоков SEARCH/REPLACE — ТОЛЬКО коротким блоком запроса (я соберу их в 1 клик кнопками
+-   «Копировать методы из ответа» / «Копировать файлы из ответа»):
+-   - Запрос конкретных методов (предпочтительно для больших файлов, экономит контекст):
+- {_BT}text
+- NEED_METHODS:
+- путь/к/файлу.cs::ИмяКласса.ИмяМетода
+- путь/к/файлу.py::ИмяМетода
+- {_BT}
+-   - Запрос файлов целиком:
+- {_BT}text
+- NEED_FILES:
+- путь/к/файлу1.cs
+- путь/к/файлу2.cs
+- {_BT}
+- -------------------------------------------------------------------
+- Мое задание: """
++ 5. ЗАПРОС КОДА ПЕРЕД ПРАВКОЙ (если из карты проекта не хватает реализации):
++ • НЕ выдумывай существующий код. Если перед правкой нужно увидеть реализацию конкретных методов или файлов,
++   ответь БЕЗ блоков SEARCH/REPLACE — ТОЛЬКО коротким блоком запроса (программа соберёт и отправит их автоматически):
++   - Запрос конкретных методов (предпочтительно для больших файлов, экономит контекст):
++ {_BT}text
++ NEED_METHODS:
++ путь/к/файлу.cs::ИмяКласса.ИмяМетода
++ путь/к/файлу.py::ИмяМетода
++ {_BT}
++   - Запрос файлов целиком:
++ {_BT}text
++ NEED_FILES:
++ путь/к/файлу1.cs
++ путь/к/файлу2.cs
++ {_BT}
++ 6. РАЗБИЕНИЕ ЗАДАЧИ НА АВТО-ШАГИ (если я прошу составить план / разбить задачу на шаги):
++ • Ответь БЕЗ блоков SEARCH/REPLACE — ТОЛЬКО блоком PLAN_STEPS (программа загрузит шаги и сама по очереди
++   отправит тебе указанные методы/классы/файлы для каждого шага):
++ {_BT}text
++ PLAN_STEPS:
++ STEP 1: Краткое описание шага 1 | METHODS: путь/к/файлу.cs::Класс.Метод1, путь/к/файлу.cs::Класс.Метод2 | FILES: путь/к/файлу2.cs
++ STEP 2: Краткое описание шага 2 | METHODS: путь/к/файлу.py::ИмяМетода
++ STEP 3: Краткое описание шага 3 | FILES: Program.cs
++ {_BT}
++ -------------------------------------------------------------------
++ Мое задание: """
+```
+
+```diff
+@@ Изменение #4 @@
+- 6. ЗАПРОС КОДА ПЕРЕД ПРАВКОЙ (если из карты проекта не хватает реализации):
+- • НЕ выдумывай существующий код. Если перед правкой нужно увидеть реализацию конкретных методов или файлов,
+-   ответь БЕЗ блоков коммита и SEARCH/REPLACE — ТОЛЬКО коротким блоком запроса (я соберу их в 1 клик кнопками
+-   «Копировать методы из ответа» / «Копировать файлы из ответа»):
+-   - Запрос конкретных методов (предпочтительно для больших файлов, экономит контекст):
+- {_BT}text
+- NEED_METHODS:
+- путь/к/файлу.cs::ИмяКласса.ИмяМетода
+- путь/к/файлу.py::ИмяМетода
+- {_BT}
+-   - Запрос файлов целиком:
+- {_BT}text
+- NEED_FILES:
+- путь/к/файлу1.cs
+- путь/к/файлу2.cs
+- {_BT}
+- -------------------------------------------------------------------
+- Мое задание: """
++ 6. ЗАПРОС КОДА ПЕРЕД ПРАВКОЙ (если из карты проекта не хватает реализации):
++ • НЕ выдумывай существующий код. Если перед правкой нужно увидеть реализацию конкретных методов или файлов,
++   ответь БЕЗ блоков коммита и SEARCH/REPLACE — ТОЛЬКО коротким блоком запроса (программа соберёт и отправит их автоматически):
++   - Запрос конкретных методов (предпочтительно для больших файлов, экономит контекст):
++ {_BT}text
++ NEED_METHODS:
++ путь/к/файлу.cs::ИмяКласса.ИмяМетода
++ путь/к/файлу.py::ИмяМетода
++ {_BT}
++   - Запрос файлов целиком:
++ {_BT}text
++ NEED_FILES:
++ путь/к/файлу1.cs
++ путь/к/файлу2.cs
++ {_BT}
++ 7. РАЗБИЕНИЕ ЗАДАЧИ НА АВТО-ШАГИ (если я прошу составить план / разбить задачу на шаги):
++ • Ответь БЕЗ блоков коммита и SEARCH/REPLACE — ТОЛЬКО блоком PLAN_STEPS (программа загрузит шаги и сама по очереди
++   отправит тебе указанные методы/классы/файлы для каждого шага):
++ {_BT}text
++ PLAN_STEPS:
++ STEP 1: Краткое описание шага 1 | METHODS: путь/к/файлу.cs::Класс.Метод1, путь/к/файлу.cs::Класс.Метод2 | FILES: путь/к/файлу2.cs
++ STEP 2: Краткое описание шага 2 | METHODS: путь/к/файлу.py::ИмяМетода
++ STEP 3: Краткое описание шага 3 | FILES: Program.cs
++ {_BT}
++ -------------------------------------------------------------------
++ Мое задание: """
+```
+
+```diff
+@@ Изменение #5 @@
+- self.auto_apply_var = tk.BooleanVar(value=True)
+-         self.auto_git_push_var = tk.BooleanVar(value=False)
+-         self.auto_git_pull_var = tk.BooleanVar(value=True)
+-         self.auto_git_tags_var = tk.BooleanVar(value=False)
++ self.auto_apply_var = tk.BooleanVar(value=True)
++         self.auto_git_push_var = tk.BooleanVar(value=False)
++         self.auto_git_pull_var = tk.BooleanVar(value=True)
++         self.auto_git_tags_var = tk.BooleanVar(value=False)
++         self._project_git_prefs = {}
++         self._suppress_pref_save = False
++         self._project_steps = {}
++         self.step_verify_mode_var = tk.StringVar(value="Сборка + запуск")
++         self._autopilot_running = False
++         self._autopilot_step_idx = None
++         self._autopilot_phase = "idle"
++         self._autopilot_need_rounds = 0
++         self._autopilot_pending_commit = None
++         self._autopilot_prompt_lock = threading.Lock()
++         self._autopilot_pending_prompt = None
++         self._autopilot_verify_timer_id = None
++         self._autopilot_stop_by_verify = False
++         self._autopilot_run_ok_scheduled = False
++         self._browser_last_ping = 0.0
+```
+
+```diff
+@@ Изменение #6 @@
+- # Автосохранение галочек и выбранного DbContext при любом переключении
+-         for var in (
+-             self.auto_apply_var,
+-             self.auto_git_push_var,
+-             self.auto_git_pull_var,
+-             self.auto_git_tags_var,
+-             self.search_case_var,
+-             self.search_whole_var,
+-             self.smart_search_var,
+-         ):
+-             var.trace_add("write", lambda *_: self._save_config())
+-         self.selected_context_var.trace_add("write", lambda *_: self._on_context_changed())
+-         self._resize_after_id = None
+-         self.bind("<Configure>", self._on_window_configure)
+-         self.protocol("WM_DELETE_WINDOW", self._on_close)
+-         self._last_seen_clipboard = self.get_clipboard()
+-         self._start_browser_bridge_server()
+-         self.after(500, self._watch_clipboard)
+-         self.after(700, self._refresh_github_status_async)
+-         self.after(2200, self._periodic_auto_pull_tick)
++ # Автосохранение глобальных галочек и персональных Git-настроек активного проекта
++         for var in (
++             self.auto_apply_var,
++             self.search_case_var,
++             self.search_whole_var,
++             self.smart_search_var,
++             self.step_verify_mode_var,
++         ):
++             var.trace_add("write", lambda *_: (not self._suppress_pref_save) and self._save_config())
++         for g_var in (
++             self.auto_git_push_var,
++             self.auto_git_pull_var,
++             self.auto_git_tags_var,
++         ):
++             g_var.trace_add("write", lambda *_: self._on_git_pref_changed())
++         self.selected_context_var.trace_add("write", lambda *_: self._on_context_changed())
++         self._resize_after_id = None
++         self.bind("<Configure>", self._on_window_configure)
++         self.protocol("WM_DELETE_WINDOW", self._on_close)
++         self._last_seen_clipboard = self.get_clipboard()
++         self._start_browser_bridge_server()
++         self.after(500, self._watch_clipboard)
++         self.after(700, self._refresh_github_status_async)
++         self.after(1500, self._update_bridge_indicator_tick)
++         self.after(2200, self._periodic_auto_pull_tick)
+```
+
+```diff
+@@ Изменение #7 @@
+- def _start_browser_bridge_server(self):
+-         """Локальный HTTP-мост (127.0.0.1:17321): принимает код напрямую из браузера без буфера обмена!"""
+-         app_ref = self
+-         class BridgeHandler(BaseHTTPRequestHandler):
+-             def _send_cors(self, code=200):
+-                 self.send_response(code)
+-                 self.send_header("Access-Control-Allow-Origin", "*")
+-                 self.send_header("Access-Control-Allow-Private-Network", "true")
+-                 self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
+-                 self.send_header("Access-Control-Allow-Headers", "Content-Type")
+-                 self.end_headers()
+-             def do_OPTIONS(self):
+-                 self._send_cors(200)
+-             def do_POST(self):
+-                 if self.path == "/apply":
+-                     length = int(self.headers.get("Content-Length", 0))
+-                     body = self.rfile.read(length).decode("utf-8", errors="replace")
+-                     self._send_cors(200)
+-                     self.wfile.write(b'{"status":"ok"}')
+-                     if body.strip():
+-                         app_ref.after(10, lambda t=body: app_ref._apply_from_browser_push(t))
+-                 else:
+-                     self._send_cors(404)
+-             def log_message(self, format, *args):
+-                 pass
+-         def run_srv():
+-             try:
+-                 srv = HTTPServer(("127.0.0.1", 17321), BridgeHandler)
+-                 srv.serve_forever()
+-             except Exception:
+-                 pass
+-         threading.Thread(target=run_srv, daemon=True).start()
+-     def _apply_from_browser_push(self, text: str):
+-         if not self.auto_apply_var.get():
+-             return
+-         norm = text.replace('\r\n', '\n')
+-         sig = self._get_blocks_signature(norm)
+-         is_manual_push = "<!-- push_" in norm
+-         if sig and not is_manual_push and sig in self._processed_signatures:
+-             return
+-         if sig:
+-             self._processed_signatures.add(sig)
+-         self.apply_from_clipboard(is_auto=True, direct_text=text)
+-         if self.modified_files:
+-             self.bell()
+-             self.status_var.set("🌐 [НАПРЯМУЮ ИЗ БРАУЗЕРА] " + self.status_var.get())
++ def _start_browser_bridge_server(self):
++         """Двусторонний локальный HTTP-мост (127.0.0.1:17321) для авто-применения и Автопилота."""
++         app_ref = self
++         class BridgeHandler(BaseHTTPRequestHandler):
++             def _send_cors(self, code=200, ctype="application/json; charset=utf-8"):
++                 self.send_response(code)
++                 self.send_header("Access-Control-Allow-Origin", "*")
++                 self.send_header("Access-Control-Allow-Private-Network", "true")
++                 self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
++                 self.send_header("Access-Control-Allow-Headers", "Content-Type")
++                 self.send_header("Content-Type", ctype)
++                 self.end_headers()
++             def do_OPTIONS(self):
++                 self._send_cors(200)
++             def do_GET(self):
++                 if self.path.startswith("/next_prompt"):
++                     app_ref._browser_last_ping = time.time()
++                     payload = {"id": "", "text": "", "expect_reply": True}
++                     with app_ref._autopilot_prompt_lock:
++                         p = app_ref._autopilot_pending_prompt
++                         if p and not p.get("dispatched"):
++                             p["dispatched"] = True
++                             payload = {
++                                 "id": p["id"],
++                                 "text": p["text"],
++                                 "expect_reply": p.get("expect_reply", True),
++                             }
++                     self._send_cors(200)
++                     self.wfile.write(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
++                 else:
++                     self._send_cors(404)
++                     self.wfile.write(b'{"error":"not_found"}')
++             def do_POST(self):
++                 length = int(self.headers.get("Content-Length", 0))
++                 body = self.rfile.read(length).decode("utf-8", errors="replace")
++                 app_ref._browser_last_ping = time.time()
++                 if self.path == "/apply":
++                     self._send_cors(200)
++                     self.wfile.write(b'{"status":"ok"}')
++                     if body.strip():
++                         app_ref.after(10, lambda t=body: app_ref._apply_from_browser_push(t))
++                 elif self.path == "/ai_event":
++                     self._send_cors(200)
++                     self.wfile.write(b'{"status":"ok"}')
++                     try:
++                         data = json.loads(body) if body.strip() else {}
++                     except Exception:
++                         data = {"kind": "code", "text": body}
++                     app_ref.after(10, lambda d=data: app_ref._handle_browser_ai_event(d))
++                 elif self.path == "/browser_error":
++                     self._send_cors(200)
++                     self.wfile.write(b'{"status":"ok"}')
++                     try:
++                         data = json.loads(body) if body.strip() else {}
++                         err_msg = data.get("error", "Неизвестная ошибка браузерного скрипта")
++                     except Exception:
++                         err_msg = body.strip() or "Ошибка браузерного скрипта"
++                     app_ref.after(10, lambda m=err_msg: app_ref._handle_browser_bridge_error(m))
++                 else:
++                     self._send_cors(404)
++                     self.wfile.write(b'{"error":"not_found"}')
++             def log_message(self, format, *args):
++                 pass
++         def run_srv():
++             try:
++                 srv = ThreadingHTTPServer(("127.0.0.1", 17321), BridgeHandler)
++                 srv.serve_forever()
++             except Exception:
++                 pass
++         threading.Thread(target=run_srv, daemon=True).start()
++     def _apply_from_browser_push(self, text: str):
++         if not self.auto_apply_var.get() and not self._autopilot_running:
++             return
++         norm = text.replace('\r\n', '\n')
++         sig = self._get_blocks_signature(norm)
++         is_manual_push = "<!-- push_" in norm
++         if sig and not is_manual_push and sig in self._processed_signatures:
++             return
++         if sig:
++             self._processed_signatures.add(sig)
++         self.apply_from_clipboard(is_auto=True, direct_text=text)
++         if self.modified_files:
++             self.bell()
++             self.status_var.set("🌐 [НАПРЯМУЮ ИЗ БРАУЗЕРА] " + self.status_var.get())
++     def _handle_browser_bridge_error(self, err_msg: str):
++         self.log_write(f"❌ [Браузерный мост] {err_msg}\n", "log_err")
++         if self._autopilot_running:
++             self._autopilot_fail_step(f"Ошибка браузера: {err_msg}")
++     def _handle_browser_ai_event(self, data: dict):
++         kind = (data.get("kind") or "").strip().lower()
++         text = (data.get("text") or "").replace('\r\n', '\n')
++         is_manual = bool(data.get("manual"))
++         if not text.strip():
++             return
++         if kind == "plan":
++             parsed = self._parse_plan_steps_from_text(text)
++             if parsed:
++                 if self._autopilot_running and not is_manual:
++                     self.log_write("ℹ️ [АВТОПИЛОТ] Получен PLAN_STEPS во время выполнения шага — проигнорировано.\n", "log_info")
++                     return
++                 self._set_active_steps(parsed)
++                 self.bell()
++                 self.log_write(f"\n📋 [АВТО-ШАГИ] Автоматически загружен план из AI Studio: {len(parsed)} шаг(ов)!\n", "log_ok")
++                 for i, st in enumerate(parsed, 1):
++                     self.log_write(f"   {i}. {st['title']}\n", "log_info")
++                 self.status_var.set(f"📋 Загружено авто-шагов из AI Studio: {len(parsed)} шт. — нажмите «▶ Старт»!")
++             return
++         if kind == "need_code":
++             if self._autopilot_running and self._autopilot_phase == "waiting_ai":
++                 self._autopilot_handle_ai_need_request(text)
++             else:
++                 self.log_write("ℹ️ [AI Bridge] Получен запрос NEED_METHODS/NEED_FILES (Автопилот не запущен — используйте кнопки копирования).\n", "log_info")
++             return
++         if kind == "code":
++             self._apply_from_browser_push(text)
++             return
++         if kind == "text":
++             if self._autopilot_running and self._autopilot_phase == "waiting_ai":
++                 preview = " ".join(text.strip().split())[:180]
++                 self._autopilot_fail_step(f"ИИ ответил текстом без блоков SEARCH/REPLACE и без NEED_METHODS/NEED_FILES: {preview}")
++     # ================= ПЕРСОНАЛЬНЫЕ НАСТРОЙКИ GIT ПО ПРОЕКТАМ =================
++     def _norm_proj_key(self, proj_path: str | None) -> str:
++         if not proj_path:
++             return ""
++         return os.path.normcase(os.path.abspath(proj_path))
++     def _load_project_git_prefs(self, proj_path: str | None, fallback_push: bool = False, fallback_pull: bool = True, fallback_tags: bool = False):
++         key = self._norm_proj_key(proj_path)
++         prefs = self._project_git_prefs.get(key)
++         if prefs is None:
++             prefs = {
++                 "auto_git_push": fallback_push,
++                 "auto_git_pull": fallback_pull,
++                 "auto_git_tags": fallback_tags,
++             }
++             if key:
++                 self._project_git_prefs[key] = dict(prefs)
++         self._suppress_pref_save = True
++         try:
++             self.auto_git_push_var.set(bool(prefs.get("auto_git_push", False)))
++             self.auto_git_pull_var.set(bool(prefs.get("auto_git_pull", True)))
++             self.auto_git_tags_var.set(bool(prefs.get("auto_git_tags", False)))
++         finally:
++             self._suppress_pref_save = False
++     def _on_git_pref_changed(self):
++         if self._suppress_pref_save:
++             return
++         key = self._norm_proj_key(self.active_project)
++         if key:
++             self._project_git_prefs[key] = {
++                 "auto_git_push": self.auto_git_push_var.get(),
++                 "auto_git_pull": self.auto_git_pull_var.get(),
++                 "auto_git_tags": self.auto_git_tags_var.get(),
++             }
++         self._save_config()
++     # ================= АВТО-ШАГИ (AUTOPILOT) =================
++     def _update_bridge_indicator_tick(self):
++         try:
++             connected = (time.time() - self._browser_last_ping) < 5.0
++             if hasattr(self, "bridge_status_lbl"):
++                 if connected:
++                     self.bridge_status_lbl.config(text="🟢 AI Studio", fg="#7ee787")
++                 else:
++                     self.bridge_status_lbl.config(text="⚪ Нет моста", fg="#8b949e")
++         except Exception:
++             pass
++         self.after(2000, self._update_bridge_indicator_tick)
++     def _get_active_steps(self) -> list[dict]:
++         key = self._norm_proj_key(self.active_project)
++         if not key:
++             return []
++         return self._project_steps.setdefault(key, [])
++     def _set_active_steps(self, steps: list[dict]):
++         key = self._norm_proj_key(self.active_project)
++         if not key:
++             return
++         self._project_steps[key] = steps
++         self._refresh_steps_tree()
++         self._save_config()
++     def _refresh_steps_tree(self):
++         if not hasattr(self, "steps_tree"):
++             return
++         sel_idx = self._get_selected_step_index()
++         self.steps_tree.delete(*self.steps_tree.get_children())
++         steps = self._get_active_steps()
++         done_cnt = sum(1 for s in steps if s.get("status") == "done")
++         err_cnt = sum(1 for s in steps if s.get("status") == "error")
++         run_tag = " ⚡" if self._autopilot_running else ""
++         err_part = f" | 🔴{err_cnt}" if err_cnt else ""
++         self.steps_title_lbl.config(text=f"🤖 АВТО-ШАГИ ({done_cnt}/{len(steps)}{err_part}){run_tag}")
++         icon_map = {
++             "pending": ("⬜", "step_pending"),
++             "running": ("🟡", "step_running"),
++             "done": ("🟢", "step_done"),
++             "error": ("🔴", "step_error"),
++         }
++         iids = []
++         for idx, st in enumerate(steps):
++             ico, tag = icon_map.get(st.get("status", "pending"), ("⬜", "step_pending"))
++             extra = []
++             if st.get("methods"):
++                 extra.append(f"🔧{len(st['methods'])}")
++             if st.get("files"):
++                 extra.append(f"📄{len(st['files'])}")
++             suf = f" [{' '.join(extra)}]" if extra else ""
++             lbl = f"{ico} {idx + 1}. {st.get('title', '')}{suf}"
++             iid = self.steps_tree.insert("", tk.END, text=lbl, values=(idx,), tags=(tag,))
++             iids.append(iid)
++         if sel_idx is not None and 0 <= sel_idx < len(iids):
++             self.steps_tree.selection_set(iids[sel_idx])
++         elif self._autopilot_step_idx is not None and 0 <= self._autopilot_step_idx < len(iids):
++             self.steps_tree.see(iids[self._autopilot_step_idx])
++     def _get_selected_step_index(self) -> int | None:
++         if not hasattr(self, "steps_tree"):
++             return None
++         sel = self.steps_tree.selection()
++         if not sel:
++             return None
++         vals = self.steps_tree.item(sel[0], "values")
++         if not vals:
++             return None
++         try:
++             return int(vals[0])
++         except Exception:
++             return None
++     def _parse_plan_steps_from_text(self, raw_text: str) -> list[dict]:
++         """Парсит PLAN_STEPS: (STEP 1: ... | METHODS: ... | FILES: ...) или обычный нумерованный список шагов."""
++         text = (raw_text or "").replace('\r\n', '\n')
++         lines = text.split('\n')
++         has_plan_hdr = bool(re.search(r'^\s*PLAN_STEPS\s*:', text, re.IGNORECASE | re.MULTILINE))
++         scan_lines = []
++         if has_plan_hdr:
++             in_plan = False
++             for ln in lines:
++                 s = ln.strip()
++                 if re.match(r'^PLAN_STEPS\s*:', s, re.IGNORECASE):
++                     in_plan = True
++                     continue
++                 if in_plan:
++                     if s.startswith('```'):
++                         if scan_lines:
++                             in_plan = False
++                         continue
++                     if s:
++                         scan_lines.append(s)
++         else:
++             scan_lines = [ln.strip() for ln in lines if ln.strip()]
++         steps = []
++         step_rx = re.compile(r'^(?:[-*•]\s*)?(?:(?:STEP|ШАГ)\s*\d+\s*[:.)\-–—]\s*|\d+\s*[.)]\s+)(.+)$', re.IGNORECASE)
++         for s in scan_lines:
++             if s.startswith('```'):
++                 continue
++             m = step_rx.match(s)
++             if not m:
++                 continue
++             body = m.group(1).strip()
++             if not body:
++                 continue
++             parts = [p.strip() for p in body.split('|')]
++             title = parts[0].strip(' `*')
++             methods, files = [], []
++             for seg in parts[1:]:
++                 if re.match(r'^METHODS?\s*:', seg, re.IGNORECASE):
++                     val = re.sub(r'^METHODS?\s*:', '', seg, flags=re.IGNORECASE).strip()
++                     methods.extend([x.strip(' `') for x in re.split(r'[,;]+', val) if x.strip(' `') and x.strip(' `').lower() not in ('нет', 'none', '-')])
++                 elif re.match(r'^FILES?\s*:', seg, re.IGNORECASE):
++                     val = re.sub(r'^FILES?\s*:', '', seg, flags=re.IGNORECASE).strip()
++                     files.extend([x.strip(' `') for x in re.split(r'[,;]+', val) if x.strip(' `') and x.strip(' `').lower() not in ('нет', 'none', '-')])
++             if title:
++                 steps.append({
++                     "id": f"st_{len(steps) + 1}_{int(time.time() * 1000)}",
++                     "title": title,
++                     "methods": methods,
++                     "files": files,
++                     "status": "pending",
++                     "error": "",
++                 })
++         return steps
++     def import_steps_from_clipboard(self):
++         raw_clip = self.get_clipboard().replace('\r\n', '\n')
++         if not raw_clip.strip():
++             messagebox.showinfo("Буфер пуст", "Сначала скопируйте план шагов от ИИ (PLAN_STEPS или нумерованный список).")
++             return
++         parsed = self._parse_plan_steps_from_text(raw_clip)
++         if not parsed:
++             messagebox.showwarning("Шаги не найдены", "В буфере обмена не обнаружен список шагов (формат STEP 1: ... или 1. ...).")
++             return
++         self.stop_autopilot(silent=True)
++         self._set_active_steps(parsed)
++         self.log_write(f"\n📋 [АВТО-ШАГИ] Загружено из буфера: {len(parsed)} шаг(ов).\n", "log_ok")
++         self.status_var.set(f"📋 Загружено авто-шагов: {len(parsed)} шт. — нажмите «▶ Старт»!")
++     def copy_plan_prompt(self):
++         if not self.files_cache:
++             self.reload_project()
++         win = tk.Toplevel(self)
++         win.title("📝 Разбить задачу на авто-шаги")
++         win.geometry("620x320")
++         win.configure(bg="#1e1e1e")
++         win.transient(self)
++         win.grab_set()
++         tk.Label(win, text="Опишите большую задачу (ИИ разобьёт её на шаги с нужными методами и классами):", bg="#252526", fg="#4ec9b0", font=("Segoe UI", 9, "bold"), anchor="w", padx=12, pady=8).pack(fill=tk.X)
++         body = tk.Frame(win, bg="#1e1e1e", padx=12, pady=10)
++         body.pack(fill=tk.BOTH, expand=True)
++         task_txt = tk.Text(body, height=8, bg="#2d2d30", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Consolas", 10), wrap=tk.WORD, padx=8, pady=8)
++         task_txt.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
++         task_txt.focus_set()
++         def build_prompt() -> str:
++             t = task_txt.get("1.0", tk.END).strip()
++             skeletons = [self._extract_file_skeleton(rp, cd) for rp, cd in self.files_cache.items()]
++             return (
++                 "Вот полная архитектурная структура проекта (файлы, классы, поля, свойства и сигнатуры методов):\n\n"
++                 + "\n\n".join(skeletons)
++                 + "\n\n-------------------------------------------------------------------\n"
++                 "🤖 РАЗБЕЙ ЗАДАЧУ НА АВТО-ШАГИ (ТОЛЬКО ПЛАН, БЕЗ КОДА И БЕЗ ОБЪЯСНЕНИЙ!)\n"
++                 "-------------------------------------------------------------------\n"
++                 "1. НЕ пиши блоки SEARCH/REPLACE сейчас — только пошаговый план.\n"
++                 "2. Для КАЖДОГО шага укажи точные существующие методы/классы (METHODS) и/или файлы (FILES) из карты проекта, "
++                 "которые программа должна автоматически передать тебе на этом шаге.\n"
++                 "3. Ответь СТРОГО в таком формате:\n\n"
++                 "```text\n"
++                 "PLAN_STEPS:\n"
++                 "STEP 1: Краткое чёткое описание шага 1 | METHODS: путь/файла::Класс.Метод1, путь/файла::Метод2 | FILES: путь/файла2\n"
++                 "STEP 2: Краткое чёткое описание шага 2 | METHODS: путь/файла::ДругойМетод\n"
++                 "```\n"
++                 "-------------------------------------------------------------------\n"
++                 f"Большое задание: {t}"
++             )
++         def send_to_ai():
++             if not task_txt.get("1.0", tk.END).strip():
++                 messagebox.showwarning("Пусто", "Введите текст задания!", parent=win)
++                 return
++             pr = build_prompt()
++             self.set_clipboard(pr)
++             win.destroy()
++             if (time.time() - self._browser_last_ping) < 6.0:
++                 self._autopilot_enqueue_prompt(pr, expect_reply=False)
++                 self.log_write("\n📝 [АВТО-ШАГИ] Запрос на разбиение задачи отправлен в AI Studio (и скопирован в буфер).\n", "log_info")
++                 self.status_var.set("📝 Промпт плана отправлен в AI Studio — жду PLAN_STEPS!")
++             else:
++                 self.log_write("\n📋 [АВТО-ШАГИ] Промпт для разбиения на шаги скопирован в буфер (вставьте Ctrl+V в AI Studio).\n", "log_info")
++                 self.status_var.set("📋 Промпт плана скопирован в буфер (Ctrl+V в AI Studio)!")
++         def copy_only():
++             pr = build_prompt()
++             self.set_clipboard(pr)
++             win.destroy()
++             self.status_var.set("📋 Промпт для разбиения задачи на шаги скопирован в буфер (Ctrl+V)!")
++         row = tk.Frame(body, bg="#1e1e1e")
++         row.pack(fill=tk.X)
++         bs_d = {"relief": tk.FLAT, "font": ("Segoe UI", 9, "bold"), "padx": 12, "pady": 6, "cursor": "hand2"}
++         tk.Button(row, text="🚀 Отправить в AI Studio", bg="#1f6f54", fg="white", activebackground="#29916e", command=send_to_ai, **bs_d).pack(side=tk.LEFT)
++         tk.Button(row, text="📋 Только скопировать", bg="#0e639c", fg="white", activebackground="#1479bd", command=copy_only, **bs_d).pack(side=tk.LEFT, padx=8)
++         tk.Button(row, text="Отмена", bg="#333337", fg="#cccccc", command=win.destroy, **bs_d).pack(side=tk.RIGHT)
++     def _on_step_select(self, event=None):
++         idx = self._get_selected_step_index()
++         steps = self._get_active_steps()
++         if idx is None or idx >= len(steps):
++             return
++         st = steps[idx]
++         self.current_file = None
++         self.sticky_target_line = None
++         self.sticky_var.set("")
++         st_ru = {"pending": "⬜ Ожидает", "running": "🟡 В процессе", "done": "🟢 Выполнен", "error": "🔴 Ошибка"}.get(st.get("status", "pending"), "⬜ Ожидает")
++         self.view_mode_lbl.config(text=f"🤖 Шаг #{idx + 1} — {st_ru}")
++         self.editor.delete("1.0", tk.END)
++         self.editor.insert(tk.END, f"=== 🤖 АВТО-ШАГ #{idx + 1} ({st_ru}) ===\n\n", "header")
++         self.editor.insert(tk.END, f"Задача:\n{st.get('title', '')}\n\n")
++         self.editor.insert(tk.END, "Запрашиваемые методы/классы (METHODS):\n", "header")
++         self.editor.insert(tk.END, (", ".join(st.get("methods") or []) or "— (будет отправлена карта проекта)") + "\n\n")
++         self.editor.insert(tk.END, "Запрашиваемые файлы (FILES):\n", "header")
++         self.editor.insert(tk.END, (", ".join(st.get("files") or []) or "—") + "\n\n")
++         if st.get("error"):
++             self.editor.insert(tk.END, "=== 🔴 ОШИБКА ШАГА ===\n", "header")
++             self.editor.insert(tk.END, st["error"] + "\n", "diff_del")
++     def _on_step_double_click(self, event=None):
++         idx = self._get_selected_step_index()
++         if idx is not None:
++             self._edit_step_dialog(idx)
++     def _on_step_right_click(self, event):
++         iid = self.steps_tree.identify_row(event.y)
++         if iid:
++             self.steps_tree.selection_set(iid)
++             self.steps_menu.post(event.x_root, event.y_root)
++     def _add_step_dialog(self):
++         self._edit_step_dialog(None)
++     def _edit_step_dialog(self, idx: int | None):
++         steps = self._get_active_steps()
++         cur = steps[idx] if (idx is not None and 0 <= idx < len(steps)) else None
++         win = tk.Toplevel(self)
++         win.title("✏️ Редактировать шаг" if cur else "➕ Новый авто-шаг")
++         win.geometry("560x310")
++         win.configure(bg="#1e1e1e")
++         win.transient(self)
++         win.grab_set()
++         body = tk.Frame(win, bg="#1e1e1e", padx=12, pady=10)
++         body.pack(fill=tk.BOTH, expand=True)
++         tk.Label(body, text="Описание задачи шага:", bg="#1e1e1e", fg="#dcdcdc", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill=tk.X)
++         title_ent = tk.Text(body, height=4, bg="#2d2d30", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Consolas", 9), wrap=tk.WORD, padx=6, pady=6)
++         title_ent.pack(fill=tk.X, pady=(3, 8))
++         if cur:
++             title_ent.insert("1.0", cur.get("title", ""))
++         tk.Label(body, text="Методы / классы через запятую (напр. main.py::AIBridgeApp._build_ui):", bg="#1e1e1e", fg="#9cdcfe", font=("Segoe UI", 8, "bold"), anchor="w").pack(fill=tk.X)
++         meth_var = tk.StringVar(value=", ".join(cur.get("methods", [])) if cur else "")
++         tk.Entry(body, textvariable=meth_var, bg="#2d2d30", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Consolas", 9)).pack(fill=tk.X, ipady=4, pady=(2, 8))
++         tk.Label(body, text="Файлы целиком через запятую (опционально, напр. Program.cs):", bg="#1e1e1e", fg="#9cdcfe", font=("Segoe UI", 8, "bold"), anchor="w").pack(fill=tk.X)
++         file_var = tk.StringVar(value=", ".join(cur.get("files", [])) if cur else "")
++         tk.Entry(body, textvariable=file_var, bg="#2d2d30", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Consolas", 9)).pack(fill=tk.X, ipady=4, pady=(2, 10))
++         def save_step():
++             t = title_ent.get("1.0", tk.END).strip()
++             if not t:
++                 messagebox.showwarning("Пусто", "Введите описание шага!", parent=win)
++                 return
++             m_list = [x.strip() for x in re.split(r'[,;]+', meth_var.get()) if x.strip()]
++             f_list = [x.strip() for x in re.split(r'[,;]+', file_var.get()) if x.strip()]
++             if cur is not None:
++                 cur["title"] = t
++                 cur["methods"] = m_list
++                 cur["files"] = f_list
++             else:
++                 steps.append({
++                     "id": f"st_{len(steps) + 1}_{int(time.time() * 1000)}",
++                     "title": t,
++                     "methods": m_list,
++                     "files": f_list,
++                     "status": "pending",
++                     "error": "",
++                 })
++             self._set_active_steps(steps)
++             win.destroy()
++         row = tk.Frame(body, bg="#1e1e1e")
++         row.pack(fill=tk.X)
++         bs_d = {"relief": tk.FLAT, "font": ("Segoe UI", 9, "bold"), "padx": 12, "pady": 5, "cursor": "hand2"}
++         tk.Button(row, text="💾 Сохранить", bg="#1f6f54", fg="white", command=save_step, **bs_d).pack(side=tk.LEFT)
++         tk.Button(row, text="Отмена", bg="#333337", fg="#cccccc", command=win.destroy, **bs_d).pack(side=tk.RIGHT)
++         title_ent.focus_set()
++     def _set_step_status(self, new_status: str):
++         idx = self._get_selected_step_index()
++         steps = self._get_active_steps()
++         if idx is None or idx >= len(steps):
++             return
++         steps[idx]["status"] = new_status
++         if new_status != "error":
++             steps[idx]["error"] = ""
++         self._set_active_steps(steps)
++         self._on_step_select()
++     def _move_step(self, delta: int):
++         idx = self._get_selected_step_index()
++         steps = self._get_active_steps()
++         if idx is None or self._autopilot_running:
++             return
++         ni = idx + delta
++         if 0 <= ni < len(steps):
++             steps[idx], steps[ni] = steps[ni], steps[idx]
++             self._set_active_steps(steps)
++             children = self.steps_tree.get_children()
++             if 0 <= ni < len(children):
++                 self.steps_tree.selection_set(children[ni])
++     def _delete_step(self):
++         idx = self._get_selected_step_index()
++         steps = self._get_active_steps()
++         if idx is None or idx >= len(steps):
++             return
++         if self._autopilot_running and self._autopilot_step_idx == idx:
++             self.stop_autopilot(silent=True)
++         steps.pop(idx)
++         self._set_active_steps(steps)
++     def _clear_all_steps(self):
++         steps = self._get_active_steps()
++         if not steps:
++             return
++         if messagebox.askyesno("Очистить шаги", f"Удалить все авто-шаги ({len(steps)} шт.) для текущего проекта?"):
++             self.stop_autopilot(silent=True)
++             self._set_active_steps([])
++     def _autopilot_enqueue_prompt(self, prompt_text: str, expect_reply: bool = True):
++         with self._autopilot_prompt_lock:
++             self._autopilot_pending_prompt = {
++                 "id": f"ap_{int(time.time() * 1000)}_{id(prompt_text) & 0xffff}",
++                 "text": prompt_text,
++                 "dispatched": False,
++                 "expect_reply": expect_reply,
++             }
++     def _autopilot_clear_pending_prompt(self):
++         with self._autopilot_prompt_lock:
++             self._autopilot_pending_prompt = None
++     def _autopilot_cancel_verify_timer(self):
++         if self._autopilot_verify_timer_id is not None:
++             try:
++                 self.after_cancel(self._autopilot_verify_timer_id)
++             except Exception:
++                 pass
++             self._autopilot_verify_timer_id = None
++     def start_autopilot(self, start_from_idx: int | None = None):
++         steps = self._get_active_steps()
++         if not steps:
++             messagebox.showinfo("Нет шагов", "Список авто-шагов пуст! Нажмите «📝 Промпт» или «📥 Из буфера», чтобы загрузить шаги.")
++             return
++         if start_from_idx is None:
++             target_idx = next((i for i, s in enumerate(steps) if s.get("status") != "done"), None)
++             if target_idx is None:
++                 if messagebox.askyesno("Все шаги выполнены", "Все шаги уже отмечены зелёным (выполнены).\nСбросить статусы и запустить заново с шага 1?"):
++                     for s in steps:
++                         s["status"] = "pending"
++                         s["error"] = ""
++                     self._set_active_steps(steps)
++                     target_idx = 0
++                 else:
++                     return
++         else:
++             target_idx = start_from_idx
++             for i in range(target_idx, len(steps)):
++                 if steps[i].get("status") == "error":
++                     steps[i]["status"] = "pending"
++                     steps[i]["error"] = ""
++         if (time.time() - self._browser_last_ping) > 8.0:
++             self.log_write(
++                 "\n⚠️ [АВТОПИЛОТ] Мост с Google AI Studio v4.0 ещё не отвечает! "
++                 "Обновите Tampermonkey-скрипт (кнопка «🌐 Скрипт») и откройте вкладку AI Studio — промпт отправится автоматически сразу при подключении.\n",
++                 "log_reason",
++             )
++         self._autopilot_running = True
++         self._autopilot_phase = "idle"
++         self._autopilot_pending_commit = None
++         self._autopilot_run_step(target_idx)
++     def stop_autopilot(self, silent: bool = False):
++         was_running = self._autopilot_running
++         self._autopilot_running = False
++         self._autopilot_phase = "idle"
++         self._autopilot_pending_commit = None
++         self._autopilot_cancel_verify_timer()
++         self._autopilot_clear_pending_prompt()
++         if self._autopilot_stop_by_verify or was_running:
++             self._autopilot_stop_by_verify = True
++             self.stop_project(silent=True)
++             self._autopilot_stop_by_verify = False
++         steps = self._get_active_steps()
++         changed = False
++         for s in steps:
++             if s.get("status") == "running":
++                 s["status"] = "pending"
++                 changed = True
++         self._autopilot_step_idx = None
++         if changed:
++             self._set_active_steps(steps)
++         else:
++             self._refresh_steps_tree()
++         if not silent and was_running:
++             self.log_write("\n⏹ [АВТОПИЛОТ] Выполнение шагов остановлено пользователем.\n", "log_reason")
++             self.status_var.set("⏹ Автопилот остановлен.")
++     def _autopilot_run_step(self, idx: int):
++         if not self._autopilot_running:
++             return
++         steps = self._get_active_steps()
++         while idx < len(steps) and steps[idx].get("status") == "done":
++             idx += 1
++         if idx >= len(steps):
++             self._autopilot_running = False
++             self._autopilot_phase = "idle"
++             self._autopilot_step_idx = None
++             self._refresh_steps_tree()
++             self.bell()
++             self.log_write("\n🎉 [АВТОПИЛОТ] ВСЕ ШАГИ ПЛАНА УСПЕШНО ВЫПОЛНЕНЫ!\n", "log_ok")
++             self.status_var.set("🎉 Автопилот: все шаги успешно выполнены!")
++             return
++         step = steps[idx]
++         step["status"] = "running"
++         step["error"] = ""
++         self._autopilot_step_idx = idx
++         self._autopilot_need_rounds = 0
++         self._autopilot_pending_commit = None
++         self._set_active_steps(steps)
++         now_t = datetime.now().strftime("%H:%M:%S")
++         self.log_write(f"\n{'═' * 70}\n🕒 [{now_t}] 🟡 [АВТОПИЛОТ] ЗАПУСК ШАГА #{idx + 1}/{len(steps)}: {step['title']}\n", "log_head")
++         self.status_var.set(f"🟡 Автопилот — Шаг #{idx + 1}/{len(steps)}: {step['title'][:65]}")
++         self.reload_project()
++         # Собираем запрошенные для шага методы/классы и файлы; если чего-то нет — сразу ошибка (красный) и стоп!
++         code_parts = []
++         missing_all = []
++         if step.get("methods"):
++             m_req = "NEED_METHODS:\n" + "\n".join(step["methods"])
++             found_m, miss_m = self._extract_and_resolve_requested_methods(
++                 m_req, self.active_project, self.files_cache, self.struct_cache
++             )
++             if miss_m:
++                 missing_all.extend(miss_m)
++             elif not found_m:
++                 missing_all.extend(step["methods"])
++             else:
++                 for it in found_m:
++                     rel_p = it["rel_path"]
++                     content = self.files_cache.get(rel_p, "")
++                     lines = content.split('\n')
++                     s_ln = max(1, min(int(it["start"]), len(lines)))
++                     e_ln = max(s_ln, min(int(it["end"]), len(lines)))
++                     real_s = s_ln
++                     while real_s > 1:
++                         prev = lines[real_s - 2].strip()
++                         if prev.startswith('@') or (prev.startswith('[') and prev.endswith(']')):
++                             real_s -= 1
++                         else:
++                             break
++                     snip = '\n'.join(lines[real_s - 1:e_ln]).rstrip('\n')
++                     lang = self._guess_code_lang(rel_p)
++                     k_ru = "класс" if it["kind"] == "class" else "метод"
++                     code_parts.append(f"FILE: {rel_p} ({k_ru} {it['label']}, стр. {real_s}-{e_ln})\n```{lang}\n{snip}\n```")
++         if step.get("files"):
++             f_req = "NEED_FILES:\n" + "\n".join(step["files"])
++             found_f, miss_f = self._extract_and_resolve_requested_files(
++                 f_req, self.active_project, self.files_cache, self.struct_cache
++             )
++             if miss_f:
++                 missing_all.extend(miss_f)
++             elif not found_f:
++                 missing_all.extend(step["files"])
++             else:
++                 for rel_p in found_f:
++                     content = self.files_cache.get(rel_p)
++                     if content is None:
++                         missing_all.append(rel_p)
++                         continue
++                     lang = self._guess_code_lang(rel_p)
++                     code_parts.append(f"FILE: {rel_p}\n```{lang}\n{content.rstrip()}\n```")
++         if missing_all:
++             self._autopilot_fail_step(f"Не найдены указанные в шаге классы/методы/файлы: {', '.join(missing_all)}")
++             return
++         done_summary = [f"  - Шаг {i + 1} (выполнен): {s['title']}" for i, s in enumerate(steps[:idx]) if s.get("status") == "done"]
++         plan_ctx = ""
++         if done_summary:
++             plan_ctx = "Уже выполненные шаги:\n" + "\n".join(done_summary) + "\n\n"
++         if code_parts:
++             context_block = "Актуальный код нужных классов/методов/файлов для этого шага:\n\n" + "\n\n".join(code_parts)
++             self.log_write(f"📦 [АВТОПИЛОТ] Подготовлено блоков контекста для AI Studio: {len(code_parts)} шт.\n", "log_info")
++         else:
++             skeletons = [self._extract_file_skeleton(rp, cd) for rp, cd in self.files_cache.items()]
++             context_block = "Актуальная архитектурная карта проекта:\n\n" + "\n\n".join(skeletons)
++             self.log_write("🗺️ [АВТОПИЛОТ] Методы не заданы — отправляю карту проекта в AI Studio.\n", "log_info")
++         sheet = self._get_active_cheatsheet()
++         prompt_text = (
++             f"{plan_ctx}"
++             f"{context_block}\n\n"
++             f"{sheet}"
++             f"Выполни ТОЛЬКО ШАГ {idx + 1} из {len(steps)}: {step['title']}"
++         )
++         self._autopilot_phase = "waiting_ai"
++         self._autopilot_enqueue_prompt(prompt_text, expect_reply=True)
++         self.log_write(f"📤 [АВТОПИЛОТ] Промпт шага #{idx + 1} поставлен в очередь отправки в Google AI Studio...\n", "log_info")
++     def _autopilot_handle_ai_need_request(self, raw_text: str):
++         if not self._autopilot_running or self._autopilot_step_idx is None:
++             return
++         self._autopilot_need_rounds += 1
++         if self._autopilot_need_rounds > 4:
++             self._autopilot_fail_step("Превышен лимит повторных запросов кода ИИ на одном шаге (>4).")
++             return
++         self.reload_project()
++         has_nm = bool(re.search(r'^\s*NEED_METHODS\s*:', raw_text, re.IGNORECASE | re.MULTILINE))
++         has_nf = bool(re.search(r'^\s*NEED_FILES\s*:', raw_text, re.IGNORECASE | re.MULTILINE))
++         parts = []
++         missing_all = []
++         collected_names = []
++         if has_nm or not has_nf:
++             found_m, miss_m = self._extract_and_resolve_requested_methods(
++                 raw_text, self.active_project, self.files_cache, self.struct_cache
++             )
++             missing_all.extend(miss_m)
++             for it in found_m:
++                 rel_p = it["rel_path"]
++                 content = self.files_cache.get(rel_p, "")
++                 lines = content.split('\n')
++                 s_ln = max(1, min(int(it["start"]), len(lines)))
++                 e_ln = max(s_ln, min(int(it["end"]), len(lines)))
++                 real_s = s_ln
++                 while real_s > 1:
++                     prev = lines[real_s - 2].strip()
++                     if prev.startswith('@') or (prev.startswith('[') and prev.endswith(']')):
++                         real_s -= 1
++                     else:
++                         break
++                 snip = '\n'.join(lines[real_s - 1:e_ln]).rstrip('\n')
++                 lang = self._guess_code_lang(rel_p)
++                 k_ru = "класс" if it["kind"] == "class" else "метод"
++                 parts.append(f"FILE: {rel_p} ({k_ru} {it['label']}, стр. {real_s}-{e_ln})\n```{lang}\n{snip}\n```")
++                 collected_names.append(f"{rel_p}::{it['label']}")
++         if has_nf:
++             found_f, miss_f = self._extract_and_resolve_requested_files(
++                 raw_text, self.active_project, self.files_cache, self.struct_cache
++             )
++             missing_all.extend(miss_f)
++             for rel_p in found_f:
++                 content = self.files_cache.get(rel_p)
++                 if content is None:
++                     missing_all.append(rel_p)
++                     continue
++                 lang = self._guess_code_lang(rel_p)
++                 parts.append(f"FILE: {rel_p}\n```{lang}\n{content.rstrip()}\n```")
++                 collected_names.append(rel_p)
++         if missing_all or not parts:
++             miss_str = ", ".join(missing_all) if missing_all else "не удалось распознать ни одного метода/класса/файла"
++             self._autopilot_fail_step(f"ИИ запросил отсутствующие в проекте элементы: {miss_str}")
++             return
++         if self.auto_git_push_var.get():
++             reply_rule = (
++                 "\n\nОтветь ТОЛЬКО коротким блоком COMMIT_TITLE / COMMIT_DESC (1–2 предложения) "
++                 "и блоками кода с FILE: и SEARCH/REPLACE (без лишнего текста)."
++             )
++         else:
++             reply_rule = "\n\nОтветь ТОЛЬКО блоками кода с FILE: и SEARCH/REPLACE (без объяснений)."
++         bundle = f"Вот запрошенный код ({len(parts)} шт.):\n\n" + "\n\n".join(parts) + reply_rule
++         self.log_write(f"🔁 [АВТОПИЛОТ] ИИ запросил код — автоматически отправляю в AI Studio: {', '.join(collected_names)}\n", "log_info")
++         self._autopilot_enqueue_prompt(bundle, expect_reply=True)
++     def _autopilot_on_apply_finished(self, result_info: dict):
++         if not self._autopilot_running or self._autopilot_step_idx is None:
++             return
++         failed = int(result_info.get("failed", 0))
++         applied = int(result_info.get("applied", 0))
++         already = int(result_info.get("already", 0))
++         errors = result_info.get("errors") or []
++         if failed > 0:
++             reason = "; ".join(errors[:3]) if errors else f"Не применено блоков: {failed}"
++             self._autopilot_fail_step(f"Ошибка применения кода: {reason}")
++             return
++         if applied == 0 and already == 0:
++             self._autopilot_fail_step("Ответ ИИ не внёс ни одного изменения (0 блоков применено).")
++             return
++         if result_info.get("modified_files"):
++             self._autopilot_pending_commit = (
++                 result_info.get("commit_title", ""),
++                 result_info.get("commit_desc", ""),
++             )
++         self.log_write(f"✅ [АВТОПИЛОТ] Код шага #{self._autopilot_step_idx + 1} применён (изменено блоков: {applied}).\n", "log_ok")
++         self._autopilot_start_verification()
++     def _autopilot_start_verification(self):
++         if not self._autopilot_running or self._autopilot_step_idx is None:
++             return
++         mode_lbl = self.step_verify_mode_var.get()
++         if mode_lbl == "Без проверки":
++             self._autopilot_complete_current_step()
++             return
++         kind, target, cwd = self._find_run_target()
++         if not kind:
++             self.log_write("ℹ️ [АВТОПИЛОТ] Цель сборки (.csproj / main.py) не найдена — пропускаю проверку.\n", "log_info")
++             self._autopilot_complete_current_step()
++             return
++         self._autopilot_phase = "verifying_build"
++         self.log_write(f"🔨 [АВТОПИЛОТ] Запускаю проверку сборки ({os.path.basename(target)})...\n", "log_info")
++         def on_build_done(rc: int, err_cnt: int):
++             if not self._autopilot_running or self._autopilot_phase != "verifying_build":
++                 return
++             if rc != 0 or err_cnt > 0:
++                 err_msgs = [f"{e.get('code', '')} {e.get('file', '')}:{e.get('line', 0)} {e.get('msg', '')}".strip() for e in self.build_errors[:3]]
++                 summary = " | ".join(err_msgs) or f"код выхода {rc}"
++                 self._autopilot_fail_step(f"Ошибка сборки проекта ({err_cnt} ош.): {summary}")
++                 return
++             self.log_write("✅ [АВТОПИЛОТ] Сборка прошла без ошибок!\n", "log_ok")
++             if mode_lbl == "Только сборка":
++                 self._autopilot_complete_current_step()
++             else:
++                 self._autopilot_start_run_smoke_test(kind, target, cwd)
++         if kind == "dotnet":
++             self._run_background_cmd(
++                 ["dotnet", "build", target, "--nologo", "-v", "minimal"],
++                 cwd,
++                 f"🔨 Авто-проверка сборки C#: {os.path.basename(target)}",
++                 is_run=False,
++                 open_browser=False,
++                 on_finished=on_build_done,
++             )
++         else:
++             py_exe = os.path.join(cwd, ".venv", "Scripts", "python.exe")
++             if not os.path.isfile(py_exe):
++                 py_exe = sys.executable or "python"
++             self._run_background_cmd(
++                 [py_exe, "-m", "py_compile", target],
++                 cwd,
++                 f"🔨 Авто-проверка синтаксиса Python: {os.path.basename(target)}",
++                 is_run=False,
++                 open_browser=False,
++                 on_finished=on_build_done,
++             )
++     def _autopilot_start_run_smoke_test(self, kind: str, target: str, cwd: str):
++         if not self._autopilot_running:
++             return
++         self._autopilot_phase = "verifying_run"
++         self._autopilot_stop_by_verify = False
++         self._autopilot_run_ok_scheduled = False
++         self._autopilot_cancel_verify_timer()
++         self.log_write(f"▶️ [АВТОПИЛОТ] Пробный запуск проекта для проверки ({os.path.basename(target)})...\n", "log_info")
++         def finish_run_success(note: str):
++             if not self._autopilot_running or self._autopilot_phase != "verifying_run":
++                 return
++             self._autopilot_cancel_verify_timer()
++             if self.build_errors:
++                 err_msgs = [f"{e.get('code', '')} {e.get('msg', '')}".strip() for e in self.build_errors[:2]]
++                 self._autopilot_stop_by_verify = True
++                 self.stop_project(silent=True)
++                 self._autopilot_stop_by_verify = False
++                 self._autopilot_fail_step(f"Ошибка при запуске проекта: {' | '.join(err_msgs)}")
++                 return
++             self.log_write(f"✅ [АВТОПИЛОТ] {note} — останавливаю проект и перехожу дальше.\n", "log_ok")
++             self._autopilot_stop_by_verify = True
++             self.stop_project(silent=True)
++             self._autopilot_stop_by_verify = False
++             self._autopilot_complete_current_step()
++         def on_run_ready(url_msg: str):
++             if not self._autopilot_running or self._autopilot_phase != "verifying_run" or self._autopilot_run_ok_scheduled:
++                 return
++             self._autopilot_run_ok_scheduled = True
++             self._autopilot_cancel_verify_timer()
++             self._autopilot_verify_timer_id = self.after(1500, lambda u=url_msg: finish_run_success(f"Проект успешно запустился ({u})"))
++         def on_run_finished(rc: int, err_cnt: int):
++             self._autopilot_cancel_verify_timer()
++             if self._autopilot_stop_by_verify or not self._autopilot_running or self._autopilot_phase != "verifying_run":
++                 return
++             if rc == 0 and err_cnt == 0:
++                 finish_run_success("Проект успешно запустился и корректно завершился (код 0)")
++             else:
++                 err_msgs = [f"{e.get('code', '')} {e.get('msg', '')}".strip() for e in self.build_errors[:3]]
++                 summary = " | ".join(err_msgs) or f"процесс аварийно завершился с кодом {rc}"
++                 self._autopilot_fail_step(f"Ошибка запуска проекта: {summary}")
++         if kind == "dotnet":
++             exe_name = os.path.splitext(os.path.basename(target))[0] + ".exe"
++             try:
++                 flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
++                 subprocess.run(["taskkill", "/F", "/IM", exe_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
++             except Exception:
++                 pass
++             self._run_background_cmd(
++                 ["dotnet", "run", "--no-build", "--project", target],
++                 cwd,
++                 f"▶️ Авто-проверка запуска C#: {os.path.basename(target)}",
++                 is_run=True,
++                 open_browser=False,
++                 on_finished=on_run_finished,
++                 on_run_ready=on_run_ready,
++             )
++             self._autopilot_verify_timer_id = self.after(6500, lambda: finish_run_success("Проект стабильно запустился без ошибок"))
++         else:
++             py_exe = os.path.join(cwd, ".venv", "Scripts", "python.exe")
++             if not os.path.isfile(py_exe):
++                 py_exe = sys.executable or "python"
++             self._run_background_cmd(
++                 [py_exe, target],
++                 cwd,
++                 f"▶️ Авто-проверка запуска Python: {os.path.basename(target)}",
++                 is_run=True,
++                 open_browser=False,
++                 on_finished=on_run_finished,
++                 on_run_ready=on_run_ready,
++             )
++             self._autopilot_verify_timer_id = self.after(4500, lambda: finish_run_success("Скрипт Python запустился без ошибок"))
++     def _autopilot_complete_current_step(self):
++         if not self._autopilot_running or self._autopilot_step_idx is None:
++             return
++         idx = self._autopilot_step_idx
++         steps = self._get_active_steps()
++         if idx < len(steps):
++             steps[idx]["status"] = "done"
++             steps[idx]["error"] = ""
++             self._set_active_steps(steps)
++             self.log_write(f"🟢 [АВТОПИЛОТ] ШАГ #{idx + 1} ВЫПОЛНЕН: {steps[idx]['title']}\n", "log_ok")
++         if self._autopilot_pending_commit and self.auto_git_push_var.get():
++             c_title, c_desc = self._autopilot_pending_commit
++             self._autopilot_pending_commit = None
++             self._git_commit_and_push_async(c_title, c_desc, is_auto=True)
++         else:
++             self._autopilot_pending_commit = None
++         self._autopilot_phase = "idle"
++         next_idx = idx + 1
++         self.after(1400, lambda ni=next_idx: self._autopilot_run_step(ni))
++     def _autopilot_fail_step(self, reason: str):
++         self._autopilot_cancel_verify_timer()
++         self._autopilot_clear_pending_prompt()
++         self._autopilot_pending_commit = None
++         self._autopilot_running = False
++         self._autopilot_phase = "idle"
++         idx = self._autopilot_step_idx
++         self._autopilot_step_idx = None
++         steps = self._get_active_steps()
++         if idx is not None and 0 <= idx < len(steps):
++             steps[idx]["status"] = "error"
++             steps[idx]["error"] = reason
++             self._set_active_steps(steps)
++             self.log_write(f"\n🔴 [АВТОПИЛОТ ОСТАНОВЛЕН] Ошибка на шаге #{idx + 1} ({steps[idx]['title']}):\n   ↳ {reason}\n", "log_err")
++             self.status_var.set(f"🔴 Автопилот остановлен на шаге #{idx + 1}: {reason[:80]}")
++         else:
++             self.log_write(f"\n🔴 [АВТОПИЛОТ ОСТАНОВЛЕН] {reason}\n", "log_err")
++             self.status_var.set(f"🔴 Автопилот остановлен: {reason[:80]}")
++         self.bell()
+```
+
+```diff
+@@ Изменение #8 @@
+- # --- КОЛОНКА 1 (СЛЕВА): ОБОЗРЕВАТЕЛЬ РЕШЕНИЙ VISUAL STUDIO ---
+-         left_frame = tk.Frame(main_paned, bg="#1f1f22")
+-         main_paned.add(left_frame, minsize=180, width=290, stretch="never")
+-         tk.Label(left_frame, text="Обозреватель решений", bg="#2d2d30", fg="#dcdcdc", font=("Segoe UI", 9, "bold"), anchor="w", padx=10, pady=6).pack(side=tk.TOP, fill=tk.X)
+-         tree_scroll = ttk.Scrollbar(left_frame)
+-         tree_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+-         self.tree = ttk.Treeview(left_frame, yscrollcommand=tree_scroll.set, show="tree")
+-         self.tree.pack(fill=tk.BOTH, expand=True)
+-         tree_scroll.config(command=self.tree.yview)
+-         self.tree.tag_configure("root_sln", foreground="#ffffff", font=("Segoe UI", 9, "bold"))
+-         self.tree.tag_configure("folder", foreground="#dcb67a", font=("Segoe UI", 9))
+-         self.tree.tag_configure("file_cs", foreground="#86c691", font=("Segoe UI", 9))
+-         self.tree.tag_configure("file_other", foreground="#dcdcdc", font=("Segoe UI", 9))
+-         self.tree.tag_configure("file_mod", foreground="#4ec9b0", font=("Segoe UI", 9, "bold"))
+-         self.tree.tag_configure("class_node", foreground="#4ec9b0", font=("Consolas", 9, "bold"))
+-         self.tree.tag_configure("method", foreground="#dcdcaa", font=("Consolas", 9))
+-         self.tree.tag_configure("method_mod", foreground="#ffb86c", background="#3b2e1e", font=("Consolas", 9, "bold"))
+-         self.tree.bind("<<TreeviewSelect>>", self.on_tree_select)
+-         self.tree.bind("<Button-3>", self.on_tree_right_click)
+-         self.tree_menu = tk.Menu(self, tearoff=0, bg="#2d2d30", fg="white", activebackground="#0e639c")
+-         self.tree_menu.add_command(label="📄 Копировать весь файл (Путь + Код)", command=lambda: self.copy_selected_item(force_whole_file=True))
+-         self.tree_menu.add_command(label="📦 Копировать выбранный класс / метод", command=lambda: self.copy_selected_item(force_whole_file=False))
+-         self.tree_menu.add_separator()
+-         self.tree_menu.add_command(label="📋 Копировать файл + Шпаргалку ИИ", command=self.copy_selected_file_with_cheatsheet)
++ # --- КОЛОНКА 1 (СЛЕВА): ОБОЗРЕВАТЕЛЬ РЕШЕНИЙ + АВТО-ШАГИ (AUTOPILOT) ---
++         left_frame = tk.Frame(main_paned, bg="#1f1f22")
++         main_paned.add(left_frame, minsize=200, width=300, stretch="never")
++         self.left_paned = tk.PanedWindow(left_frame, orient=tk.VERTICAL, bg="#1e1e1e", sashwidth=5, bd=0)
++         self.left_paned.pack(fill=tk.BOTH, expand=True)
++         self.left_paned.bind("<ButtonRelease-1>", lambda e: self.after(60, self._on_sash_dragged))
++         # Верх левой колонки: Обозреватель решений
++         tree_pane = tk.Frame(self.left_paned, bg="#1f1f22")
++         self.left_paned.add(tree_pane, minsize=140, height=420, stretch="always")
++         tk.Label(tree_pane, text="Обозреватель решений", bg="#2d2d30", fg="#dcdcdc", font=("Segoe UI", 9, "bold"), anchor="w", padx=10, pady=6).pack(side=tk.TOP, fill=tk.X)
++         tree_scroll = ttk.Scrollbar(tree_pane)
++         tree_scroll.pack(side=tk.RIGHT, fill=tk.Y)
++         self.tree = ttk.Treeview(tree_pane, yscrollcommand=tree_scroll.set, show="tree")
++         self.tree.pack(fill=tk.BOTH, expand=True)
++         tree_scroll.config(command=self.tree.yview)
++         self.tree.tag_configure("root_sln", foreground="#ffffff", font=("Segoe UI", 9, "bold"))
++         self.tree.tag_configure("folder", foreground="#dcb67a", font=("Segoe UI", 9))
++         self.tree.tag_configure("file_cs", foreground="#86c691", font=("Segoe UI", 9))
++         self.tree.tag_configure("file_other", foreground="#dcdcdc", font=("Segoe UI", 9))
++         self.tree.tag_configure("file_mod", foreground="#4ec9b0", font=("Segoe UI", 9, "bold"))
++         self.tree.tag_configure("class_node", foreground="#4ec9b0", font=("Consolas", 9, "bold"))
++         self.tree.tag_configure("method", foreground="#dcdcaa", font=("Consolas", 9))
++         self.tree.tag_configure("method_mod", foreground="#ffb86c", background="#3b2e1e", font=("Consolas", 9, "bold"))
++         self.tree.bind("<<TreeviewSelect>>", self.on_tree_select)
++         self.tree.bind("<Button-3>", self.on_tree_right_click)
++         self.tree_menu = tk.Menu(self, tearoff=0, bg="#2d2d30", fg="white", activebackground="#0e639c")
++         self.tree_menu.add_command(label="📄 Копировать весь файл (Путь + Код)", command=lambda: self.copy_selected_item(force_whole_file=True))
++         self.tree_menu.add_command(label="📦 Копировать выбранный класс / метод", command=lambda: self.copy_selected_item(force_whole_file=False))
++         self.tree_menu.add_separator()
++         self.tree_menu.add_command(label="📋 Копировать файл + Шпаргалку ИИ", command=self.copy_selected_file_with_cheatsheet)
++         # Низ левой колонки: Авто-шаги (Autopilot)
++         steps_pane = tk.Frame(self.left_paned, bg="#1b1c20")
++         self.left_paned.add(steps_pane, minsize=140, height=260, stretch="never")
++         st_hdr = tk.Frame(steps_pane, bg="#252730")
++         st_hdr.pack(side=tk.TOP, fill=tk.X)
++         self.steps_title_lbl = tk.Label(st_hdr, text="🤖 АВТО-ШАГИ (0/0)", bg="#252730", fg="#4ec9b0", font=("Segoe UI", 8, "bold"), anchor="w", padx=8, pady=5)
++         self.steps_title_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
++         self.bridge_status_lbl = tk.Label(st_hdr, text="⚪ Нет моста", bg="#252730", fg="#8b949e", font=("Segoe UI", 7, "bold"), padx=6)
++         self.bridge_status_lbl.pack(side=tk.RIGHT)
++         st_bar1 = tk.Frame(steps_pane, bg="#1f2127", padx=4, pady=3)
++         st_bar1.pack(side=tk.TOP, fill=tk.X)
++         s_bs = {"relief": tk.FLAT, "font": ("Segoe UI", 8, "bold"), "padx": 6, "pady": 2, "cursor": "hand2"}
++         tk.Button(st_bar1, text="▶ Старт", bg="#1e6f3d", fg="white", activebackground="#278f4f", command=self.start_autopilot, **s_bs).pack(side=tk.LEFT, padx=(0, 3))
++         tk.Button(st_bar1, text="⏹ Стоп", bg="#8c2323", fg="white", activebackground="#b02c2c", command=self.stop_autopilot, **s_bs).pack(side=tk.LEFT, padx=(0, 3))
++         tk.Button(st_bar1, text="📥 Буфер", bg="#0f7474", fg="white", activebackground="#159191", command=self.import_steps_from_clipboard, **s_bs).pack(side=tk.LEFT, padx=(0, 3))
++         tk.Button(st_bar1, text="📝 План", bg="#433866", fg="white", activebackground="#554780", command=self.copy_plan_prompt, **s_bs).pack(side=tk.LEFT)
++         st_bar2 = tk.Frame(steps_pane, bg="#1f2127", padx=4, pady=2)
++         st_bar2.pack(side=tk.TOP, fill=tk.X)
++         tk.Label(st_bar2, text="Тест:", bg="#1f2127", fg="#aaaaaa", font=("Segoe UI", 7, "bold")).pack(side=tk.LEFT, padx=(0, 3))
++         verify_cb = ttk.Combobox(
++             st_bar2,
++             textvariable=self.step_verify_mode_var,
++             values=("Сборка + запуск", "Только сборка", "Без проверки"),
++             state="readonly",
++             width=15,
++             font=("Segoe UI", 8),
++         )
++         verify_cb.pack(side=tk.LEFT, padx=(0, 4))
++         tk.Button(st_bar2, text="🗑", bg="#30343e", fg="#ffaaaa", activebackground="#4b2929", command=self._clear_all_steps, **s_bs).pack(side=tk.RIGHT)
++         tk.Button(st_bar2, text="➕", bg="#30343e", fg="#e6edf3", activebackground="#3e4350", command=self._add_step_dialog, **s_bs).pack(side=tk.RIGHT, padx=(0, 3))
++         st_scroll = ttk.Scrollbar(steps_pane)
++         st_scroll.pack(side=tk.RIGHT, fill=tk.Y)
++         self.steps_tree = ttk.Treeview(steps_pane, yscrollcommand=st_scroll.set, show="tree")
++         self.steps_tree.pack(fill=tk.BOTH, expand=True)
++         st_scroll.config(command=self.steps_tree.yview)
++         self.steps_tree.tag_configure("step_pending", foreground="#cccccc", font=("Segoe UI", 8))
++         self.steps_tree.tag_configure("step_running", foreground="#ffd166", background="#3b3214", font=("Segoe UI", 8, "bold"))
++         self.steps_tree.tag_configure("step_done", foreground="#7ee787", background="#183323", font=("Segoe UI", 8, "bold"))
++         self.steps_tree.tag_configure("step_error", foreground="#ff7b72", background="#3d1c1e", font=("Segoe UI", 8, "bold"))
++         self.steps_tree.bind("<<TreeviewSelect>>", self._on_step_select)
++         self.steps_tree.bind("<Double-1>", self._on_step_double_click)
++         self.steps_tree.bind("<Button-3>", self._on_step_right_click)
++         self.steps_menu = tk.Menu(self, tearoff=0, bg="#2d2d30", fg="white", activebackground="#0e639c")
++         self.steps_menu.add_command(label="▶ Запустить с этого шага", command=lambda: self.start_autopilot(self._get_selected_step_index()))
++         self.steps_menu.add_command(label="✏️ Редактировать шаг", command=self._on_step_double_click)
++         self.steps_menu.add_separator()
++         self.steps_menu.add_command(label="↻ Сбросить статус (в ожидание)", command=lambda: self._set_step_status("pending"))
++         self.steps_menu.add_command(label="🟢 Отметить выполненным", command=lambda: self._set_step_status("done"))
++         self.steps_menu.add_separator()
++         self.steps_menu.add_command(label="⬆️ Поднять выше", command=lambda: self._move_step(-1))
++         self.steps_menu.add_command(label="⬇️ Опустить ниже", command=lambda: self._move_step(1))
++         self.steps_menu.add_command(label="🗑 Удалить шаг", command=self._delete_step)
+```
+
+```diff
+@@ Изменение #9 @@
+- def _load_config(self):
+-         cur = os.path.abspath(".")
+-         if os.path.exists(CONFIG_FILE):
+-             try:
+-                 with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+-                     d = json.load(f)
+-                     self.projects = [p for p in d.get("projects", []) if os.path.isdir(p)]
+-                     self.active_project = d.get("active")
+-                     self.auto_apply_var.set(d.get("auto_apply", True))
+-                     self.auto_git_push_var.set(d.get("auto_git_push", False))
+-                     self.auto_git_pull_var.set(d.get("auto_git_pull", True))
+-                     self.auto_git_tags_var.set(d.get("auto_git_tags", False))
+-                     self.search_case_var.set(d.get("search_case", False))
+-                     self.search_whole_var.set(d.get("search_whole", False))
+-                     self.smart_search_var.set(d.get("smart_search", True))
+-                     self._saved_contexts = d.get("selected_contexts", {})
+-                     self.github_auth_mode = d.get("github_auth_mode", "browser")
+-                     self.github_token = d.get("github_token", "")
+-                     self.github_user = d.get("github_user", "")
+-                     self.github_email = d.get("github_email", "")
+-                     self._saved_layout = {
+-                         "geometry": d.get("geometry"),
+-                         "zoomed": d.get("zoomed", False),
+-                         "left_width": d.get("left_width", 290),
+-                         "right_width": d.get("right_width", 320),
+-                         "log_height": d.get("log_height", 210),
+-                     }
+-             except Exception:
+-                 pass
+-         if not self.projects:
+-             self.projects.append(cur)
+-         if not self.active_project or self.active_project not in self.projects:
+-             self.active_project = self.projects[0]
+-         if self._saved_layout.get("geometry"):
+-             try:
+-                 self.geometry(self._saved_layout["geometry"])
+-             except Exception:
+-                 pass
+-         if self._saved_layout.get("zoomed"):
+-             try:
+-                 self.state("zoomed")
+-             except Exception:
+-                 pass
+-         self._render_project_tabs()
+-         self.reload_project()
+-         self.after(120, self._restore_sashes)
+-         self.after(400, self._restore_sashes)
++ def _load_config(self):
++         cur = os.path.abspath(".")
++         legacy_push, legacy_pull, legacy_tags = False, True, False
++         self._suppress_pref_save = True
++         try:
++             if os.path.exists(CONFIG_FILE):
++                 try:
++                     with open(CONFIG_FILE, "r", encoding="utf-8") as f:
++                         d = json.load(f)
++                         self.projects = [p for p in d.get("projects", []) if os.path.isdir(p)]
++                         self.active_project = d.get("active")
++                         self.auto_apply_var.set(d.get("auto_apply", True))
++                         legacy_push = bool(d.get("auto_git_push", False))
++                         legacy_pull = bool(d.get("auto_git_pull", True))
++                         legacy_tags = bool(d.get("auto_git_tags", False))
++                         raw_prefs = d.get("project_git_prefs", {})
++                         if isinstance(raw_prefs, dict):
++                             self._project_git_prefs = {
++                                 self._norm_proj_key(k): dict(v)
++                                 for k, v in raw_prefs.items()
++                                 if isinstance(v, dict)
++                             }
++                         raw_steps = d.get("project_steps", {})
++                         if isinstance(raw_steps, dict):
++                             self._project_steps = {}
++                             for k, st_list in raw_steps.items():
++                                 if isinstance(st_list, list):
++                                     cleaned = []
++                                     for st in st_list:
++                                         if isinstance(st, dict) and st.get("title"):
++                                             sc = dict(st)
++                                             if sc.get("status") == "running":
++                                                 sc["status"] = "pending"
++                                             cleaned.append(sc)
++                                     self._project_steps[self._norm_proj_key(k)] = cleaned
++                         v_mode = d.get("step_verify_mode", "Сборка + запуск")
++                         if v_mode in ("Сборка + запуск", "Только сборка", "Без проверки"):
++                             self.step_verify_mode_var.set(v_mode)
++                         self.search_case_var.set(d.get("search_case", False))
++                         self.search_whole_var.set(d.get("search_whole", False))
++                         self.smart_search_var.set(d.get("smart_search", True))
++                         self._saved_contexts = d.get("selected_contexts", {})
++                         self.github_auth_mode = d.get("github_auth_mode", "browser")
++                         self.github_token = d.get("github_token", "")
++                         self.github_user = d.get("github_user", "")
++                         self.github_email = d.get("github_email", "")
++                         self._saved_layout = {
++                             "geometry": d.get("geometry"),
++                             "zoomed": d.get("zoomed", False),
++                             "left_width": d.get("left_width", 300),
++                             "right_width": d.get("right_width", 320),
++                             "log_height": d.get("log_height", 210),
++                             "steps_height": d.get("steps_height", 260),
++                         }
++                 except Exception:
++                     pass
++         finally:
++             self._suppress_pref_save = False
++         if not self.projects:
++             self.projects.append(cur)
++         if not self.active_project or self.active_project not in self.projects:
++             self.active_project = self.projects[0]
++         self._load_project_git_prefs(self.active_project, legacy_push, legacy_pull, legacy_tags)
++         if self._saved_layout.get("geometry"):
++             try:
++                 self.geometry(self._saved_layout["geometry"])
++             except Exception:
++                 pass
++         if self._saved_layout.get("zoomed"):
++             try:
++                 self.state("zoomed")
++             except Exception:
++                 pass
++         self._render_project_tabs()
++         self.reload_project()
++         self._refresh_steps_tree()
++         self.after(120, self._restore_sashes)
++         self.after(400, self._restore_sashes)
+```
+
+```diff
+@@ Изменение #10 @@
+- def _on_sash_dragged(self):
+-         """Запоминаем ширину/высоту панелей ТОЛЬКО когда пользователь сам двигает разделитель."""
+-         if self.active_view_mode != "code" or not self._layout_restored or self.winfo_width() <= 500:
+-             return
+-         try:
+-             total_w = self.main_paned.winfo_width()
+-             total_h = self.center_paned.winfo_height()
+-             s0 = self.main_paned.sash_coord(0)[0]
+-             s1 = self.main_paned.sash_coord(1)[0]
+-             sc = self.center_paned.sash_coord(0)[1]
+-             self._saved_layout["left_width"] = max(180, s0)
+-             self._saved_layout["right_width"] = max(180, total_w - s1)
+-             self._saved_layout["log_height"] = max(110, total_h - sc)
+-             self._save_config()
+-         except Exception:
+-             pass
+-     def _restore_sashes(self):
+-         if self.active_view_mode != "code":
+-             return
+-         self.update_idletasks()
+-         try:
+-             total_w = self.main_paned.winfo_width()
+-             total_h = self.center_paned.winfo_height()
+-             if total_w > 500 and total_h > 300:
+-                 lw = max(180, min(int(self._saved_layout.get("left_width") or 290), total_w - 420))
+-                 rw = max(180, min(int(self._saved_layout.get("right_width") or 320), total_w - lw - 240))
+-                 lh = max(110, min(int(self._saved_layout.get("log_height") or 210), total_h - 180))
+-                 self.main_paned.sash_place(0, lw, 0)
+-                 self.main_paned.sash_place(1, total_w - rw, 0)
+-                 self.center_paned.sash_place(0, 0, total_h - lh)
+-                 self._layout_restored = True
+-         except Exception:
+-             pass
+-     def _save_config(self):
+-         try:
+-             if self._layout_restored and self.winfo_width() > 500:
+-                 is_zoomed = (self.state() == "zoomed")
+-                 self._saved_layout["zoomed"] = is_zoomed
+-                 if not is_zoomed:
+-                     self._saved_layout["geometry"] = self.geometry()
+-             data = {
+-                 "projects": self.projects,
+-                 "active": self.active_project,
+-                 "auto_apply": self.auto_apply_var.get(),
+-                 "auto_git_push": self.auto_git_push_var.get(),
+-                 "auto_git_pull": self.auto_git_pull_var.get(),
+-                 "auto_git_tags": self.auto_git_tags_var.get(),
+-                 "search_case": self.search_case_var.get(),
+-                 "search_whole": self.search_whole_var.get(),
+-                 "smart_search": self.smart_search_var.get(),
+-                 "selected_contexts": self._saved_contexts,
+-                 "github_auth_mode": self.github_auth_mode,
+-                 "github_token": self.github_token,
+-                 "github_user": self.github_user,
+-                 "github_email": self.github_email,
+-                 "geometry": self._saved_layout.get("geometry"),
+-                 "zoomed": self._saved_layout.get("zoomed", False),
+-                 "left_width": self._saved_layout.get("left_width", 290),
+-                 "right_width": self._saved_layout.get("right_width", 320),
+-                 "log_height": self._saved_layout.get("log_height", 210),
+-             }
+-             with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+-                 json.dump(data, f, ensure_ascii=False, indent=2)
+-         except Exception:
+-             pass
+-     def _on_close(self):
+-         self.stop_project(silent=True)
+-         self._save_config()
+-         self.destroy()
++ def _on_sash_dragged(self):
++         """Запоминаем ширину/высоту панелей ТОЛЬКО когда пользователь сам двигает разделитель."""
++         if self.active_view_mode != "code" or not self._layout_restored or self.winfo_width() <= 500:
++             return
++         try:
++             total_w = self.main_paned.winfo_width()
++             total_h = self.center_paned.winfo_height()
++             s0 = self.main_paned.sash_coord(0)[0]
++             s1 = self.main_paned.sash_coord(1)[0]
++             sc = self.center_paned.sash_coord(0)[1]
++             self._saved_layout["left_width"] = max(200, s0)
++             self._saved_layout["right_width"] = max(180, total_w - s1)
++             self._saved_layout["log_height"] = max(110, total_h - sc)
++             left_h = self.left_paned.winfo_height()
++             if left_h > 260:
++                 sl = self.left_paned.sash_coord(0)[1]
++                 self._saved_layout["steps_height"] = max(140, left_h - sl)
++             self._save_config()
++         except Exception:
++             pass
++     def _restore_sashes(self):
++         if self.active_view_mode != "code":
++             return
++         self.update_idletasks()
++         try:
++             total_w = self.main_paned.winfo_width()
++             total_h = self.center_paned.winfo_height()
++             if total_w > 500 and total_h > 300:
++                 lw = max(200, min(int(self._saved_layout.get("left_width") or 300), total_w - 420))
++                 rw = max(180, min(int(self._saved_layout.get("right_width") or 320), total_w - lw - 240))
++                 lh = max(110, min(int(self._saved_layout.get("log_height") or 210), total_h - 180))
++                 self.main_paned.sash_place(0, lw, 0)
++                 self.main_paned.sash_place(1, total_w - rw, 0)
++                 self.center_paned.sash_place(0, 0, total_h - lh)
++                 left_h = self.left_paned.winfo_height()
++                 if left_h > 280:
++                     sh = max(140, min(int(self._saved_layout.get("steps_height") or 260), left_h - 140))
++                     self.left_paned.sash_place(0, 0, left_h - sh)
++                 self._layout_restored = True
++         except Exception:
++             pass
++     def _save_config(self):
++         try:
++             if self._layout_restored and self.winfo_width() > 500:
++                 is_zoomed = (self.state() == "zoomed")
++                 self._saved_layout["zoomed"] = is_zoomed
++                 if not is_zoomed:
++                     self._saved_layout["geometry"] = self.geometry()
++             if self.active_project and not self._suppress_pref_save:
++                 self._project_git_prefs[self._norm_proj_key(self.active_project)] = {
++                     "auto_git_push": self.auto_git_push_var.get(),
++                     "auto_git_pull": self.auto_git_pull_var.get(),
++                     "auto_git_tags": self.auto_git_tags_var.get(),
++                 }
++             data = {
++                 "projects": self.projects,
++                 "active": self.active_project,
++                 "auto_apply": self.auto_apply_var.get(),
++                 "auto_git_push": self.auto_git_push_var.get(),
++                 "auto_git_pull": self.auto_git_pull_var.get(),
++                 "auto_git_tags": self.auto_git_tags_var.get(),
++                 "project_git_prefs": self._project_git_prefs,
++                 "project_steps": self._project_steps,
++                 "step_verify_mode": self.step_verify_mode_var.get(),
++                 "search_case": self.search_case_var.get(),
++                 "search_whole": self.search_whole_var.get(),
++                 "smart_search": self.smart_search_var.get(),
++                 "selected_contexts": self._saved_contexts,
++                 "github_auth_mode": self.github_auth_mode,
++                 "github_token": self.github_token,
++                 "github_user": self.github_user,
++                 "github_email": self.github_email,
++                 "geometry": self._saved_layout.get("geometry"),
++                 "zoomed": self._saved_layout.get("zoomed", False),
++                 "left_width": self._saved_layout.get("left_width", 300),
++                 "right_width": self._saved_layout.get("right_width", 320),
++                 "log_height": self._saved_layout.get("log_height", 210),
++                 "steps_height": self._saved_layout.get("steps_height", 260),
++             }
++             with open(CONFIG_FILE, "w", encoding="utf-8") as f:
++                 json.dump(data, f, ensure_ascii=False, indent=2)
++         except Exception:
++             pass
++     def _on_close(self):
++         self.stop_autopilot(silent=True)
++         self.stop_project(silent=True)
++         self._save_config()
++         self.destroy()
+```
+
+```diff
+@@ Изменение #11 @@
+- def switch_project(self, proj_path):
+-         self.active_project = proj_path
+-         self.modified_methods.clear()
+-         self.modified_files.clear()
+-         self.file_diffs.clear()
+-         self.last_ai_commit_title = ""
+-         self.last_ai_commit_desc = ""
+-         self._git_branch_filter = None
+-         self._git_selected_sha = None
+-         self._git_show_local_changes = False
+-         self.search_var.set("")
+-         self._update_git_pull_button_ui(conflicts=0, behind=0)
+-         self._save_config()
+-         self._render_project_tabs()
+-         self.reload_project()
+-         if self.active_view_mode == "git":
+-             self.refresh_git_fork_view()
+-         self.status_var.set(f"Активный проект: {proj_path}")
+-         self.after(400, lambda: self._git_sync_pull_async(is_auto=True, silent_auth=True))
++ def switch_project(self, proj_path):
++         if self._autopilot_running and self._norm_proj_key(proj_path) != self._norm_proj_key(self.active_project):
++             self.stop_autopilot(silent=True)
++         self.active_project = proj_path
++         self._load_project_git_prefs(proj_path)
++         self.modified_methods.clear()
++         self.modified_files.clear()
++         self.file_diffs.clear()
++         self.last_ai_commit_title = ""
++         self.last_ai_commit_desc = ""
++         self._git_branch_filter = None
++         self._git_selected_sha = None
++         self._git_show_local_changes = False
++         self.search_var.set("")
++         self._update_git_pull_button_ui(conflicts=0, behind=0)
++         self._save_config()
++         self._render_project_tabs()
++         self.reload_project()
++         self._refresh_steps_tree()
++         if self.active_view_mode == "git":
++             self.refresh_git_fork_view()
++         self.status_var.set(f"Активный проект: {proj_path}")
++         if self.auto_git_pull_var.get():
++             self.after(400, lambda: self._git_sync_pull_async(is_auto=True, silent_auth=True))
+```
+
+```diff
+@@ Изменение #12 @@
+- def _parse_process_line(self, line: str, base_dir: str, is_run: bool):
+-         clean = line.rstrip("\r\n")
+-         if not clean.strip():
+-             return
+-         m_cs = re.match(r'^\s*(.+?)\((\d+)(?:,(\d+))?\)\s*:\s*(error)\s+([A-Z0-9]+)\s*:\s*(.+?)(?:\s+\[[^\]]+\.csproj\])?$', clean, re.IGNORECASE)
+-         if m_cs:
+-             fpath, ln, col, _, code, msg = m_cs.groups()
+-             rel_f = self._resolve_abs_to_rel(fpath, base_dir)
+-             self._add_build_error(code.upper(), rel_f, int(ln), int(col or 0), msg.strip())
+-             self.log_write(clean + "\n", "log_err")
+-             return
+-         m_msb = re.match(r'^\s*([^:]+)\s*:\s*error\s+([A-Z0-9]+)\s*:\s*(.+)$', clean, re.IGNORECASE)
+-         if m_msb:
+-             _, code, msg = m_msb.groups()
+-             self._add_build_error(code.upper(), "", 0, 0, msg.strip())
+-             self.log_write(clean + "\n", "log_err")
+-             return
+-         m_rt = re.search(r'\bin\s+(.+?\.(?:cs|cshtml)):line\s+(\d+)', clean)
+-         if m_rt:
+-             rel_f = self._resolve_abs_to_rel(m_rt.group(1), base_dir)
+-             self._add_build_error("RUNTIME", rel_f, int(m_rt.group(2)), 0, clean.strip())
+-             self.log_write(clean + "\n", "log_err")
+-             return
+-         m_py = re.match(r'^\s*File\s+"([^"]+)",\s+line\s+(\d+)', clean)
+-         if m_py:
+-             rel_f = self._resolve_abs_to_rel(m_py.group(1), base_dir)
+-             self._add_build_error("PYTHON", rel_f, int(m_py.group(2)), 0, clean.strip())
+-             self.log_write(clean + "\n", "log_err")
+-             return
+-         if re.search(r'\b(Unhandled exception|fail:|SyntaxError|Exception:|Error:)\b', clean, re.IGNORECASE) and not clean.strip().startswith("0 Error"):
+-             if "fail:" in clean.lower() or "unhandled exception" in clean.lower() or "syntaxerror" in clean.lower():
+-                 self._add_build_error("EXCEPTION", "", 0, 0, clean.strip())
+-                 self.log_write(clean + "\n", "log_err")
+-                 return
+-         if is_run and not self._opened_run_url:
+-             m_url = re.search(r'Now listening on:\s*(https?://[^\s]+)', clean, re.IGNORECASE)
+-             if m_url:
+-                 url = m_url.group(1).strip()
+-                 self._opened_run_url = True
+-                 self.log_write(f"🌐 Сервер запущен! Открываю {url}\n", "log_ok")
+-                 self.status_var.set(f"▶️ Сервер работает: {url} (для остановки нажмите ⏹ Стоп)")
+-                 webbrowser.open(url)
+-                 return
+-         tag = "log_ok" if ("Build succeeded" in clean or "Сборка успешно завершена" in clean) else ""
+-         self.log_write(clean + "\n", tag)
+-     def _run_background_cmd(self, cmd: list[str], cwd: str, title: str, is_run: bool = False):
+-         self.stop_project(silent=True)
+-         self.clear_errors()
+-         self._opened_run_url = False
+-         now_t = datetime.now().strftime("%H:%M:%S")
+-         if self.log_box.get("1.0", tk.END).strip():
+-             self.log_write("\n" + "═" * 60 + "\n", "log_head")
+-         self.log_write(f"🕒 [{now_t}] {title}\n$ {' '.join(cmd)}\n", "log_head")
+-         self.status_var.set(f"⏳ {title}...")
+-         def worker():
+-             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+-             env = os.environ.copy()
+-             env["PYTHONUNBUFFERED"] = "1"
+-             env["DOTNET_CLI_UI_LANGUAGE"] = "en"
+-             try:
+-                 proc = subprocess.Popen(
+-                     cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+-                     text=True, encoding="utf-8", errors="replace",
+-                     creationflags=flags, env=env
+-                 )
+-                 self.run_proc = proc
+-                 for raw_line in iter(proc.stdout.readline, ""):
+-                     self.after(0, lambda l=raw_line: self._parse_process_line(l, cwd, is_run))
+-                 rc = proc.wait()
+-                 self.run_proc = None
+-                 def on_done():
+-                     if rc == 0 and not self.build_errors:
+-                         self.err_box.insert(tk.END, "✅ Ошибок нет! Сборка прошла успешно.\n", "err_ok")
+-                         self.log_write("✅ Готово (код выхода: 0)\n", "log_ok")
+-                         self.status_var.set(f"✅ {title} — успешно! Ошибок: 0")
+-                     else:
+-                         self.log_write(f"⛔ Завершено с кодом: {rc} (Ошибок: {len(self.build_errors)})\n", "log_err")
+-                         self.status_var.set(f"🔴 {title} — найдено ошибок: {len(self.build_errors)} (можно скопировать для ИИ)")
+-                 self.after(0, on_done)
+-             except FileNotFoundError:
+-                 self.after(0, lambda: self._add_build_error("ENV", "", 0, 0, f"Не найдена команда '{cmd[0]}'. Убедитесь, что .NET SDK / Python установлен в PATH."))
+-             except Exception as ex:
+-                 self.after(0, lambda e=str(ex): self._add_build_error("RUN", "", 0, 0, e))
+-         threading.Thread(target=worker, daemon=True).start()
++ def _parse_process_line(self, line: str, base_dir: str, is_run: bool, open_browser: bool = True, on_run_ready=None):
++         clean = line.rstrip("\r\n")
++         if not clean.strip():
++             return
++         m_cs = re.match(r'^\s*(.+?)\((\d+)(?:,(\d+))?\)\s*:\s*(error)\s+([A-Z0-9]+)\s*:\s*(.+?)(?:\s+\[[^\]]+\.csproj\])?$', clean, re.IGNORECASE)
++         if m_cs:
++             fpath, ln, col, _, code, msg = m_cs.groups()
++             rel_f = self._resolve_abs_to_rel(fpath, base_dir)
++             self._add_build_error(code.upper(), rel_f, int(ln), int(col or 0), msg.strip())
++             self.log_write(clean + "\n", "log_err")
++             return
++         m_msb = re.match(r'^\s*([^:]+)\s*:\s*error\s+([A-Z0-9]+)\s*:\s*(.+)$', clean, re.IGNORECASE)
++         if m_msb:
++             _, code, msg = m_msb.groups()
++             self._add_build_error(code.upper(), "", 0, 0, msg.strip())
++             self.log_write(clean + "\n", "log_err")
++             return
++         m_rt = re.search(r'\bin\s+(.+?\.(?:cs|cshtml)):line\s+(\d+)', clean)
++         if m_rt:
++             rel_f = self._resolve_abs_to_rel(m_rt.group(1), base_dir)
++             self._add_build_error("RUNTIME", rel_f, int(m_rt.group(2)), 0, clean.strip())
++             self.log_write(clean + "\n", "log_err")
++             return
++         m_py = re.match(r'^\s*File\s+"([^"]+)",\s+line\s+(\d+)', clean)
++         if m_py:
++             rel_f = self._resolve_abs_to_rel(m_py.group(1), base_dir)
++             self._add_build_error("PYTHON", rel_f, int(m_py.group(2)), 0, clean.strip())
++             self.log_write(clean + "\n", "log_err")
++             return
++         if re.search(
++             r'\b(Unhandled exception|fail:|crit:|SyntaxError|IndentationError|ImportError|ModuleNotFoundError|NameError|AttributeError|TypeError|ValueError|RuntimeError|TclError|Exception:|Error:)\b',
++             clean,
++             re.IGNORECASE,
++         ) and not clean.strip().startswith("0 Error"):
++             low_c = clean.lower()
++             if any(k in low_c for k in ("fail:", "crit:", "unhandled exception", "syntaxerror", "indentationerror", "importerror", "modulenotfounderror", "nameerror", "attributeerror", "typeerror", "valueerror", "runtimeerror", "tclerror")):
++                 self._add_build_error("EXCEPTION", "", 0, 0, clean.strip())
++                 self.log_write(clean + "\n", "log_err")
++                 return
++         if is_run and not self._opened_run_url:
++             m_url = re.search(r'Now listening on:\s*(https?://[^\s]+)', clean, re.IGNORECASE)
++             if m_url:
++                 url = m_url.group(1).strip()
++                 self._opened_run_url = True
++                 self.log_write(f"🌐 Сервер запущен! {url}\n", "log_ok")
++                 self.status_var.set(f"▶️ Сервер работает: {url} (для остановки нажмите ⏹ Стоп)")
++                 if open_browser:
++                     webbrowser.open(url)
++                 if on_run_ready:
++                     on_run_ready(url)
++                 return
++             if "application started." in clean.lower() and on_run_ready:
++                 self._opened_run_url = True
++                 on_run_ready("Application started")
++                 return
++         tag = "log_ok" if ("Build succeeded" in clean or "Сборка успешно завершена" in clean) else ""
++         self.log_write(clean + "\n", tag)
++     def _run_background_cmd(
++         self,
++         cmd: list[str],
++         cwd: str,
++         title: str,
++         is_run: bool = False,
++         open_browser: bool = True,
++         on_finished=None,
++         on_run_ready=None,
++     ):
++         self.stop_project(silent=True)
++         self.clear_errors()
++         self._opened_run_url = False
++         now_t = datetime.now().strftime("%H:%M:%S")
++         if self.log_box.get("1.0", tk.END).strip():
++             self.log_write("\n" + "═" * 60 + "\n", "log_head")
++         self.log_write(f"🕒 [{now_t}] {title}\n$ {' '.join(cmd)}\n", "log_head")
++         self.status_var.set(f"⏳ {title}...")
++         def worker():
++             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
++             env = os.environ.copy()
++             env["PYTHONUNBUFFERED"] = "1"
++             env["DOTNET_CLI_UI_LANGUAGE"] = "en"
++             try:
++                 proc = subprocess.Popen(
++                     cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
++                     text=True, encoding="utf-8", errors="replace",
++                     creationflags=flags, env=env
++                 )
++                 self.run_proc = proc
++                 for raw_line in iter(proc.stdout.readline, ""):
++                     self.after(0, lambda l=raw_line: self._parse_process_line(l, cwd, is_run, open_browser=open_browser, on_run_ready=on_run_ready))
++                 rc = proc.wait()
++                 self.run_proc = None
++                 def on_done():
++                     if rc == 0 and not self.build_errors:
++                         self.err_box.insert(tk.END, "✅ Ошибок нет! Сборка прошла успешно.\n", "err_ok")
++                         self.log_write("✅ Готово (код выхода: 0)\n", "log_ok")
++                         self.status_var.set(f"✅ {title} — успешно! Ошибок: 0")
++                     elif not self._autopilot_stop_by_verify:
++                         self.log_write(f"⛔ Завершено с кодом: {rc} (Ошибок: {len(self.build_errors)})\n", "log_err")
++                         self.status_var.set(f"🔴 {title} — найдено ошибок: {len(self.build_errors)} (можно скопировать для ИИ)")
++                     if on_finished:
++                         on_finished(rc, len(self.build_errors))
++                 self.after(0, on_done)
++             except FileNotFoundError:
++                 def on_fnf():
++                     self._add_build_error("ENV", "", 0, 0, f"Не найдена команда '{cmd[0]}'. Убедитесь, что .NET SDK / Python установлен в PATH.")
++                     if on_finished:
++                         on_finished(-1, len(self.build_errors))
++                 self.after(0, on_fnf)
++             except Exception as ex:
++                 def on_ex(e=str(ex)):
++                     self._add_build_error("RUN", "", 0, 0, e)
++                     if on_finished:
++                         on_finished(-2, len(self.build_errors))
++                 self.after(0, on_ex)
++         threading.Thread(target=worker, daemon=True).start()
+```
+
+```diff
+@@ Изменение #13 @@
+- applied, already, failed, log_entries, failed_files = 0, 0, 0, [], set()
+-         if switched_to:
+-             log_entries.append((f"🔀 АВТО-ПЕРЕКЛЮЧЕНИЕ ВКЛАДКИ ПРОЕКТА НА: [{switched_to}]\n", "log_info"))
++ applied, already, failed, log_entries, failed_files, fail_reasons = 0, 0, 0, [], set(), []
++         if switched_to:
++             log_entries.append((f"🔀 АВТО-ПЕРЕКЛЮЧЕНИЕ ВКЛАДКИ ПРОЕКТА НА: [{switched_to}]\n", "log_info"))
+```
+
+```diff
+@@ Изменение #14 @@
+- if not is_alr:
+-                         failed += 1
+-                         if hint:
+-                             failed_files.add(hint)
+-                         log_entries.append((f"❌ #{i} {f'[{hint}] ' if hint else ''}— НЕ ПРИМЕНЕН!\n", "log_err"))
+-                         log_entries.append((f"   ↳ Причина: {self._diagnose_failure(hint, s_clean, r_clean, files_content)}\n", "log_reason"))
+-         else:
+-             all_defs = [d for blk in extract_code_blocks_from_text(raw_clip) for d in extract_definitions_from_snippet(blk)]
+-             if not all_defs:
+-                 now_t = datetime.now().strftime("%H:%M:%S")
+-                 self.log_write(f"\n🕒 [{now_t}] ❌ В буфере нет ни блоков SEARCH/REPLACE, ни классов/функций.\n", "log_err")
+-                 return
+-             log_entries.append(("🧠 УМНАЯ ЗАМЕНА ЦЕЛЫХ КЛАССОВ / ФУНКЦИЙ\n", "log_head"))
+-             for idx, d in enumerate(all_defs, 1):
+-                 match_info = None
+-                 for fname, struct in self.struct_cache.items():
+-                     for item in struct:
+-                         if item['raw_name'] == d['name'] and item['kind'] == d['kind']:
+-                             match_info = (fname, item)
+-                             break
+-                     if match_info:
+-                         break
+-                 if not match_info:
+-                     failed += 1
+-                     log_entries.append((f"❌ #{idx} [{d['kind']} {d['name']}] — НЕ НАЙДЕН в проекте!\n", "log_err"))
+-                     continue
++ if not is_alr:
++                         failed += 1
++                         if hint:
++                             failed_files.add(hint)
++                         diag_reason = self._diagnose_failure(hint, s_clean, r_clean, files_content)
++                         fail_reasons.append(f"{hint or f'блок #{i}'}: {diag_reason}")
++                         log_entries.append((f"❌ #{i} {f'[{hint}] ' if hint else ''}— НЕ ПРИМЕНЕН!\n", "log_err"))
++                         log_entries.append((f"   ↳ Причина: {diag_reason}\n", "log_reason"))
++         else:
++             all_defs = [d for blk in extract_code_blocks_from_text(raw_clip) for d in extract_definitions_from_snippet(blk)]
++             if not all_defs:
++                 now_t = datetime.now().strftime("%H:%M:%S")
++                 self.log_write(f"\n🕒 [{now_t}] ❌ В буфере нет ни блоков SEARCH/REPLACE, ни классов/функций.\n", "log_err")
++                 res_empty = {"applied": 0, "already": 0, "failed": 1, "errors": ["В ответе нет ни блоков SEARCH/REPLACE, ни классов/функций."]}
++                 if self._autopilot_running and self._autopilot_phase == "waiting_ai":
++                     self._autopilot_on_apply_finished(res_empty)
++                 return res_empty
++             log_entries.append(("🧠 УМНАЯ ЗАМЕНА ЦЕЛЫХ КЛАССОВ / ФУНКЦИЙ\n", "log_head"))
++             for idx, d in enumerate(all_defs, 1):
++                 match_info = None
++                 for fname, struct in self.struct_cache.items():
++                     for item in struct:
++                         if item['raw_name'] == d['name'] and item['kind'] == d['kind']:
++                             match_info = (fname, item)
++                             break
++                     if match_info:
++                         break
++                 if not match_info:
++                     failed += 1
++                     fail_reasons.append(f"{d['kind']} {d['name']} не найден в проекте")
++                     log_entries.append((f"❌ #{idx} [{d['kind']} {d['name']}] — НЕ НАЙДЕН в проекте!\n", "log_err"))
++                     continue
+```
+
+```diff
+@@ Изменение #15 @@
+- self.reload_project()
+-         if self.file_diffs:
+-             self.open_changes_log_here()
+-         self.status_var.set(f"⚡ Применено: {applied} | Ошибок: {failed} | Сохранено в {CHANGES_LOG_FILE}")
+-         if self.modified_files and self.auto_git_push_var.get():
+-             self._git_commit_and_push_async(commit_title, commit_desc, is_auto=True)
++ self.reload_project()
++         if self.file_diffs:
++             self.open_changes_log_here()
++         self.status_var.set(f"⚡ Применено: {applied} | Ошибок: {failed} | Сохранено в {CHANGES_LOG_FILE}")
++         result_info = {
++             "applied": applied,
++             "already": already,
++             "failed": failed,
++             "errors": fail_reasons,
++             "modified_files": sorted(self.modified_files),
++             "commit_title": commit_title,
++             "commit_desc": commit_desc,
++         }
++         if self._autopilot_running and self._autopilot_phase == "waiting_ai":
++             self._autopilot_on_apply_finished(result_info)
++         elif self.modified_files and self.auto_git_push_var.get():
++             self._git_commit_and_push_async(commit_title, commit_desc, is_auto=True)
++         return result_info
+```
+
+---
+
+## ⚡ Изменения от 2026-12-19 15:29:27
+**Коммит:** Автоматическая генерация и отправка Git-тегов (Tags) на GitHub
+> Добавлен переключатель «Авто-Tags» на панели, в настройках GitHub и окне коммита с сохранением в конфиг, а также автогенерация версий тегов (v1.0.x) и их отправка на GitHub при Push.
+**Файлы (1):** main.py | **Применено:** 12 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self.auto_apply_var = tk.BooleanVar(value=True)
+-         self.auto_git_push_var = tk.BooleanVar(value=False)
+-         self.auto_git_pull_var = tk.BooleanVar(value=True)
++ self.auto_apply_var = tk.BooleanVar(value=True)
++         self.auto_git_push_var = tk.BooleanVar(value=False)
++         self.auto_git_pull_var = tk.BooleanVar(value=True)
++         self.auto_git_tags_var = tk.BooleanVar(value=False)
+```
+
+```diff
+@@ Изменение #2 @@
+- for var in (
+-             self.auto_apply_var,
+-             self.auto_git_push_var,
+-             self.auto_git_pull_var,
+-             self.search_case_var,
+-             self.search_whole_var,
+-             self.smart_search_var,
+-         ):
++ for var in (
++             self.auto_apply_var,
++             self.auto_git_push_var,
++             self.auto_git_pull_var,
++             self.auto_git_tags_var,
++             self.search_case_var,
++             self.search_whole_var,
++             self.smart_search_var,
++         ):
+```
+
+```diff
+@@ Изменение #3 @@
+- tk.Checkbutton(g3_r2, text="Авто-Push", variable=self.auto_git_push_var, fg="#7ee787", **cb_st).pack(side=tk.LEFT, padx=(0, 4))
+-         tk.Checkbutton(g3_r2, text="Авто-Pull", variable=self.auto_git_pull_var, fg="#9cdcfe", **cb_st).pack(side=tk.LEFT, padx=(0, 6))
+-         self.github_btn = tk.Button(g3_r2, text="🐙 GitHub", bg="#30343e", fg="#ffffff", activebackground="#3e4350", command=self.open_github_settings_dialog, **bs)
++ tk.Checkbutton(g3_r2, text="Авто-Push", variable=self.auto_git_push_var, fg="#7ee787", **cb_st).pack(side=tk.LEFT, padx=(0, 4))
++         tk.Checkbutton(g3_r2, text="Авто-Pull", variable=self.auto_git_pull_var, fg="#9cdcfe", **cb_st).pack(side=tk.LEFT, padx=(0, 4))
++         tk.Checkbutton(g3_r2, text="🏷️ Авто-Tags", variable=self.auto_git_tags_var, fg="#f2cc60", **cb_st).pack(side=tk.LEFT, padx=(0, 6))
++         self.github_btn = tk.Button(g3_r2, text="🐙 GitHub", bg="#30343e", fg="#ffffff", activebackground="#3e4350", command=self.open_github_settings_dialog, **bs)
+```
+
+```diff
+@@ Изменение #4 @@
+- self.auto_apply_var.set(d.get("auto_apply", True))
+-                     self.auto_git_push_var.set(d.get("auto_git_push", False))
+-                     self.auto_git_pull_var.set(d.get("auto_git_pull", True))
+-                     self.auto_git_pull_var.set(d.get("auto_git_pull", True))
+-                     self.auto_git_pull_var.set(d.get("auto_git_pull", True))
+-                     self.auto_git_pull_var.set(d.get("auto_git_pull", True))
+-                     self.search_case_var.set(d.get("search_case", False))
++ self.auto_apply_var.set(d.get("auto_apply", True))
++                     self.auto_git_push_var.set(d.get("auto_git_push", False))
++                     self.auto_git_pull_var.set(d.get("auto_git_pull", True))
++                     self.auto_git_tags_var.set(d.get("auto_git_tags", False))
++                     self.search_case_var.set(d.get("search_case", False))
+```
+
+```diff
+@@ Изменение #5 @@
+- "auto_apply": self.auto_apply_var.get(),
+-                 "auto_git_push": self.auto_git_push_var.get(),
+-                 "auto_git_pull": self.auto_git_pull_var.get(),
+-                 "auto_git_pull": self.auto_git_pull_var.get(),
+-                 "auto_git_pull": self.auto_git_pull_var.get(),
+-                 "auto_git_pull": self.auto_git_pull_var.get(),
+-                 "search_case": self.search_case_var.get(),
++ "auto_apply": self.auto_apply_var.get(),
++                 "auto_git_push": self.auto_git_push_var.get(),
++                 "auto_git_pull": self.auto_git_pull_var.get(),
++                 "auto_git_tags": self.auto_git_tags_var.get(),
++                 "search_case": self.search_case_var.get(),
+```
+
+```diff
+@@ Изменение #6 @@
+- def _git_commit_and_push_async(self, title: str, desc: str = "", is_auto: bool = False):
+-         cwd = self.active_project
+-         if not cwd or not os.path.isdir(cwd):
+-             return
+-         clean_title = (title or "").strip() or f"Update ({datetime.now().strftime('%Y-%m-%d %H:%M')})"
+-         clean_desc = (desc or "").strip()
+-         prefix = "🐙 [АВТО-PUSH]" if is_auto else "🚀 [GIT PUSH]"
++ def _compute_next_auto_tag(self, cwd: str, include_remote: bool = False) -> str:
++         """Вычисляет следующую версию тега (v1.0.0 -> v1.0.1 и т.д.) по локальным и (опц.) удалённым тегам."""
++         all_tags: set[str] = set()
++         rc_l, out_l = self._run_git(["tag", "-l"], cwd=cwd, timeout=10)
++         if rc_l == 0 and out_l:
++             for ln in out_l.splitlines():
++                 t = ln.strip()
++                 if t:
++                     all_tags.add(t)
++         if include_remote:
++             rc_r, out_r = self._run_git(
++                 ["ls-remote", "--tags", "--refs", "origin"],
++                 cwd=cwd,
++                 use_auth=True,
++                 silent_auth=True,
++                 timeout=20,
++             )
++             if rc_r == 0 and out_r:
++                 for ln in out_r.splitlines():
++                     parts = ln.strip().split()
++                     if len(parts) >= 2 and parts[1].startswith("refs/tags/"):
++                         t = parts[1][len("refs/tags/"):].strip()
++                         if t:
++                             all_tags.add(t)
++         ver_rx = re.compile(r'^([vV]?)(\d+(?:\.\d+){1,3})$')
++         best_key = None
++         best_prefix = "v"
++         best_parts = None
++         for t in all_tags:
++             m = ver_rx.match(t)
++             if not m:
++                 continue
++             pref = m.group(1)
++             nums = [int(x) for x in m.group(2).split('.')]
++             cmp_key = tuple(nums + [0] * (4 - len(nums))) + (len(nums),)
++             if best_key is None or cmp_key > best_key:
++                 best_key = cmp_key
++                 best_prefix = pref
++                 best_parts = nums
++         all_low = {t.casefold() for t in all_tags}
++         if best_parts is None:
++             new_parts = [1, 0, 0]
++             best_prefix = "v"
++         else:
++             new_parts = list(best_parts)
++             new_parts[-1] += 1
++         while True:
++             cand = f"{best_prefix}{'.'.join(str(x) for x in new_parts)}"
++             if cand.casefold() not in all_low:
++                 return cand
++             new_parts[-1] += 1
++     def _create_and_push_tag_inside_lock(
++         self,
++         cwd: str,
++         title: str = "",
++         desc: str = "",
++         custom_tag: str = "",
++     ) -> tuple[bool, str, str]:
++         """Создаёт аннотированный тег на HEAD и отправляет его на origin. Возвращает (ok, tag_name, msg)."""
++         rc_pt, out_pt = self._run_git(["tag", "--points-at", "HEAD"], cwd=cwd, timeout=10)
++         head_tags = [ln.strip() for ln in (out_pt or "").splitlines() if ln.strip()] if rc_pt == 0 else []
++         desired_tag = re.sub(r'\s+', '-', (custom_tag or "").strip())
++         if not desired_tag and head_tags:
++             existing_tag = head_tags[-1]
++             rc_tp, out_tp = self._run_git(
++                 ["push", "origin", f"refs/tags/{existing_tag}"],
++                 cwd=cwd,
++                 use_auth=True,
++                 timeout=60,
++             )
++             if rc_tp == 0:
++                 return True, existing_tag, f"Тег {existing_tag} уже стоит на текущем коммите и синхронизирован с GitHub."
++             return False, existing_tag, f"Не удалось отправить тег {existing_tag}: {out_tp.strip()}"
++         tag_name = desired_tag or self._compute_next_auto_tag(cwd, include_remote=True)
++         tag_msg = (title or "").strip() or f"Release {tag_name}"
++         if (desc or "").strip():
++             tag_msg = f"{tag_msg}\n\n{desc.strip()}"
++         rc_ex, out_ex = self._run_git(["tag", "-l", tag_name], cwd=cwd, timeout=10)
++         already_local = bool(rc_ex == 0 and any(ln.strip() == tag_name for ln in out_ex.splitlines()))
++         if not already_local:
++             tag_args = self._build_git_identity_args(cwd) + ["tag", "-a", tag_name, "-m", tag_msg]
++             rc_mk, out_mk = self._run_git(tag_args, cwd=cwd, timeout=20)
++             if rc_mk != 0:
++                 return False, tag_name, f"Ошибка создания тега {tag_name}: {out_mk.strip()}"
++         rc_tp, out_tp = self._run_git(
++             ["push", "origin", f"refs/tags/{tag_name}"],
++             cwd=cwd,
++             use_auth=True,
++             timeout=60,
++         )
++         if rc_tp == 0:
++             return True, tag_name, f"Создан и отправлен тег {tag_name} на GitHub!"
++         return False, tag_name, f"Тег {tag_name} создан локально, но ошибка отправки на GitHub: {out_tp.strip()}"
++     def _git_commit_and_push_async(
++         self,
++         title: str,
++         desc: str = "",
++         is_auto: bool = False,
++         create_tag: bool | None = None,
++         custom_tag: str = "",
++     ):
++         cwd = self.active_project
++         if not cwd or not os.path.isdir(cwd):
++             return
++         should_tag = self.auto_git_tags_var.get() if create_tag is None else bool(create_tag)
++         clean_title = (title or "").strip() or f"Update ({datetime.now().strftime('%Y-%m-%d %H:%M')})"
++         clean_desc = (desc or "").strip()
++         prefix = "🐙 [АВТО-PUSH]" if is_auto else "🚀 [GIT PUSH]"
+```
+
+```diff
+@@ Изменение #7 @@
+- if rc_p == 0:
+-                     self.after(0, lambda br=branch, t=clean_title: (
+-                         self._update_git_pull_button_ui(conflicts=0, behind=0),
+-                         self.log_write(f"🚀 [GitHub] Успешно отправлено в origin/{br}!\n", "log_ok"),
+-                         self.status_var.set(f"🚀 [GitHub] Push в {br}: {t[:65]}"),
+-                         self.active_view_mode == "git" and self.refresh_git_fork_view(),
+-                     ))
++ if rc_p == 0:
++                     tag_ok, tag_name, tag_msg = None, "", ""
++                     if should_tag:
++                         tag_ok, tag_name, tag_msg = self._create_and_push_tag_inside_lock(
++                             cwd, clean_title, clean_desc, custom_tag=custom_tag
++                         )
++                     def _finish_push_ui(
++                         br=branch,
++                         t=clean_title,
++                         t_ok=tag_ok,
++                         t_name=tag_name,
++                         t_msg=tag_msg,
++                     ):
++                         self._update_git_pull_button_ui(conflicts=0, behind=0)
++                         self.log_write(f"🚀 [GitHub] Успешно отправлено в origin/{br}!\n", "log_ok")
++                         if t_ok is True:
++                             self.log_write(f"🏷️ [GitHub Tag] {t_msg}\n", "log_ok")
++                             self.status_var.set(f"🚀 [GitHub] Push в {br} [🏷️ {t_name}]: {t[:55]}")
++                         elif t_ok is False:
++                             self.log_write(f"⚠️ [GitHub Tag] {t_msg}\n", "log_err")
++                             self.status_var.set(f"🚀 [GitHub] Push в {br} (ошибка тега {t_name} — см. лог)")
++                         else:
++                             self.status_var.set(f"🚀 [GitHub] Push в {br}: {t[:65]}")
++                         if self.active_view_mode == "git":
++                             self.refresh_git_fork_view()
++                     self.after(0, _finish_push_ui)
+```
+
+```diff
+@@ Изменение #8 @@
+- win = tk.Toplevel(self)
+-         win.title("🚀 Commit & Push на GitHub")
+-         win.geometry("620x430")
+-         win.configure(bg="#1e1e1e")
+-         win.transient(self)
+-         win.grab_set()
++ win = tk.Toplevel(self)
++         win.title("🚀 Commit & Push на GitHub")
++         win.geometry("620x475")
++         win.configure(bg="#1e1e1e")
++         win.transient(self)
++         win.grab_set()
+```
+
+```diff
+@@ Изменение #9 @@
+- if self.last_ai_commit_desc:
+-             desc_txt.insert("1.0", self.last_ai_commit_desc)
+-         tk.Label(body, text="Изменённые файлы (git status):", bg="#1e1e1e", fg="#9cdcfe", font=("Segoe UI", 8, "bold"), anchor="w").pack(fill=tk.X)
+-         st_box = tk.Text(body, height=6, bg="#181818", fg="#cccccc", relief=tk.FLAT, font=("Consolas", 8), padx=6, pady=4)
+-         st_box.pack(fill=tk.BOTH, expand=True, pady=(4, 10))
+-         if info["dirty_files"]:
+-             st_box.insert("1.0", "\n".join(info["dirty_files"]))
+-         else:
+-             st_box.insert("1.0", "Нет новых локальных изменений (если есть неотправленные коммиты, они будут отправлены через Push).")
+-         st_box.config(state=tk.DISABLED)
+-         btn_row = tk.Frame(body, bg="#1e1e1e")
+-         btn_row.pack(fill=tk.X)
+-         def do_push(event=None):
+-             t = title_var.get().strip()
+-             d = desc_txt.get("1.0", tk.END).strip()
+-             if not t:
+-                 messagebox.showwarning("Пустой заголовок", "Введите название коммита!", parent=win)
+-                 return
+-             self.last_ai_commit_title = t
+-             self.last_ai_commit_desc = d
+-             win.destroy()
+-             self._git_commit_and_push_async(t, d, is_auto=False)
++ if self.last_ai_commit_desc:
++             desc_txt.insert("1.0", self.last_ai_commit_desc)
++         auto_next_tag = self._compute_next_auto_tag(self.active_project, include_remote=False)
++         tag_row = tk.Frame(body, bg="#252526", padx=8, pady=6)
++         tag_row.pack(fill=tk.X, pady=(0, 10))
++         push_tag_var = tk.BooleanVar(value=self.auto_git_tags_var.get())
++         tag_ver_var = tk.StringVar(value=auto_next_tag)
++         tag_ent = tk.Entry(
++             tag_row,
++             textvariable=tag_ver_var,
++             bg="#333337",
++             fg="#f2cc60",
++             disabledbackground="#222226",
++             disabledforeground="#666666",
++             insertbackground="white",
++             relief=tk.FLAT,
++             font=("Consolas", 9, "bold"),
++             width=16,
++         )
++         def _toggle_tag_ent():
++             tag_ent.config(state=tk.NORMAL if push_tag_var.get() else tk.DISABLED)
++         tk.Checkbutton(
++             tag_row,
++             text="🏷️ Создать и отправить тег версии на GitHub:",
++             variable=push_tag_var,
++             command=_toggle_tag_ent,
++             bg="#252526",
++             fg="#f2cc60",
++             selectcolor="#1e1e1e",
++             activebackground="#252526",
++             activeforeground="#ffffff",
++             font=("Segoe UI", 8, "bold"),
++             cursor="hand2",
++         ).pack(side=tk.LEFT)
++         tag_ent.pack(side=tk.LEFT, ipady=3, padx=(8, 6))
++         tk.Label(tag_row, text="(авто-генерация)", bg="#252526", fg="#888888", font=("Segoe UI", 8)).pack(side=tk.LEFT)
++         _toggle_tag_ent()
++         tk.Label(body, text="Изменённые файлы (git status):", bg="#1e1e1e", fg="#9cdcfe", font=("Segoe UI", 8, "bold"), anchor="w").pack(fill=tk.X)
++         st_box = tk.Text(body, height=6, bg="#181818", fg="#cccccc", relief=tk.FLAT, font=("Consolas", 8), padx=6, pady=4)
++         st_box.pack(fill=tk.BOTH, expand=True, pady=(4, 10))
++         if info["dirty_files"]:
++             st_box.insert("1.0", "\n".join(info["dirty_files"]))
++         else:
++             st_box.insert("1.0", "Нет новых локальных изменений (если есть неотправленные коммиты, они будут отправлены через Push).")
++         st_box.config(state=tk.DISABLED)
++         btn_row = tk.Frame(body, bg="#1e1e1e")
++         btn_row.pack(fill=tk.X)
++         def do_push(event=None):
++             t = title_var.get().strip()
++             d = desc_txt.get("1.0", tk.END).strip()
++             if not t:
++                 messagebox.showwarning("Пустой заголовок", "Введите название коммита!", parent=win)
++                 return
++             use_tag = push_tag_var.get()
++             entered_tag = tag_ver_var.get().strip()
++             custom_t = entered_tag if (entered_tag and entered_tag != auto_next_tag) else ""
++             self.last_ai_commit_title = t
++             self.last_ai_commit_desc = d
++             win.destroy()
++             self._git_commit_and_push_async(t, d, is_auto=False, create_tag=use_tag, custom_tag=custom_t)
+```
+
+```diff
+@@ Изменение #10 @@
+- win = tk.Toplevel(self)
+-         win.title("🐙 GitHub & Git — Вход и авто-пуш")
+-         win.geometry("700x660")
+-         win.configure(bg="#1e1e1e")
++ win = tk.Toplevel(self)
++         win.title("🐙 GitHub & Git — Вход и авто-пуш")
++         win.geometry("700x695")
++         win.configure(bg="#1e1e1e")
+```
+
+```diff
+@@ Изменение #11 @@
+- tk.Checkbutton(
+-             repo_box,
+-             text="⬇️ Автоматически делать Pull при новых коммитах на GitHub и открывать помощник конфликтов (как в Fork)",
+-             variable=self.auto_git_pull_var,
+-             bg="#252526",
+-             fg="#9cdcfe",
+-             selectcolor="#1e1e1e",
+-             activebackground="#252526",
+-             font=("Segoe UI", 8, "bold"),
+-             cursor="hand2",
+-         ).pack(anchor="w", pady=(3, 0))
++ tk.Checkbutton(
++             repo_box,
++             text="⬇️ Автоматически делать Pull при новых коммитах на GitHub и открывать помощник конфликтов (как в Fork)",
++             variable=self.auto_git_pull_var,
++             bg="#252526",
++             fg="#9cdcfe",
++             selectcolor="#1e1e1e",
++             activebackground="#252526",
++             font=("Segoe UI", 8, "bold"),
++             cursor="hand2",
++         ).pack(anchor="w", pady=(3, 0))
++         tk.Checkbutton(
++             repo_box,
++             text="🏷️ Автоматически генерировать и заливать тег версии (v1.0.x) на GitHub при каждом Push",
++             variable=self.auto_git_tags_var,
++             bg="#252526",
++             fg="#f2cc60",
++             selectcolor="#1e1e1e",
++             activebackground="#252526",
++             font=("Segoe UI", 8, "bold"),
++             cursor="hand2",
++         ).pack(anchor="w", pady=(3, 0))
+```
+
+```diff
+@@ Изменение #12 @@
+- def _git_push_branch_async(self, branch_name: str):
+-         cwd = self.active_project
+-         if not cwd:
+-             return
+-         self.log_write(f"\n🚀 [GitHub] Отправляю ветку «{branch_name}» на origin...\n", "log_info")
+-         def worker():
+-             with self._git_lock:
+-                 rc, out = self._run_git(["push", "-u", "origin", branch_name], cwd=cwd, use_auth=True, timeout=90)
+-             self.after(0, lambda: (
+-                 self.log_write(f"{'✅' if rc == 0 else '❌'} [GitHub Push {branch_name}] {out.strip()}\n", "log_ok" if rc == 0 else "log_err"),
+-                 self.refresh_git_fork_view(),
+-             ))
+-         threading.Thread(target=worker, daemon=True).start()
++ def _git_push_branch_async(self, branch_name: str):
++         cwd = self.active_project
++         if not cwd:
++             return
++         should_tag = self.auto_git_tags_var.get()
++         self.log_write(f"\n🚀 [GitHub] Отправляю ветку «{branch_name}» на origin...\n", "log_info")
++         def worker():
++             tag_ok, tag_msg = None, ""
++             with self._git_lock:
++                 rc, out = self._run_git(["push", "-u", "origin", branch_name], cwd=cwd, use_auth=True, timeout=90)
++                 if rc == 0 and should_tag:
++                     rc_br, out_br = self._run_git(["branch", "--show-current"], cwd=cwd, timeout=10)
++                     cur_br = out_br.strip() if rc_br == 0 else ""
++                     if cur_br == branch_name:
++                         tag_ok, _, tag_msg = self._create_and_push_tag_inside_lock(
++                             cwd,
++                             title=self.last_ai_commit_title or f"Push {branch_name}",
++                             desc=self.last_ai_commit_desc,
++                         )
++                     else:
++                         rc_t, out_t = self._run_git(["push", "origin", "--tags"], cwd=cwd, use_auth=True, timeout=60)
++                         tag_ok = (rc_t == 0)
++                         tag_msg = "Локальные теги отправлены на GitHub!" if rc_t == 0 else f"Ошибка отправки тегов: {out_t.strip()}"
++             def _done():
++                 self.log_write(f"{'✅' if rc == 0 else '❌'} [GitHub Push {branch_name}] {out.strip()}\n", "log_ok" if rc == 0 else "log_err")
++                 if tag_ok is True:
++                     self.log_write(f"🏷️ [GitHub Tag] {tag_msg}\n", "log_ok")
++                 elif tag_ok is False:
++                     self.log_write(f"⚠️ [GitHub Tag] {tag_msg}\n", "log_err")
++                 self.refresh_git_fork_view()
++             self.after(0, _done)
++         threading.Thread(target=worker, daemon=True).start()
+```
+
+---
+
 ## ⚡ Изменения от 2026-12-19 15:19:56
 **Коммит:** Копирование методов из ответа ИИ, обновление инструкций и парсинг C#
 > Переименована кнопка «Копировать файлы из ответа», добавлена кнопка «Копировать методы из ответа» с обновлением шпаргалок ИИ, улучшены чтение файлов (BOM/CP1251/регистр расширений) и парсер структуры C# (.NET/top-level методы, строки и комментарии).
