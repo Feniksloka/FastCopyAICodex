@@ -1,3 +1,26 @@
+## ⚡ Изменения от 2026-12-19 16:28:52
+**Коммит:** Шаг 5: Удалить тестовые поля _test_step_1..4
+> Удалены все тестовые поля self._test_step_1, self._test_step_2, self._test_step_4 и дубликат строк инициализации из AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._browser_preferred_tab_id = ""
+-         self._browser_preferred_tab_seen = 0.0
+-         self._browser_preferred_tab_id = ""
+-         self._browser_preferred_tab_seen = 0.0
+-         self._test_step_1 = 1
+-         self._test_step_2 = 2
+-         self._test_step_4 = 4
+-         self.search_var = tk.StringVar()
++ self._browser_preferred_tab_id = ""
++         self._browser_preferred_tab_seen = 0.0
++         self.search_var = tk.StringVar()
+```
+
+---
+
 ## ⚡ Изменения от 2026-12-19 16:28:17
 **Коммит:** Шаг 4: Добавить тестовое поле _test_step_4
 > Добавлено тестовое поле self._test_step_4 = 4 в AIBridgeApp.__init__.
