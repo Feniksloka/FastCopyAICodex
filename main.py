@@ -29,9 +29,10 @@ MAX_FILE_SIZE = 2_000_000  # Не читаем огромные минифици
 BROWSER_JS_SCRIPT = r"""// ==UserScript==
 // @name         AI Studio -> AutoReplacer Bridge
 // @namespace    http://tampermonkey.net/
-// @version      4.2
+// @version      4.3
 // @description  Двусторонний авто-мост + Автопилот по шагам между Google AI Studio и AI Studio Bridge
 // @match        https://aistudio.google.com/*
+// @noframes
 // @grant        GM_xmlhttpRequest
 // @grant        GM_setClipboard
 // @connect      127.0.0.1
@@ -40,7 +41,10 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
 
 (function() {
     'use strict';
+    if (window.top !== window.self) return;
+
     const BASE_URL = "http://127.0.0.1:17321";
+    const TAB_ID = "tab_" + Math.random().toString(36).slice(2, 10);
     let lastSentSig = "";
     let lastHandledPromptId = "";
     let idleTimer = null;
@@ -75,13 +79,12 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
             nextTxt = extraText;
             nextBg = "#1f6f54";
         } else if (online) {
-            nextTxt = "🟢 Bridge v4.2";
+            nextTxt = "🟢 Bridge v4.3";
             nextBg = "#184d2c";
         } else {
             nextTxt = "🔴 Bridge offline";
             nextBg = "#6e2222";
         }
-        // Не трогаем DOM, если статус не изменился (чтобы не дёргать MutationObserver!)
         if (badge.textContent !== nextTxt) badge.textContent = nextTxt;
         if (badge.dataset.bg !== nextBg) {
             badge.style.background = nextBg;
@@ -89,10 +92,21 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
         }
     }
 
+    function isElementUsable(el) {
+        if (!el || !el.isConnected || el.disabled || el.readOnly) return false;
+        const cs = window.getComputedStyle(el);
+        if (!cs || cs.display === "none" || cs.visibility === "hidden") return false;
+        if (document.visibilityState === "hidden") return true;
+        const r = el.getBoundingClientRect();
+        return r.width > 40 && r.height > 10;
+    }
+
     function isModelStillGenerating() {
         const runBtns = Array.from(document.querySelectorAll('ms-run-button button, run-button button, button.run-button'));
         for (const b of runBtns) {
-            if (b.offsetParent === null || b.closest("ms-chat-turn")) continue;
+            if (!b.isConnected || b.closest("ms-chat-turn")) continue;
+            const cs = window.getComputedStyle(b);
+            if (!cs || cs.display === "none" || cs.visibility === "hidden") continue;
             const txt = ((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")).trim().toLowerCase();
             if (txt.includes("stop") || txt.includes("останов") || b.classList.contains("stop")) {
                 return true;
@@ -100,7 +114,7 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
         }
         const stopBtns = Array.from(document.querySelectorAll('button[aria-label*="Stop" i], button[aria-label*="Остановить" i]'));
         for (const b of stopBtns) {
-            if (b.offsetParent !== null) return true;
+            if (b.isConnected && b.offsetParent !== null) return true;
         }
         return false;
     }
@@ -131,7 +145,6 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
                 if (els.length > 0) return els;
             } catch (e) {}
         }
-        // Запасной фильтр: ms-chat-turn, кроме user-сообщений
         return Array.from(document.querySelectorAll("ms-chat-turn")).filter(el => {
             if (isUserTurn(el) || el.querySelector("textarea")) return false;
             return (el.textContent || "").trim().length > 5;
@@ -358,10 +371,18 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
 
         postJson(
             "/ai_event",
-            { kind: res.kind, text: payloadText, sig: sig, manual: force },
+            { kind: res.kind, text: payloadText, sig: sig, manual: force, tab: TAB_ID },
             () => showToast(`⚡ Отправлено в AI Bridge: ${labels[res.kind] || res.kind}!`, "#2ea043"),
             () => fallbackClipboard(payloadText, labels[res.kind] || res.kind)
         );
+    }
+
+    function isForbiddenInput(el) {
+        if (!el) return true;
+        const aria = ((el.getAttribute("aria-label") || "") + " " + (el.getAttribute("placeholder") || "")).toLowerCase();
+        if (aria.includes("system instruction") || aria.includes("системн") || aria.includes("search") || aria.includes("поиск") || aria.includes("filter")) return true;
+        if (el.closest("ms-system-instructions, ms-chat-turn, header, nav, aside")) return true;
+        return false;
     }
 
     function findPromptInput() {
@@ -380,13 +401,16 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
         for (const sel of selectors) {
             const els = Array.from(document.querySelectorAll(sel));
             for (const el of els) {
-                if (el.offsetParent === null || el.disabled || el.readOnly) continue;
-                const aria = (el.getAttribute("aria-label") || "").toLowerCase();
-                if (aria.includes("system instruction") || aria.includes("системн")) continue;
-                if (el.closest("ms-system-instructions")) continue;
-                const r = el.getBoundingClientRect();
-                if (r.width > 100 && r.height > 15) return el;
+                if (!isElementUsable(el) || isForbiddenInput(el)) continue;
+                return el;
             }
+        }
+        // Запасной поиск: самый нижний textarea/textbox вне системных инструкций и истории чата
+        const fallback = Array.from(document.querySelectorAll('textarea, [contenteditable="true"][role="textbox"]'))
+            .filter(el => isElementUsable(el) && !isForbiddenInput(el));
+        if (fallback.length > 0) {
+            fallback.sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top);
+            return fallback[0];
         }
         return null;
     }
@@ -426,7 +450,9 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
         for (const sel of selectors) {
             const els = Array.from(document.querySelectorAll(sel));
             for (const b of els) {
-                if (b.offsetParent === null || b.disabled || b.getAttribute("aria-disabled") === "true") continue;
+                if (!b.isConnected || b.disabled || b.getAttribute("aria-disabled") === "true") continue;
+                const cs = window.getComputedStyle(b);
+                if (!cs || cs.display === "none" || cs.visibility === "hidden") continue;
                 if (b.closest("ms-chat-turn")) continue;
                 const lbl = ((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")).toLowerCase();
                 if (lbl.includes("stop") || lbl.includes("cancel") || lbl.includes("останов") || lbl.includes("rerun")) continue;
@@ -437,54 +463,63 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
     }
 
     function injectAndSendPrompt(promptId, promptText, expectReply) {
-        const inputEl = findPromptInput();
-        if (!inputEl) {
-            injectBusy = false;
-            updateBadge(bridgeOnline);
-            showToast("❌ Не найдено поле ввода промпта в AI Studio!", "#b02c2c");
-            postJson("/browser_error", { error: "Не найдено поле ввода промпта в Google AI Studio (откройте чат)." });
-            return;
-        }
-
         updateBadge(true, "🤖 Вставляю шаг...");
-        turnBeforeSend = getLatestModelTurn();
-        turnCountBeforeSend = getModelTurns().length;
-        turnTextBeforeSend = turnBeforeSend ? (turnBeforeSend.textContent || "").trim() : "";
 
-        setPromptText(inputEl, promptText);
-
-        function markDispatched(msg) {
-            awaitingAutopilotReply = Boolean(expectReply);
-            promptSentAt = Date.now();
-            injectBusy = false;
-            updateBadge(true);
-            postJson("/ack_prompt", { id: promptId });
-            showToast(msg, "#1f6f54");
-        }
-
-        function tryClick(attempt) {
-            const runBtn = findRunButton();
-            if (runBtn) {
-                runBtn.click();
-                markDispatched("🤖 Автопилот: промпт вставлен и отправлен в AI Studio!");
+        function waitAndInject(attempt) {
+            const inputEl = findPromptInput();
+            if (!inputEl) {
+                if (attempt < 12) {
+                    setTimeout(() => waitAndInject(attempt + 1), 400);
+                    return;
+                }
+                injectBusy = false;
+                updateBadge(bridgeOnline);
+                showToast("❌ Не найдено поле ввода промпта в AI Studio!", "#b02c2c");
+                postJson("/browser_error", { error: "Не найдено поле ввода промпта в Google AI Studio (проверьте открытую вкладку чата)." });
                 return;
             }
-            if (attempt < 5) {
-                setTimeout(() => tryClick(attempt + 1), 350);
-                return;
+
+            turnBeforeSend = getLatestModelTurn();
+            turnCountBeforeSend = getModelTurns().length;
+            turnTextBeforeSend = turnBeforeSend ? (turnBeforeSend.textContent || "").trim() : "";
+
+            setPromptText(inputEl, promptText);
+
+            function markDispatched(msg) {
+                awaitingAutopilotReply = Boolean(expectReply);
+                promptSentAt = Date.now();
+                injectBusy = false;
+                updateBadge(true);
+                postJson("/ack_prompt", { id: promptId, tab: TAB_ID });
+                showToast(msg, "#1f6f54");
             }
-            inputEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", ctrlKey: true, bubbles: true }));
-            markDispatched("🤖 Автопилот: промпт отправлен (Ctrl+Enter)!");
+
+            function tryClick(clickAttempt) {
+                const runBtn = findRunButton();
+                if (runBtn) {
+                    runBtn.click();
+                    markDispatched("🤖 Автопилот: промпт вставлен и отправлен в AI Studio!");
+                    return;
+                }
+                if (clickAttempt < 6) {
+                    setTimeout(() => tryClick(clickAttempt + 1), 350);
+                    return;
+                }
+                inputEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", ctrlKey: true, bubbles: true }));
+                markDispatched("🤖 Автопилот: промпт отправлен (Ctrl+Enter)!");
+            }
+
+            setTimeout(() => tryClick(1), 350);
         }
 
-        setTimeout(() => tryClick(1), 350);
+        waitAndInject(1);
     }
 
     function checkStableTurnAndPoll() {
         const gen = isModelStillGenerating();
+        const hasInput = Boolean(findPromptInput());
 
-        // Гарантированная проверка завершения генерации по таймеру (не зависит от MutationObserver!)
-        if (!gen && !injectBusy) {
+        if (!gen && !injectBusy && hasInput) {
             const latestTurn = getLatestModelTurn();
             if (latestTurn) {
                 const curLen = (latestTurn.textContent || "").length;
@@ -500,11 +535,12 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
         wasGenerating = gen;
 
         const busy = (injectBusy || gen) ? 1 : 0;
+        const vis = document.visibilityState === "visible" ? 1 : 0;
         httpGetJson(
-            `/next_prompt?busy=${busy}`,
+            `/next_prompt?busy=${busy}&has_input=${hasInput ? 1 : 0}&vis=${vis}&tab=${TAB_ID}`,
             (data) => {
                 updateBadge(true);
-                if (!busy && data && data.id && data.text && data.id !== lastHandledPromptId) {
+                if (!busy && hasInput && data && data.id && data.text && data.id !== lastHandledPromptId) {
                     lastHandledPromptId = data.id;
                     injectBusy = true;
                     injectAndSendPrompt(data.id, data.text, data.expect_reply !== false);
@@ -562,20 +598,20 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
     setInterval(checkStableTurnAndPoll, 1000);
     checkStableTurnAndPoll();
-    showToast("🟢 Авто-мост + Автопилот AI Bridge v4.2 активен!");
+    showToast("🟢 Авто-мост + Автопилот AI Bridge v4.3 активен!");
 })();"""
 
 BROWSER_JS_GUIDE = f"""===========================================================================
-🌐 ИНСТРУКЦИЯ: КАК ПОДКЛЮЧИТЬ ДВУСТОРОННИЙ АВТО-МОСТ + АВТОПИЛОТ (v4.2)
+🌐 ИНСТРУКЦИЯ: КАК ПОДКЛЮЧИТЬ ДВУСТОРОННИЙ АВТО-МОСТ + АВТОПИЛОТ (v4.3)
 ===========================================================================
-✅ САМ JS-СКРИПТ v4.2 УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
+✅ САМ JS-СКРИПТ v4.3 УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
 
 Этот скрипт двусторонне соединяет Google AI Studio с программой через
 локальный порт http://127.0.0.1:17321:
 • Автоматически пересылает ответы ИИ (SEARCH/REPLACE, PLAN_STEPS, NEED_METHODS/FILES) в программу.
 • В режиме «Авто-шаги (Autopilot)» САМ забирает промпт шага из программы, вставляет его
-  в поле ввода Google AI Studio и нажимает Run!
-• Показывает живой индикатор связи «🟢 Bridge v4.2» в правом нижнем углу AI Studio.
+  в поле ввода активной вкладки чата Google AI Studio и нажимает Run!
+• Показывает живой индикатор связи «🟢 Bridge v4.3» в правом нижнем углу AI Studio.
 
 ---------------------------------------------------------------------------
 ВАРИАНТ 1 (ЛУЧШИЙ — НАСТРОИТЬ ОДИН РАЗ НАВСЕГДА ЧЕРЕЗ TAMPERMONKEY):
@@ -1176,6 +1212,8 @@ class AIBridgeApp(tk.Tk):
         self._autopilot_stop_by_verify = False
         self._autopilot_run_ok_scheduled = False
         self._browser_last_ping = 0.0
+        self._browser_preferred_tab_id = ""
+        self._browser_preferred_tab_seen = 0.0
         self._test_step_1 = 1
         self._test_step_2 = 2
         self.search_var = tk.StringVar()
@@ -1289,11 +1327,36 @@ class AIBridgeApp(tk.Tk):
 
             def do_GET(self):
                 if self.path.startswith("/next_prompt"):
-                    app_ref._browser_last_ping = time.time()
-                    is_busy = "busy=1" in self.path
+                    qs = self.path.split("?", 1)[1] if "?" in self.path else ""
+                    qmap = {}
+                    for kv in qs.split("&"):
+                        if "=" in kv:
+                            k, v = kv.split("=", 1)
+                            qmap[k] = v
+
+                    now_ts = time.time()
+                    is_busy = qmap.get("busy") == "1"
+                    has_input = qmap.get("has_input", "1") == "1"
+                    is_vis = qmap.get("vis") == "1"
+                    tab_id = qmap.get("tab", "")
+
+                    if has_input:
+                        app_ref._browser_last_ping = now_ts
+                        if tab_id:
+                            if is_vis or not app_ref._browser_preferred_tab_id or (now_ts - app_ref._browser_preferred_tab_seen > 5.0):
+                                app_ref._browser_preferred_tab_id = tab_id
+                                app_ref._browser_preferred_tab_seen = now_ts
+                            elif tab_id == app_ref._browser_preferred_tab_id:
+                                app_ref._browser_preferred_tab_seen = now_ts
+
                     payload = {"id": "", "text": "", "expect_reply": True}
-                    if not is_busy:
-                        now_ts = time.time()
+                    tab_allowed = (
+                        not tab_id
+                        or not app_ref._browser_preferred_tab_id
+                        or tab_id == app_ref._browser_preferred_tab_id
+                        or (now_ts - app_ref._browser_preferred_tab_seen > 5.0)
+                    )
+                    if not is_busy and has_input and tab_allowed:
                         with app_ref._autopilot_prompt_lock:
                             p = app_ref._autopilot_pending_prompt
                             if p and (not p.get("dispatched") or (now_ts - p.get("dispatched_at", 0.0) > 10.0)):
@@ -2293,7 +2356,6 @@ class AIBridgeApp(tk.Tk):
             self.log_write(f"✅ [АВТОПИЛОТ] {note} — останавливаю проект и перехожу дальше.\n", "log_ok")
             self._autopilot_stop_by_verify = True
             self.stop_project(silent=True)
-            self._autopilot_stop_by_verify = False
             self._autopilot_complete_current_step()
 
         def on_run_ready(url_msg: str):
@@ -3883,6 +3945,7 @@ class AIBridgeApp(tk.Tk):
         on_run_ready=None,
     ):
         self.stop_project(silent=True)
+        self._autopilot_stop_by_verify = False
         self.clear_errors()
         self._opened_run_url = False
 
@@ -3910,15 +3973,18 @@ class AIBridgeApp(tk.Tk):
                 self.run_proc = None
 
                 def on_done():
+                    was_verify_stop = self._autopilot_stop_by_verify
                     if rc == 0 and not self.build_errors:
                         self.err_box.insert(tk.END, "✅ Ошибок нет! Сборка прошла успешно.\n", "err_ok")
                         self.log_write("✅ Готово (код выхода: 0)\n", "log_ok")
                         self.status_var.set(f"✅ {title} — успешно! Ошибок: 0")
-                    elif not self._autopilot_stop_by_verify:
+                    elif not was_verify_stop:
                         self.log_write(f"⛔ Завершено с кодом: {rc} (Ошибок: {len(self.build_errors)})\n", "log_err")
                         self.status_var.set(f"🔴 {title} — найдено ошибок: {len(self.build_errors)} (можно скопировать для ИИ)")
                     if on_finished:
                         on_finished(rc, len(self.build_errors))
+                    if was_verify_stop:
+                        self._autopilot_stop_by_verify = False
                 self.after(0, on_done)
             except FileNotFoundError:
                 def on_fnf():
