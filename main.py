@@ -1218,6 +1218,7 @@ class AIBridgeApp(tk.Tk):
         self._browser_preferred_tab_seen = 0.0
         self._test_step_1 = 1
         self._test_step_2 = 2
+        self._test_step_4 = 4
         self.search_var = tk.StringVar()
         self.search_case_var = tk.BooleanVar(value=False)
         self.search_whole_var = tk.BooleanVar(value=False)
