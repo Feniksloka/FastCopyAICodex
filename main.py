@@ -304,11 +304,6 @@ _D_TAG = "=" * 7
 _R_TAG = ">" * 7 + " REPLACE"
 _BT = "`" * 3
 
-_S_TAG = "<" * 7 + " SEARCH"
-_D_TAG = "=" * 7
-_R_TAG = ">" * 7 + " REPLACE"
-_BT = "`" * 3
-
 AI_CHEATSHEET = f"""-------------------------------------------------------------------
 🤖 СТРОГИЕ ПРАВИЛА ОТВЕТА (ТОЛЬКО КОД — БЕЗ РУССКОГО ТЕКСТА И ОБЪЯСНЕНИЙ!)
 -------------------------------------------------------------------
@@ -334,6 +329,23 @@ FILE: путь/к/файлу.cs
 • Чтобы создать новый файл ИЛИ полностью перезаписать существующий .cshtml / .cs файл (код которого не был показан):
   оставь блок между SEARCH и {_D_TAG} ПУСТЫМ!
 • Чтобы удалить код: оставь блок между {_D_TAG} и REPLACE пустым.
+
+5. ЗАПРОС КОДА ПЕРЕД ПРАВКОЙ (если из карты проекта не хватает реализации):
+• НЕ выдумывай существующий код. Если перед правкой нужно увидеть реализацию конкретных методов или файлов,
+  ответь БЕЗ блоков SEARCH/REPLACE — ТОЛЬКО коротким блоком запроса (я соберу их в 1 клик кнопками
+  «Копировать методы из ответа» / «Копировать файлы из ответа»):
+  - Запрос конкретных методов (предпочтительно для больших файлов, экономит контекст):
+{_BT}text
+NEED_METHODS:
+путь/к/файлу.cs::ИмяКласса.ИмяМетода
+путь/к/файлу.py::ИмяМетода
+{_BT}
+  - Запрос файлов целиком:
+{_BT}text
+NEED_FILES:
+путь/к/файлу1.cs
+путь/к/файлу2.cs
+{_BT}
 -------------------------------------------------------------------
 Мое задание: """
 
@@ -367,39 +379,23 @@ FILE: путь/к/файлу.cs
 • Чтобы создать новый файл ИЛИ полностью перезаписать существующий .cshtml / .cs файл (код которого не был показан):
   оставь блок между SEARCH и {_D_TAG} ПУСТЫМ!
 • Чтобы удалить код: оставь блок между {_D_TAG} и REPLACE пустым.
--------------------------------------------------------------------
-Мое задание: """
 
-AI_CHEATSHEET_COMMIT = f"""-------------------------------------------------------------------
-🤖 СТРОГИЕ ПРАВИЛА ОТВЕТА (КОММИТ + КОД — БЕЗ ЛИШНЕГО ТЕКСТА И ОБЪЯСНЕНИЙ!)
--------------------------------------------------------------------
-1. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО писать приветствия, вступления, длинные объяснения и выводы!
-2. В самом начале ответа напиши ТОЛЬКО один короткий блок с названием коммита и описанием изменений (1–2 предложения) строго в таком формате:
-
+6. ЗАПРОС КОДА ПЕРЕД ПРАВКОЙ (если из карты проекта не хватает реализации):
+• НЕ выдумывай существующий код. Если перед правкой нужно увидеть реализацию конкретных методов или файлов,
+  ответь БЕЗ блоков коммита и SEARCH/REPLACE — ТОЛЬКО коротким блоком запроса (я соберу их в 1 клик кнопками
+  «Копировать методы из ответа» / «Копировать файлы из ответа»):
+  - Запрос конкретных методов (предпочтительно для больших файлов, экономит контекст):
 {_BT}text
-COMMIT_TITLE: Краткое название коммита (до 70 символов)
-COMMIT_DESC: Краткое описание сделанных изменений в 1–2 предложениях.
+NEED_METHODS:
+путь/к/файлу.cs::ИмяКласса.ИмяМетода
+путь/к/файлу.py::ИмяМетода
 {_BT}
-
-3. Сразу после блока коммита — ТОЛЬКО блоки кода {_BT}...{_BT} (ноль лишних слов между и после блоков).
-4. ОБЯЗАТЕЛЬНО оборачивай КАЖДЫЙ блок кода в тройные кавычки ({_BT}код{_BT}) и первой
-   строкой внутри блока указывай точный путь FILE: путь/к/файлу (без HTML-комментариев вокруг FILE:):
-
-{_BT}csharp
-FILE: путь/к/файлу.cs
-{_S_TAG}
-(точные старые строчки кода из файла)
-{_D_TAG}
-(новые строчки кода)
-{_R_TAG}
+  - Запрос файлов целиком:
+{_BT}text
+NEED_FILES:
+путь/к/файлу1.cs
+путь/к/файлу2.cs
 {_BT}
-
-5. ВАЖНО ПРИ РАБОТЕ С КАРТОЙ ПРОЕКТА (если полный код файла тебе не был показан):
-• Чтобы заменить метод из карты проекта: напиши в SEARCH только его 1 строку-сигнатуру из карты
-  (например: public async Task<IActionResult> Index()), а в REPLACE — новый метод целиком с телом {{ ... }}.
-• Чтобы создать новый файл ИЛИ полностью перезаписать существующий .cshtml / .cs файл (код которого не был показан):
-  оставь блок между SEARCH и {_D_TAG} ПУСТЫМ!
-• Чтобы удалить код: оставь блок между {_D_TAG} и REPLACE пустым.
 -------------------------------------------------------------------
 Мое задание: """
 
@@ -418,24 +414,172 @@ def find_indent_block_end(lines: list[str], start_idx: int) -> int:
         end_idx = i + 1
     return end_idx
 
+def read_text_file_smart(abs_path: str) -> str:
+    """Читает текстовый файл: UTF-8 (со снятием BOM), затем CP1251, иначе UTF-8 replace."""
+    with open(abs_path, 'rb') as f:
+        raw = f.read()
+    for enc in ('utf-8-sig', 'cp1251'):
+        try:
+            return raw.decode(enc).replace('\r\n', '\n').replace('\r', '\n')
+        except UnicodeDecodeError:
+            continue
+    return raw.decode('utf-8', errors='replace').replace('\r\n', '\n').replace('\r', '\n')
+
+
+def _strip_c_comments_and_strings_line(
+    line: str,
+    in_block_comment: bool = False,
+    in_verbatim_str: bool = False,
+    raw_quote_cnt: int = 0,
+) -> tuple[str, bool, bool, int]:
+    """Удаляет комментарии (//, /* */) и содержимое строковых/символьных литералов для C#/C++/Java/JS/TS."""
+    out = []
+    i = 0
+    n = len(line)
+    while i < n:
+        if in_block_comment:
+            end_c = line.find('*/', i)
+            if end_c == -1:
+                break
+            in_block_comment = False
+            i = end_c + 2
+            out.append(' ')
+            continue
+
+        if raw_quote_cnt > 0:
+            found_end = False
+            while i < n:
+                if line[i] == '"':
+                    j = i
+                    while j < n and line[j] == '"':
+                        j += 1
+                    if (j - i) >= raw_quote_cnt:
+                        raw_quote_cnt = 0
+                        i = j
+                        out.append('""')
+                        found_end = True
+                        break
+                    i = j
+                else:
+                    i += 1
+            if not found_end:
+                break
+            continue
+
+        if in_verbatim_str:
+            if line[i] == '"':
+                if i + 1 < n and line[i + 1] == '"':
+                    i += 2
+                    continue
+                in_verbatim_str = False
+                out.append('""')
+                i += 1
+                continue
+            i += 1
+            continue
+
+        ch = line[i]
+        nxt = line[i + 1] if i + 1 < n else ''
+
+        if ch == '/' and nxt == '/':
+            break
+        if ch == '/' and nxt == '*':
+            in_block_comment = True
+            i += 2
+            continue
+        if (ch == '@' and nxt == '"') or (i + 2 < n and line[i:i + 3] in ('$@"', '@$"')):
+            in_verbatim_str = True
+            i += 2 if (ch == '@' and nxt == '"') else 3
+            continue
+        if ch == '"':
+            j = i
+            while j < n and line[j] == '"':
+                j += 1
+            q_run = j - i
+            if q_run >= 3:
+                k = j
+                closed_same = False
+                while k < n:
+                    if line[k] == '"':
+                        m = k
+                        while m < n and line[m] == '"':
+                            m += 1
+                        if (m - k) >= q_run:
+                            i = m
+                            out.append('""')
+                            closed_same = True
+                            break
+                        k = m
+                    else:
+                        k += 1
+                if not closed_same:
+                    raw_quote_cnt = q_run
+                    break
+                continue
+            if q_run == 2:
+                out.append('""')
+                i = j
+                continue
+            i = j
+            while i < n:
+                if line[i] == '\\':
+                    i += 2
+                    continue
+                if line[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            out.append('""')
+            continue
+        if ch == "'":
+            prev_is_digit = i > 0 and line[i - 1].isdigit()
+            if not prev_is_digit:
+                j = i + 1
+                found_close = False
+                while j < n:
+                    if line[j] == '\\':
+                        j += 2
+                        continue
+                    if line[j] == "'":
+                        j += 1
+                        found_close = True
+                        break
+                    j += 1
+                if found_close:
+                    out.append("''")
+                    i = j
+                    continue
+        out.append(ch)
+        i += 1
+
+    return ''.join(out), in_block_comment, in_verbatim_str, raw_quote_cnt
+
+
 def find_brace_block_end(lines: list[str], start_idx: int) -> int:
     depth = 0
     found_open = False
+    in_blk = False
+    in_verb = False
+    raw_q = 0
     for i in range(start_idx, len(lines)):
-        code_part = lines[i].split('//')[0]
+        code_part, in_blk, in_verb, raw_q = _strip_c_comments_and_strings_line(
+            lines[i], in_blk, in_verb, raw_q
+        )
         for ch in code_part:
             if ch == '{':
                 depth += 1
                 found_open = True
             elif ch == '}':
                 depth -= 1
-                if found_open and depth == 0:
+                if found_open and depth <= 0:
                     return i + 1
-    return min(start_idx + 1, len(lines))
+            elif ch == ';' and not found_open and depth == 0:
+                return i + 1
+    return len(lines) if found_open else min(start_idx + 1, len(lines))
 
 
 def parse_code_structure(code_str: str, ext: str):
-    """Парсит классы и методы (Python, C#, C++, Java, JS/TS)."""
+    """Парсит классы и методы (Python, C#, C++, Java, JS/TS), включая top-level методы C# и вложенные типы."""
     items = []
     if ext == '.py':
         try:
@@ -457,20 +601,169 @@ def parse_code_structure(code_str: str, ext: str):
             pass
 
     lines = code_str.split('\n')
-    cls_rx = re.compile(r'^\s*(?:(?:public|private|protected|internal|static|sealed|abstract|partial|export|default)\s+)*(?:class|struct|interface|record)\s+([A-Za-z_][A-Za-z0-9_]*)')
-    fn_rx = re.compile(r'^\s*(?:(?:public|private|protected|internal|static|virtual|override|async|sealed|new)\s+)+(?:[A-Za-z_][A-Za-z0-9_<>,\.\[\]\?\s]*\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(')
+    clean_lines = []
+    in_blk = False
+    in_verb = False
+    raw_q = 0
+    for ln in lines:
+        cl, in_blk, in_verb, raw_q = _strip_c_comments_and_strings_line(ln, in_blk, in_verb, raw_q)
+        clean_lines.append(cl)
 
-    for idx, line in enumerate(lines, 1):
-        m_cls = cls_rx.match(line)
+    cls_rx = re.compile(
+        r'^\s*(?:\[[^\]]*\]\s*)*'
+        r'(?:(?:public|private|protected|internal|static|sealed|abstract|partial|readonly|ref|file|unsafe|new|export|default|declare)\s+)*'
+        r'(record\s+(?:class|struct)|class|struct|interface|record|enum)\s+([A-Za-z_][A-Za-z0-9_]*)'
+    )
+    member_fn_rx = re.compile(
+        r'^\s*(?:\[[^\]]*\]\s*)*'
+        r'(?:(?:public|private|protected|internal|static|virtual|override|async|sealed|new|extern|unsafe|partial|abstract|readonly|export|default)\s+)*'
+        r'(?:(?:\([^)]*\)|[A-Za-z_][A-Za-z0-9_<>,\.\[\]\?\*\s]*?)\s+)?'
+        r'(?:[A-Za-z_][A-Za-z0-9_]*\.)?'
+        r'([A-Za-z_~][A-Za-z0-9_]*)(?:<[^>()]+>)?\s*\('
+    )
+    top_cs_fn_rx = re.compile(
+        r'^\s*(?:\[[^\]]*\]\s*)*'
+        r'(?:(?:static|async|unsafe|extern)\s+)*'
+        r'(?:(?:\([^)]*\)|[A-Za-z_][A-Za-z0-9_<>,\.\[\]\?\*]*)\s+)'
+        r'([A-Za-z_][A-Za-z0-9_]*)(?:<[^>()]+>)?\s*\('
+    )
+    top_js_fn_rx = re.compile(
+        r'^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\('
+    )
+    skip_kw = {
+        'if', 'for', 'foreach', 'while', 'switch', 'catch', 'using', 'lock', 'fixed',
+        'return', 'throw', 'new', 'typeof', 'nameof', 'sizeof', 'checked', 'unchecked',
+        'await', 'yield', 'else', 'do', 'try', 'case', 'where', 'delegate', 'class',
+        'struct', 'interface', 'record', 'enum', 'namespace', 'get', 'set', 'init',
+        'add', 'remove', 'var', 'const', 'let', 'function',
+    }
+
+    def _is_top_func_header(start_i: int) -> bool:
+        joined = ' '.join(clean_lines[start_i:min(start_i + 6, len(clean_lines))])
+        p_open = joined.find('(')
+        if p_open == -1:
+            return False
+        p_depth = 0
+        p_close = -1
+        for k in range(p_open, len(joined)):
+            if joined[k] == '(':
+                p_depth += 1
+            elif joined[k] == ')':
+                p_depth -= 1
+                if p_depth == 0:
+                    p_close = k
+                    break
+        if p_close == -1:
+            return False
+        after = joined[p_close + 1:].lstrip()
+        while after.startswith('where '):
+            m_w = re.match(r'^where\s+[A-Za-z_][A-Za-z0-9_]*\s*:[^{;=]+', after)
+            if not m_w:
+                break
+            after = after[m_w.end():].lstrip()
+        return after.startswith('{') or after.startswith('=>')
+
+    def _parse_class_block(start_i: int, end_ln: int, m_cls_obj):
+        type_kw = m_cls_obj.group(1)
+        cls_name = m_cls_obj.group(2)
+        cls_item = {
+            'name': f"📦 {cls_name}",
+            'raw_name': cls_name,
+            'kind': 'class',
+            'start': start_i + 1,
+            'end': end_ln,
+            'children': [],
+        }
+        nested_items = []
+        if not type_kw.startswith('enum'):
+            rel_depth = 0
+            skip_until = 0
+            for i in range(start_i, min(end_ln, len(lines))):
+                cl = clean_lines[i]
+                if i > start_i and rel_depth == 1 and (i + 1) > skip_until:
+                    m_nested = cls_rx.match(cl)
+                    if m_nested:
+                        sub_end = find_brace_block_end(lines, i)
+                        nested_items.extend(_parse_class_block(i, sub_end, m_nested))
+                        skip_until = sub_end
+                    elif '(' in cl:
+                        before_p = cl.split('(', 1)[0]
+                        if (
+                            ('=' not in before_p or 'operator' in before_p)
+                            and not re.search(r'\bdelegate\b', before_p)
+                            and not re.search(r'\{\s*(?:get|set|init)\b', cl)
+                        ):
+                            m_fn = member_fn_rx.match(cl)
+                            if m_fn:
+                                fn_name = m_fn.group(1)
+                                first_tok = before_p.strip().split()[0] if before_p.strip() else ''
+                                if fn_name not in skip_kw and first_tok not in skip_kw:
+                                    fn_end = find_brace_block_end(lines, i)
+                                    cls_item['children'].append({
+                                        'name': f"🔧 {fn_name}()",
+                                        'raw_name': fn_name,
+                                        'kind': 'func',
+                                        'start': i + 1,
+                                        'end': fn_end,
+                                    })
+                                    skip_until = fn_end
+                rel_depth += cl.count('{') - cl.count('}')
+        return [cls_item] + nested_items
+
+    idx = 0
+    file_depth = 0
+    while idx < len(lines):
+        cl = clean_lines[idx]
+        m_cls = cls_rx.match(cl)
         if m_cls:
-            end_ln = find_brace_block_end(lines, idx - 1) if ext != '.py' else find_indent_block_end(lines, idx - 1)
-            cls_item = {'name': f"📦 {m_cls.group(1)}", 'raw_name': m_cls.group(1), 'kind': 'class', 'start': idx, 'end': end_ln, 'children': []}
-            if ext != '.py':
-                for m_idx in range(idx + 1, min(end_ln, len(lines) + 1)):
-                    m_fn = fn_rx.match(lines[m_idx - 1])
-                    if m_fn and m_fn.group(1) not in ('if', 'for', 'foreach', 'while', 'switch', 'catch', 'using', 'lock'):
-                        cls_item['children'].append({'name': f"🔧 {m_fn.group(1)}()", 'raw_name': m_fn.group(1), 'kind': 'func', 'start': m_idx, 'end': find_brace_block_end(lines, m_idx - 1)})
-            items.append(cls_item)
+            end_ln = find_brace_block_end(lines, idx) if ext != '.py' else find_indent_block_end(lines, idx)
+            items.extend(_parse_class_block(idx, end_ln, m_cls))
+            for k in range(idx, min(end_ln, len(lines))):
+                file_depth += clean_lines[k].count('{') - clean_lines[k].count('}')
+            idx = max(end_ln, idx + 1)
+            continue
+
+        if ext == '.cs' and file_depth == 0 and '(' in cl:
+            before_p = cl.split('(', 1)[0]
+            if '=' not in before_p and not before_p.rstrip().endswith('.'):
+                first_tok = before_p.strip().split()[0] if before_p.strip() else ''
+                m_top = top_cs_fn_rx.match(cl)
+                if m_top and m_top.group(1) not in skip_kw and first_tok not in skip_kw and _is_top_func_header(idx):
+                    fn_name = m_top.group(1)
+                    fn_end = find_brace_block_end(lines, idx)
+                    items.append({
+                        'name': f"🔧 {fn_name}()",
+                        'raw_name': fn_name,
+                        'kind': 'func',
+                        'start': idx + 1,
+                        'end': fn_end,
+                        'children': [],
+                    })
+                    for k in range(idx, min(fn_end, len(lines))):
+                        file_depth += clean_lines[k].count('{') - clean_lines[k].count('}')
+                    idx = max(fn_end, idx + 1)
+                    continue
+        elif ext in ('.js', '.ts', '.tsx', '.jsx') and file_depth == 0:
+            m_js = top_js_fn_rx.match(cl)
+            if m_js:
+                fn_name = m_js.group(1)
+                fn_end = find_brace_block_end(lines, idx)
+                items.append({
+                    'name': f"🔧 {fn_name}()",
+                    'raw_name': fn_name,
+                    'kind': 'func',
+                    'start': idx + 1,
+                    'end': fn_end,
+                    'children': [],
+                })
+                for k in range(idx, min(fn_end, len(lines))):
+                    file_depth += clean_lines[k].count('{') - clean_lines[k].count('}')
+                idx = max(fn_end, idx + 1)
+                continue
+
+        file_depth += cl.count('{') - cl.count('}')
+        idx += 1
+
     return items
 
 
@@ -694,15 +987,14 @@ class AIBridgeApp(tk.Tk):
         for root, dirs, files in os.walk(proj_path):
             dirs[:] = [d for d in dirs if d not in IGNORE_DIRS and not d.startswith('.')]
             for file in files:
-                if file in IGNORE_FILES or not file.endswith(CODE_EXTS):
+                if file in IGNORE_FILES or not file.lower().endswith(CODE_EXTS):
                     continue
                 abs_p = os.path.join(root, file)
                 try:
                     if os.path.getsize(abs_p) > MAX_FILE_SIZE:
                         continue
                     rel_p = os.path.relpath(abs_p, proj_path).replace('\\', '/')
-                    with open(abs_p, 'r', encoding='utf-8') as f:
-                        res[rel_p] = f.read().replace('\r\n', '\n')
+                    res[rel_p] = read_text_file_smart(abs_p)
                 except Exception:
                     pass
         return res
@@ -838,9 +1130,10 @@ class AIBridgeApp(tk.Tk):
         # Блок 1: ИИ-МОСТ
         g1_r1, g1_r2 = make_ribbon_group("ИИ-МОСТ", "#1f8ad6")
         tk.Button(g1_r1, text="⚡ Применить", bg="#0e639c", fg="white", activebackground="#1479bd", command=self.apply_from_clipboard, **bs).pack(side=tk.LEFT, padx=(0, 4))
-        tk.Button(g1_r1, text="📥 Файлы из ответа", bg="#0f7474", fg="white", activebackground="#159191", command=self.collect_requested_files_from_clipboard, **bs).pack(side=tk.LEFT)
+        tk.Button(g1_r1, text="📥 Копировать файлы из ответа", bg="#0f7474", fg="white", activebackground="#159191", command=self.collect_requested_files_from_clipboard, **bs).pack(side=tk.LEFT, padx=(0, 4))
+        tk.Button(g1_r1, text="🌐 Скрипт", command=self.show_and_copy_browser_script, **btn_sec, **bs).pack(side=tk.RIGHT)
         tk.Checkbutton(g1_r2, text="Авто-применение", variable=self.auto_apply_var, fg="#4ec9b0", **cb_st).pack(side=tk.LEFT, padx=(0, 6))
-        tk.Button(g1_r2, text="🌐 Скрипт", command=self.show_and_copy_browser_script, **btn_sec, **bs).pack(side=tk.RIGHT)
+        tk.Button(g1_r2, text="🔧 Копировать методы из ответа", bg="#1f6a8a", fg="white", activebackground="#2784ab", command=self.collect_requested_methods_from_clipboard, **bs).pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         # Блок 2: КОПИРОВАНИЕ ДЛЯ ИИ
         g2_r1, g2_r2 = make_ribbon_group("КОПИРОВАНИЕ ДЛЯ ИИ", "#2ea043")
@@ -1114,15 +1407,14 @@ class AIBridgeApp(tk.Tk):
             for root, dirs, files in os.walk(self.active_project):
                 dirs[:] = [d for d in dirs if d not in IGNORE_DIRS and not d.startswith('.')]
                 for file in sorted(files):
-                    if file in IGNORE_FILES or not file.endswith(CODE_EXTS):
+                    if file in IGNORE_FILES or not file.lower().endswith(CODE_EXTS):
                         continue
                     abs_p = os.path.join(root, file)
                     try:
                         if os.path.getsize(abs_p) > MAX_FILE_SIZE:
                             continue
                         rel_p = os.path.relpath(abs_p, self.active_project).replace('\\', '/')
-                        with open(abs_p, 'r', encoding='utf-8', errors='replace') as f:
-                            content = f.read().replace('\r\n', '\n')
+                        content = read_text_file_smart(abs_p)
                         self.files_cache[rel_p] = content
                         ext = os.path.splitext(rel_p)[1].lower()
                         if ext in ('.py', '.cs', '.cpp', '.h', '.hpp', '.java', '.js', '.ts', '.tsx', '.jsx'):
@@ -2457,6 +2749,7 @@ class AIBridgeApp(tk.Tk):
                     if isinstance(node, ast.ClassDef):
                         bases = ", ".join(ast.unparse(b) for b in node.bases) if getattr(node, 'bases', None) else ""
                         base_str = f"({bases})" if bases else ""
+                        cls_hdr_idx = len(out)
                         out.append(f"  📦 class {node.name}{base_str}:")
                         init_fields = []
                         for sub in node.body:
@@ -2473,16 +2766,15 @@ class AIBridgeApp(tk.Tk):
                                         if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
                                             targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
                                             for tg in targets:
-                                                if isinstance(tg, ast.Attribute) and isinstance(tg.value,
-                                                                                                ast.Name) and tg.value.id == "self":
+                                                if isinstance(tg, ast.Attribute) and isinstance(tg.value, ast.Name) and tg.value.id == "self":
                                                     if tg.attr not in init_fields:
                                                         init_fields.append(tg.attr)
                                 args_str = ast.unparse(sub.args) if hasattr(ast, "unparse") else "..."
                                 ret_str = f" -> {ast.unparse(sub.returns)}" if getattr(sub, "returns", None) else ""
                                 pref = "async def" if isinstance(sub, ast.AsyncFunctionDef) else "def"
                                 out.append(f"    🔧 {pref} {sub.name}({args_str}){ret_str}")
-                        for f_name in init_fields:
-                            out.insert(2, f"    • [Поле] self.{f_name}")
+                        for f_name in reversed(init_fields):
+                            out.insert(cls_hdr_idx + 1, f"    • [Поле] self.{f_name}")
                     elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         args_str = ast.unparse(node.args) if hasattr(ast, "unparse") else "..."
                         ret_str = f" -> {ast.unparse(node.returns)}" if getattr(node, "returns", None) else ""
@@ -2498,14 +2790,22 @@ class AIBridgeApp(tk.Tk):
             if m_ns:
                 out[0] += f"  (namespace {m_ns.group(1)})"
 
+            clean_lines = []
+            in_blk = False
+            in_verb = False
+            raw_q = 0
+            for ln in lines:
+                cl, in_blk, in_verb, raw_q = _strip_c_comments_and_strings_line(ln, in_blk, in_verb, raw_q)
+                clean_lines.append(cl)
+
             type_rx = re.compile(
-                r'^\s*((?:(?:public|private|protected|internal|static|sealed|abstract|partial|export|default)\s+)*'
-                r'(class|struct|interface|record|enum)\s+([A-Za-z_][A-Za-z0-9_<>]*)(?:\s*:\s*([^{;]+))?)'
+                r'^\s*((?:(?:public|private|protected|internal|static|sealed|abstract|partial|readonly|ref|file|unsafe|new|export|default|declare)\s+)*'
+                r'(record\s+(?:class|struct)|class|struct|interface|record|enum)\s+([A-Za-z_][A-Za-z0-9_<>]*)(?:\s*:\s*([^{;]+))?)'
             )
 
             idx = 0
             while idx < len(lines):
-                line = lines[idx]
+                line = clean_lines[idx]
                 m_type = type_rx.match(line)
                 if m_type:
                     full_hdr = " ".join(m_type.group(1).strip().split())
@@ -2522,7 +2822,7 @@ class AIBridgeApp(tk.Tk):
                     out.append(f"  📦 {attr_prefix}{full_hdr}")
 
                     if kind == 'enum':
-                        body_txt = " ".join(l.split('//')[0].strip() for l in lines[idx + 1:end_ln])
+                        body_txt = " ".join(cl.strip() for cl in clean_lines[idx + 1:end_ln])
                         body_txt = body_txt.strip('{} ').strip()
                         if body_txt:
                             out.append(f"    • [Значения] {body_txt[:140]}")
@@ -2532,8 +2832,8 @@ class AIBridgeApp(tk.Tk):
                     # Сканируем только уровень самого класса (rel_depth == 1), пропуская внутренности методов
                     rel_depth = 0
                     pending_attrs = []
-                    for i in range(idx, end_ln):
-                        code_line = lines[i].split('//')[0].strip()
+                    for i in range(idx, min(end_ln, len(lines))):
+                        code_line = clean_lines[i].strip()
                         if not code_line:
                             continue
 
@@ -2542,8 +2842,9 @@ class AIBridgeApp(tk.Tk):
                             continue
 
                         if rel_depth == 1:
-                            if code_line.startswith('['):
-                                pending_attrs.append(code_line)
+                            raw_stripped = lines[i].strip()
+                            if raw_stripped.startswith('['):
+                                pending_attrs.append(raw_stripped)
                                 continue
 
                             at_str = (" ".join(pending_attrs) + " ") if pending_attrs else ""
@@ -2561,9 +2862,9 @@ class AIBridgeApp(tk.Tk):
                             ):
                                 sig_parts = [code_line]
                                 k_ln = i
-                                while ')' not in sig_parts[-1] and k_ln + 1 < end_ln:
+                                while ')' not in sig_parts[-1] and k_ln + 1 < min(end_ln, len(lines)):
                                     k_ln += 1
-                                    nxt = lines[k_ln].split('//')[0].strip()
+                                    nxt = clean_lines[k_ln].strip()
                                     if nxt:
                                         sig_parts.append(nxt)
                                 full_sig = " ".join(sig_parts)
@@ -2593,6 +2894,23 @@ class AIBridgeApp(tk.Tk):
                     idx = max(end_ln, idx + 1)
                     continue
                 idx += 1
+
+            # Добавляем top-level функции вне классов (например, локальные методы в Program.cs)
+            for item in self.struct_cache.get(rel_path) or parse_code_structure(content, ext):
+                if item.get('kind') == 'func':
+                    s_i = max(0, int(item['start']) - 1)
+                    e_i = min(len(lines), max(s_i + 1, min(int(item['end']), s_i + 5)))
+                    sig_parts = []
+                    for k_ln in range(s_i, e_i):
+                        part = clean_lines[k_ln].strip()
+                        if part:
+                            sig_parts.append(part)
+                        if ')' in part:
+                            break
+                    full_sig = " ".join(sig_parts).split('{')[0].split('=>')[0].strip().rstrip(';')
+                    if full_sig:
+                        out.append(f"  🔧 {full_sig}")
+
             return "\n".join(out)
 
         # 3. RAZOR VIEWS (.cshtml, .razor)
@@ -2781,11 +3099,31 @@ class AIBridgeApp(tk.Tk):
         )
         dir_rx = re.compile(r'(?<![A-Za-z0-9_./\\])([A-Za-z0-9_.-]+(?:[/\\][A-Za-z0-9_.-]+)+[/\\]?)(?![A-Za-z0-9_.-])')
 
+        parse_text = raw_text
+        if re.search(r'^\s*NEED_FILES\s*:', raw_text, re.IGNORECASE | re.MULTILINE):
+            nf_lines = []
+            in_nf = False
+            for ln in raw_text.split('\n'):
+                s = ln.strip()
+                if re.match(r'^NEED_FILES\s*:', s, re.IGNORECASE):
+                    in_nf = True
+                    after = re.sub(r'^NEED_FILES\s*:', '', s, flags=re.IGNORECASE).strip()
+                    if after:
+                        nf_lines.append(after)
+                    continue
+                if in_nf:
+                    if s.startswith('```') or re.match(r'^(?:NEED_METHODS|COMMIT_TITLE|COMMIT_DESC)\s*:', s, re.IGNORECASE):
+                        in_nf = False
+                        continue
+                    nf_lines.append(ln)
+            if nf_lines:
+                parse_text = '\n'.join(nf_lines)
+
         found, seen_found = [], set()
         missing, seen_missing = [], set()
         last_dir = None
 
-        for line in raw_text.split('\n'):
+        for line in parse_text.split('\n'):
             line_tokens = {w.casefold() for w in re.findall(r'[A-Za-z0-9_]{2,}', line)}
             line_dir = None
 
@@ -2876,9 +3214,9 @@ class AIBridgeApp(tk.Tk):
 
         if (
             (self._last_collected_bundle and raw_clip.strip() == self._last_collected_bundle.strip())
-            or raw_clip.lstrip().startswith("Вот запрошенные файлы (")
+            or raw_clip.lstrip().startswith(("Вот запрошенные файлы (", "Вот запрошенные методы ("))
         ):
-            self.status_var.set("ℹ️ Собранные файлы уже в буфере обмена — просто нажмите Ctrl+V в чате с ИИ!")
+            self.status_var.set("ℹ️ Собранный код уже в буфере обмена — просто нажмите Ctrl+V в чате с ИИ!")
             return
 
         self.reload_project()
@@ -3000,6 +3338,492 @@ class AIBridgeApp(tk.Tk):
         miss_note = f" | ❌ Не найдено: {len(missing_mentions)}" if missing_mentions else ""
         self.status_var.set(
             f"📥 Собрано файлов: {len(collected)} шт. ({total_lines} стр., {total_kb:.1f} КБ){miss_note} — ГОТОВО К ВСТАВКЕ (Ctrl+V)!"
+        )
+
+    def _build_struct_map_quick(self, files_map: dict[str, str]) -> dict:
+        s_map = {}
+        for rel_p, content in files_map.items():
+            ext = os.path.splitext(rel_p)[1].lower()
+            if ext in ('.py', '.cs', '.cpp', '.h', '.hpp', '.java', '.js', '.ts', '.tsx', '.jsx'):
+                try:
+                    s_map[rel_p] = parse_code_structure(content, ext)
+                except Exception:
+                    s_map[rel_p] = []
+        return s_map
+
+    def _extract_and_resolve_requested_methods(
+        self,
+        raw_text: str,
+        proj_path: str | None,
+        files_map: dict[str, str],
+        struct_map: dict | None = None,
+    ) -> tuple[list[dict], list[str]]:
+        if struct_map is None:
+            struct_map = self._build_struct_map_quick(files_map)
+
+        files_keys = list(files_map.keys())
+        proj_name = os.path.basename(proj_path.rstrip('/\\')).casefold() if proj_path else ""
+
+        by_name: dict[str, list[dict]] = {}
+        class_names_set: set[str] = set()
+        for rel_p, items in struct_map.items():
+            for it in items:
+                kind = it.get('kind', 'func')
+                rname = it.get('raw_name', '')
+                if not rname:
+                    continue
+                if kind == 'class':
+                    class_names_set.add(rname.casefold())
+                    cls_entry = {
+                        'rel_path': rel_p,
+                        'class_name': rname,
+                        'method_name': '',
+                        'raw_name': rname,
+                        'kind': 'class',
+                        'start': int(it['start']),
+                        'end': int(it['end']),
+                        'label': rname,
+                    }
+                    by_name.setdefault(rname.casefold(), []).append(cls_entry)
+                    for sub in it.get('children', []):
+                        sname = sub.get('raw_name', '')
+                        if not sname:
+                            continue
+                        sub_entry = {
+                            'rel_path': rel_p,
+                            'class_name': rname,
+                            'method_name': sname,
+                            'raw_name': sname,
+                            'kind': sub.get('kind', 'func'),
+                            'start': int(sub['start']),
+                            'end': int(sub['end']),
+                            'label': f"{rname}.{sname}",
+                        }
+                        by_name.setdefault(sname.casefold(), []).append(sub_entry)
+                else:
+                    fn_entry = {
+                        'rel_path': rel_p,
+                        'class_name': '',
+                        'method_name': rname,
+                        'raw_name': rname,
+                        'kind': 'func',
+                        'start': int(it['start']),
+                        'end': int(it['end']),
+                        'label': rname,
+                    }
+                    by_name.setdefault(rname.casefold(), []).append(fn_entry)
+
+        all_exts = tuple(dict.fromkeys(CODE_EXTS + ('.config', '.yml', '.yaml', '.txt', '.sln', '.props')))
+        ext_set = {e.lower() for e in all_exts} | {'.user', '.xpi', '.exe', '.dll', '.pdb', '.png', '.jpg', '.svg', '.ico', '.log'}
+        ext_pat = "|".join(re.escape(e.lstrip('.')) for e in sorted(all_exts, key=len, reverse=True))
+
+        file_rx = re.compile(
+            rf'(?<![A-Za-z0-9_./\\])([A-Za-z0-9_./\\-]+\.(?:{ext_pat}))(?![A-Za-z0-9_])',
+            re.IGNORECASE,
+        )
+        explicit_pair_rx = re.compile(
+            rf'(?<![A-Za-z0-9_./\\])([A-Za-z0-9_./\\-]+\.(?:{ext_pat}))\s*(?:::|->|→)\s*([A-Za-z_~][A-Za-z0-9_.]*(?:\s*\([^)]*\))?)',
+            re.IGNORECASE,
+        )
+        dotted_rx = re.compile(
+            r'(?<![A-Za-z0-9_./\\])([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_~][A-Za-z0-9_]*)(\s*\([^)]*\))?(?![A-Za-z0-9_])'
+        )
+        call_rx = re.compile(r'(?<![A-Za-z0-9_.])([A-Za-z_~][A-Za-z0-9_]*)\s*\(')
+        stop_words = {
+            'file', 'method', 'methods', 'class', 'def', 'async', 'return', 'self', 'this',
+            'true', 'false', 'none', 'null', 'void', 'string', 'int', 'bool', 'var', 'public',
+            'private', 'protected', 'internal', 'static', 'override', 'virtual', 'text', 'code',
+            'search', 'replace', 'need_methods', 'need_files', 'commit_title', 'commit_desc',
+            'http', 'https', 'json', 'csharp', 'python', 'html', 'css', 'sql',
+        }
+
+        def resolve_symbol(
+            sym_name: str,
+            explicit_file: str | None = None,
+            ctx_file: str | None = None,
+            class_hint: str | None = None,
+            prefer_func: bool = True,
+            allow_class: bool = True,
+        ) -> list[dict]:
+            clean_s = sym_name.strip().rstrip('()').strip()
+            if not clean_s or clean_s.lower() in stop_words:
+                return []
+            cands = list(by_name.get(clean_s.casefold(), []))
+            if not cands:
+                return []
+            if not allow_class:
+                cands = [c for c in cands if c['kind'] != 'class']
+                if not cands:
+                    return []
+            if explicit_file:
+                ef_low = explicit_file.casefold()
+                cands = [c for c in cands if c['rel_path'].casefold() == ef_low]
+                if not cands:
+                    return []
+            elif ctx_file:
+                cf_low = ctx_file.casefold()
+                ctx_hits = [c for c in cands if c['rel_path'].casefold() == cf_low]
+                if ctx_hits:
+                    cands = ctx_hits
+            if class_hint:
+                ch_low = class_hint.casefold()
+                cl_hits = [c for c in cands if c['class_name'].casefold() == ch_low and c['kind'] != 'class']
+                if cl_hits:
+                    cands = cl_hits
+                else:
+                    return []
+            exact_case = [c for c in cands if c['raw_name'] == clean_s]
+            if exact_case:
+                cands = exact_case
+            if prefer_func:
+                fn_only = [c for c in cands if c['kind'] != 'class']
+                if fn_only:
+                    cands = fn_only
+            return cands[:5]
+
+        def extract_name_from_token(tok: str) -> tuple[str | None, str | None, bool]:
+            s = tok.strip()
+            if not s or '/' in s or '\\' in s:
+                return None, None, False
+            if '.' in s and '(' not in s and ('.' + s.rsplit('.', 1)[1].lower()) in ext_set:
+                return None, None, False
+            had_parens = '(' in s
+            if had_parens:
+                s = s.split('(', 1)[0].strip()
+            parts = s.split()
+            if not parts:
+                return None, None, False
+            last = re.sub(r'<[^>]*>$', '', parts[-1].strip()).strip()
+            if '.' in last:
+                left, right = last.rsplit('.', 1)
+                left = left.rsplit('.', 1)[-1]
+                if ('.' + right.lower()) in ext_set:
+                    return None, None, False
+                if left.lower() in ('self', 'this', 'base', 'super', 'cls'):
+                    return None, right, had_parens
+                return left, right, had_parens
+            if re.match(r'^[A-Za-z_~][A-Za-z0-9_]*$', last):
+                return None, last, had_parens
+            return None, None, False
+
+        found: list[dict] = []
+        seen_keys: set[tuple[str, int, int]] = set()
+        missing: list[str] = []
+        seen_missing: set[str] = set()
+
+        def add_found(items_list: list[dict]) -> bool:
+            added = False
+            for item in items_list:
+                key = (item['rel_path'], item['start'], item['end'])
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    found.append(item)
+                added = True
+            return added
+
+        def add_missing(label: str):
+            norm = label.strip()
+            if norm and norm.casefold() not in seen_missing:
+                seen_missing.add(norm.casefold())
+                missing.append(norm)
+
+        # Выделяем секцию NEED_METHODS:, если ИИ использовал структурированный формат
+        has_need_block = bool(re.search(r'^\s*NEED_METHODS\s*:', raw_text, re.IGNORECASE | re.MULTILINE))
+        target_lines = []
+        if has_need_block:
+            in_nm = False
+            for ln in raw_text.split('\n'):
+                s = ln.strip()
+                if re.match(r'^NEED_METHODS\s*:', s, re.IGNORECASE):
+                    in_nm = True
+                    after = re.sub(r'^NEED_METHODS\s*:', '', s, flags=re.IGNORECASE).strip()
+                    if after:
+                        target_lines.append(after)
+                    continue
+                if in_nm:
+                    if s.startswith('```') or re.match(r'^(?:NEED_FILES|COMMIT_TITLE|COMMIT_DESC)\s*:', s, re.IGNORECASE):
+                        in_nm = False
+                        continue
+                    if s:
+                        target_lines.append(ln)
+
+        lines_to_scan = target_lines if (has_need_block and target_lines) else raw_text.split('\n')
+        ctx_file = None
+
+        for raw_line in lines_to_scan:
+            line = re.sub(r'^\s*(?:METHOD\s*:\s*)', '', raw_line, flags=re.IGNORECASE)
+            line_tokens = {w.casefold() for w in re.findall(r'[A-Za-z0-9_]{2,}', line)}
+
+            # Определяем файловый контекст строки
+            line_file = None
+            for fm in file_rx.finditer(line):
+                before = line[max(0, fm.start() - 8):fm.start()].lower()
+                if before.endswith(('http://', 'https://')):
+                    continue
+                f_res = self._resolve_requested_file_in_keys(fm.group(1), files_keys, proj_name, None, None, line_tokens)
+                if f_res:
+                    line_file = f_res
+                    ctx_file = f_res
+                    break
+
+            line_rem = line
+            matched_on_line = False
+
+            # 1. Явные пары: путь/к/файлу.cs::Класс.Метод или файл.py -> метод
+            def _handle_explicit(m):
+                nonlocal matched_on_line
+                f_raw, sym_raw = m.group(1), m.group(2)
+                f_res = self._resolve_requested_file_in_keys(f_raw, files_keys, proj_name, None, None, line_tokens)
+                sym_clean = re.sub(r'\s*\([^)]*\)\s*$', '', sym_raw).strip()
+                if '.' in sym_clean:
+                    cls_h, m_name = sym_clean.rsplit('.', 1)
+                    cls_h = cls_h.rsplit('.', 1)[-1]
+                    hits = resolve_symbol(m_name, explicit_file=f_res, class_hint=cls_h, prefer_func=True, allow_class=False) if f_res else []
+                else:
+                    hits = resolve_symbol(sym_clean, explicit_file=f_res, prefer_func=True, allow_class=True) if f_res else []
+                if hits:
+                    add_found(hits)
+                    matched_on_line = True
+                else:
+                    add_missing(f"{f_raw}::{sym_clean}")
+                return ' ' * (m.end() - m.start())
+
+            line_rem = explicit_pair_rx.sub(_handle_explicit, line_rem)
+
+            # 2. Обращения вида ClassName.MethodName или self.method_name
+            def _handle_dotted(m):
+                nonlocal matched_on_line
+                left, right, parens = m.group(1), m.group(2), m.group(3)
+                if ('.' + right.lower()) in ext_set:
+                    return m.group(0)
+                if left.lower() in ('self', 'this', 'base', 'super', 'cls'):
+                    hits = resolve_symbol(right, ctx_file=line_file or ctx_file, prefer_func=True, allow_class=False)
+                    if hits:
+                        add_found(hits)
+                        matched_on_line = True
+                        return ' ' * (m.end() - m.start())
+                    return m.group(0)
+                if left.casefold() in class_names_set:
+                    hits = resolve_symbol(right, ctx_file=line_file or ctx_file, class_hint=left, prefer_func=True, allow_class=False)
+                    if hits:
+                        add_found(hits)
+                        matched_on_line = True
+                        return ' ' * (m.end() - m.start())
+                    if has_need_block or parens:
+                        add_missing(f"{left}.{right}")
+                        return ' ' * (m.end() - m.start())
+                return m.group(0)
+
+            line_rem = dotted_rx.sub(_handle_dotted, line_rem)
+
+            # 3. Имена в `...` или **...**
+            def _handle_markup(m):
+                nonlocal matched_on_line
+                inner = m.group(1) or m.group(2) or ""
+                cls_h, sym_n, had_p = extract_name_from_token(inner)
+                if sym_n:
+                    hits = resolve_symbol(
+                        sym_n,
+                        ctx_file=line_file or ctx_file,
+                        class_hint=cls_h,
+                        prefer_func=True,
+                        allow_class=(not had_p and cls_h is None),
+                    )
+                    if hits:
+                        add_found(hits)
+                        matched_on_line = True
+                        return ' ' * (m.end() - m.start())
+                    if has_need_block:
+                        add_missing(f"{cls_h}.{sym_n}" if cls_h else sym_n)
+                return m.group(0)
+
+            line_rem = re.sub(r'`([^`\n]+)`|\*\*([^*\n]+)\*\*', _handle_markup, line_rem)
+
+            # 4. Вызовы/сигнатуры со скобками: MethodName()
+            for cm in call_rx.finditer(line_rem):
+                hits = resolve_symbol(cm.group(1), ctx_file=line_file or ctx_file, prefer_func=True, allow_class=False)
+                if hits:
+                    add_found(hits)
+                    matched_on_line = True
+
+            # 5. Простые идентификаторы в блоке NEED_METHODS: или в маркированных списках (- / * / 1.)
+            is_bullet = bool(re.match(r'^\s*(?:[-*•–—]|\d+[.)])\s+', line))
+            if has_need_block or is_bullet:
+                cleaned_list = re.sub(r'^\s*(?:[-*•–—]|\d+[.)])\s+', '', line_rem)
+                cleaned_list = file_rx.sub(' ', cleaned_list)
+                toks = re.findall(r'\b([A-Za-z_~][A-Za-z0-9_]{2,})\b', cleaned_list)
+                for tok in toks:
+                    if tok.lower() in stop_words:
+                        continue
+                    hits = resolve_symbol(tok, ctx_file=line_file or ctx_file, prefer_func=True, allow_class=has_need_block)
+                    if hits:
+                        add_found(hits)
+                        matched_on_line = True
+                if has_need_block and not matched_on_line:
+                    plain_cand = cleaned_list.strip(' ,;:`*')
+                    if plain_cand and re.search(r'[A-Za-z_]', plain_cand):
+                        add_missing(plain_cand)
+
+        # 6. Запасной поиск по всему тексту, если ничего не нашлось в структурированных форматах
+        if not found and not has_need_block:
+            cleaned_all = file_rx.sub(' ', raw_text)
+            for tok in re.findall(r'\b([A-Za-z_][A-Za-z0-9_]{2,})\b', cleaned_all):
+                if tok.lower() in stop_words:
+                    continue
+                hits = resolve_symbol(tok, prefer_func=True, allow_class=False)
+                if hits:
+                    add_found(hits)
+            if not found:
+                for tok in re.findall(r'\b([A-Za-z_][A-Za-z0-9_]{2,})\b', cleaned_all):
+                    if tok.lower() in stop_words:
+                        continue
+                    hits = resolve_symbol(tok, prefer_func=False, allow_class=True)
+                    if hits:
+                        add_found(hits)
+
+        return found, missing
+
+    def collect_requested_methods_from_clipboard(self):
+        raw_clip = self.get_clipboard().replace('\r\n', '\n')
+        if not raw_clip.strip():
+            self.status_var.set("⚠️ Буфер обмена пуст! Скопируйте ответ ИИ со списком нужных методов.")
+            messagebox.showinfo("Буфер пуст", "Сначала скопируйте сообщение нейросети со списком методов, затем нажмите эту кнопку.")
+            return
+
+        if (
+            (self._last_collected_bundle and raw_clip.strip() == self._last_collected_bundle.strip())
+            or raw_clip.lstrip().startswith(("Вот запрошенные методы (", "Вот запрошенные файлы ("))
+        ):
+            self.status_var.set("ℹ️ Собранные методы уже в буфере обмена — просто нажмите Ctrl+V в чате с ИИ!")
+            return
+
+        self.reload_project()
+
+        found_items, missing_mentions = self._extract_and_resolve_requested_methods(
+            raw_clip, self.active_project, self.files_cache, self.struct_cache
+        )
+
+        # Авто-переключение вкладки проекта, если нужные методы находятся в другом открытом проекте
+        switched_to = None
+        if len(self.projects) > 1 and (not found_items or missing_mentions):
+            best_proj = self.active_project
+            best_count = len(found_items)
+            for proj_path in self.projects:
+                if proj_path == self.active_project:
+                    continue
+                p_files = self._read_project_files_quick(proj_path)
+                p_struct = self._build_struct_map_quick(p_files)
+                cand_found, _ = self._extract_and_resolve_requested_methods(raw_clip, proj_path, p_files, p_struct)
+                if len(cand_found) > best_count:
+                    best_count = len(cand_found)
+                    best_proj = proj_path
+            if best_proj != self.active_project:
+                self.switch_project(best_proj)
+                switched_to = os.path.basename(best_proj.rstrip('/\\'))
+                found_items, missing_mentions = self._extract_and_resolve_requested_methods(
+                    raw_clip, self.active_project, self.files_cache, self.struct_cache
+                )
+
+        now_t = datetime.now().strftime("%H:%M:%S")
+        if self.log_box.get("1.0", tk.END).strip():
+            self.log_write("\n" + "═" * 70 + "\n", "log_head")
+
+        if not found_items:
+            self.log_write(f"🕒 [{now_t}] 🔧 ПОИСК МЕТОДОВ ИЗ ОТВЕТА ИИ: совпадений не найдено.\n", "log_err")
+            if missing_mentions:
+                self.log_write(f"❌ Упомянуты, но не найдены в проекте: {', '.join(missing_mentions)}\n", "log_reason")
+            else:
+                self.log_write("ℹ️ В тексте из буфера не обнаружено названий методов/классов проекта.\n", "log_info")
+            self.status_var.set("⚠️ Не удалось найти методы проекта в тексте из буфера обмена.")
+            return
+
+        collected = []
+        parts = []
+        total_lines = 0
+        for item in found_items:
+            rel_path = item['rel_path']
+            content = self.files_cache.get(rel_path)
+            if content is None:
+                continue
+            lines = content.split('\n')
+            start_ln = max(1, min(int(item['start']), len(lines)))
+            end_ln = max(start_ln, min(int(item['end']), len(lines)))
+
+            # Подхватываем декораторы Python (@...) и атрибуты C# ([...]) прямо над методом
+            real_start = start_ln
+            while real_start > 1:
+                prev = lines[real_start - 2].strip()
+                if prev.startswith('@') or (prev.startswith('[') and prev.endswith(']')):
+                    real_start -= 1
+                else:
+                    break
+
+            snippet = '\n'.join(lines[real_start - 1:end_ln]).rstrip('\n')
+            ln_cnt = snippet.count('\n') + 1 if snippet else 0
+            total_lines += ln_cnt
+            lang = self._guess_code_lang(rel_path)
+            kind_ru = "класс" if item['kind'] == 'class' else "метод"
+            parts.append(
+                f"FILE: {rel_path} ({kind_ru} {item['label']}, стр. {real_start}-{end_ln})\n"
+                f"```{lang}\n{snippet}\n```"
+            )
+            collected.append((rel_path, item['label'], real_start, end_ln, ln_cnt))
+
+        if self.auto_git_push_var.get():
+            reply_rule = (
+                "\n\nОтветь ТОЛЬКО коротким блоком COMMIT_TITLE / COMMIT_DESC (1–2 предложения) "
+                "и блоками кода с FILE: и SEARCH/REPLACE (без лишнего текста)."
+            )
+        else:
+            reply_rule = "\n\nОтветь ТОЛЬКО блоками кода с FILE: и SEARCH/REPLACE (без объяснений)."
+
+        bundle = (
+            f"Вот запрошенные методы ({len(collected)} шт.):\n\n"
+            + "\n\n".join(parts)
+            + reply_rule
+        )
+        total_kb = len(bundle.encode("utf-8")) / 1024.0
+
+        self._last_collected_bundle = bundle
+        self.set_clipboard(bundle)
+
+        if switched_to:
+            self.log_write(f"🔀 АВТО-ПЕРЕКЛЮЧЕНИЕ ВКЛАДКИ ПРОЕКТА НА: [{switched_to}]\n", "log_info")
+        self.log_write(
+            f"🕒 [{now_t}] 🔧 СОБРАНО МЕТОДОВ ИЗ ОТВЕТА ИИ: {len(collected)} шт. | Не найдено: {len(missing_mentions)} | {total_lines} стр. ({total_kb:.1f} КБ)\n",
+            "log_head",
+        )
+        self.log_write("-" * 70 + "\n", "log_head")
+        for idx, (rel_path, label, s_ln, e_ln, ln_cnt) in enumerate(collected, 1):
+            self.log_write(f"✅ {idx:2d}. {rel_path} :: {label} (стр. {s_ln}-{e_ln}, {ln_cnt} стр.)\n", "log_ok")
+        for miss in missing_mentions:
+            self.log_write(f"❌ Не найден: {miss}\n", "log_err")
+        self.log_write("📋 Готовый пакет методов скопирован в буфер обмена — просто нажмите Ctrl+V в чате!\n", "log_info")
+
+        self.current_file = None
+        self.sticky_target_line = None
+        self.sticky_var.set("")
+        self.view_mode_lbl.config(
+            text=f"🔧 Собрано методов для ИИ: {len(collected)} шт. ({total_kb:.1f} КБ) — ГОТОВО К ВСТАВКЕ (Ctrl+V)!"
+        )
+        self.editor.delete("1.0", tk.END)
+        self.editor.insert(
+            tk.END,
+            f"=== 🔧 СОБРАНО МЕТОДОВ: {len(collected)} шт. ({total_lines} стр., {total_kb:.1f} КБ) — УЖЕ В БУФЕРЕ (Ctrl+V)! ===\n",
+            "header",
+        )
+        for idx, (rel_path, label, s_ln, e_ln, ln_cnt) in enumerate(collected, 1):
+            self.editor.insert(tk.END, f"+ {idx:2d}. {rel_path} :: {label} (стр. {s_ln}-{e_ln}, {ln_cnt} стр.)\n", "diff_add")
+        if missing_mentions:
+            self.editor.insert(tk.END, "\n=== ❌ НЕ НАЙДЕНО В ПРОЕКТЕ ===\n", "header")
+            for miss in missing_mentions:
+                self.editor.insert(tk.END, f"- {miss}\n", "diff_del")
+        self.editor.insert(tk.END, f"\n{'=' * 70}\n=== 📋 ТЕКСТ, СКОПИРОВАННЫЙ В БУФЕР ОБМЕНА ===\n\n", "header")
+        self.editor.insert(tk.END, bundle)
+
+        miss_note = f" | ❌ Не найдено: {len(missing_mentions)}" if missing_mentions else ""
+        self.status_var.set(
+            f"🔧 Собрано методов: {len(collected)} шт. ({total_lines} стр., {total_kb:.1f} КБ){miss_note} — ГОТОВО К ВСТАВКЕ (Ctrl+V)!"
         )
 
     # ================= GIT И GITHUB: ВХОД (БРАУЗЕР / КЛЮЧ), АВТО-КОММИТ И PUSH =================
