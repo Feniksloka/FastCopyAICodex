@@ -1176,6 +1176,8 @@ class AIBridgeApp(tk.Tk):
         self._autopilot_stop_by_verify = False
         self._autopilot_run_ok_scheduled = False
         self._browser_last_ping = 0.0
+        self._test_step_1 = 1
+        self._test_step_2 = 2
         self.search_var = tk.StringVar()
         self.search_case_var = tk.BooleanVar(value=False)
         self.search_whole_var = tk.BooleanVar(value=False)
