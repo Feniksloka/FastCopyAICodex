@@ -1045,6 +1045,21 @@ class AIBridgeApp(tk.Tk):
         self._autopilot_stop_by_verify = False
         self._autopilot_run_ok_scheduled = False
         self._browser_last_ping = 0.0
+        self._project_git_prefs = {}
+        self._suppress_pref_save = False
+        self._project_steps = {}
+        self.step_verify_mode_var = tk.StringVar(value="Сборка + запуск")
+        self._autopilot_running = False
+        self._autopilot_step_idx = None
+        self._autopilot_phase = "idle"
+        self._autopilot_need_rounds = 0
+        self._autopilot_pending_commit = None
+        self._autopilot_prompt_lock = threading.Lock()
+        self._autopilot_pending_prompt = None
+        self._autopilot_verify_timer_id = None
+        self._autopilot_stop_by_verify = False
+        self._autopilot_run_ok_scheduled = False
+        self._browser_last_ping = 0.0
         self.search_var = tk.StringVar()
         self.search_case_var = tk.BooleanVar(value=False)
         self.search_whole_var = tk.BooleanVar(value=False)

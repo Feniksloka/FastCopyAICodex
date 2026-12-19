@@ -1,3 +1,38 @@
+## ⚡ Изменения от 2026-12-19 16:03:42
+**Коммит:** Персональные Git-настройки проектов и Автопилот по шагам (v4.0)
+> Сделаны отдельные настройки Авто-Push/Pull/Tags для каждого проекта, добавлена левая панель Авто-шагов (зелёный/жёлтый/красный, сохранение, авто-сборка и авто-запуск с остановкой), двусторонний браузерный мост v4.0 и формат PLAN_STEPS в шпаргалках ИИ.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self.auto_apply_var = tk.BooleanVar(value=True)
+-         self.auto_git_push_var = tk.BooleanVar(value=False)
+-         self.auto_git_pull_var = tk.BooleanVar(value=True)
+-         self.auto_git_tags_var = tk.BooleanVar(value=False)
++ self.auto_apply_var = tk.BooleanVar(value=True)
++         self.auto_git_push_var = tk.BooleanVar(value=False)
++         self.auto_git_pull_var = tk.BooleanVar(value=True)
++         self.auto_git_tags_var = tk.BooleanVar(value=False)
++         self._project_git_prefs = {}
++         self._suppress_pref_save = False
++         self._project_steps = {}
++         self.step_verify_mode_var = tk.StringVar(value="Сборка + запуск")
++         self._autopilot_running = False
++         self._autopilot_step_idx = None
++         self._autopilot_phase = "idle"
++         self._autopilot_need_rounds = 0
++         self._autopilot_pending_commit = None
++         self._autopilot_prompt_lock = threading.Lock()
++         self._autopilot_pending_prompt = None
++         self._autopilot_verify_timer_id = None
++         self._autopilot_stop_by_verify = False
++         self._autopilot_run_ok_scheduled = False
++         self._browser_last_ping = 0.0
+```
+
+---
+
 ## ⚡ Изменения от 2026-12-19 15:45:21
 **Коммит:** Персональные Git-настройки проектов и Автопилот по шагам (v4.0)
 > Сделаны отдельные настройки Авто-Push/Pull/Tags для каждого проекта, добавлена левая панель Авто-шагов (зелёный/жёлтый/красный, сохранение, авто-сборка и авто-запуск с остановкой), двусторонний браузерный мост v4.0 и формат PLAN_STEPS в шпаргалках ИИ.
