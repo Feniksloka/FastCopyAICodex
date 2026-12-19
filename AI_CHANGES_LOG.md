@@ -1,3 +1,37 @@
+## ⚡ Изменения от 2026-12-19 16:12:52
+**Коммит:** Шаг 2: Удалить тестовую переменную _autopilot_test_var
+> Удалена тестовая переменная self._autopilot_test_var из AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._browser_last_ping = 0.0
+-         self._autopilot_test_var = "ok"
+-         self.search_var = tk.StringVar()
++ self._browser_last_ping = 0.0
++         self.search_var = tk.StringVar()
+```
+
+---
+
+## ⚡ Изменения от 2026-12-19 16:11:53
+**Коммит:** Шаг 1: Добавить тестовую переменную _autopilot_test_var
+> Добавлена тестовая переменная self._autopilot_test_var = "ok" в AIBridgeApp.__init__ для проверки Автопилота.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._browser_last_ping = 0.0
+-         self.search_var = tk.StringVar()
++ self._browser_last_ping = 0.0
++         self._autopilot_test_var = "ok"
++         self.search_var = tk.StringVar()
+```
+
+---
+
 ## ⚡ Изменения от 2026-12-19 16:10:32
 **Коммит:** Исправление двустороннего моста Tampermonkey v4.1 и авто-вставки промпта
 > Исправлено определение занятости ИИ и селекторы поля ввода/кнопки Run в Google AI Studio, добавлен всегда активный опрос /next_prompt с подтверждением /ack_prompt, бейдж статуса связи в браузере и защита порта 17321 от залипания.
