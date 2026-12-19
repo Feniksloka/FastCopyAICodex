@@ -1214,6 +1214,9 @@ class AIBridgeApp(tk.Tk):
         self._browser_last_ping = 0.0
         self._browser_preferred_tab_id = ""
         self._browser_preferred_tab_seen = 0.0
+        self._processed_need_sigs = set()
+        self._standalone_need_streak = 0
+        self._standalone_need_last_ts = 0.0
         self.search_var = tk.StringVar()
         self.search_case_var = tk.BooleanVar(value=False)
         self.search_whole_var = tk.BooleanVar(value=False)
@@ -1396,10 +1399,12 @@ class AIBridgeApp(tk.Tk):
                             cleared = True
                     if cleared:
                         def _on_prompt_acked():
-                            app_ref.log_write("🚀 [АВТОПИЛОТ] Скрипт Tampermonkey вставил промпт в Google AI Studio и нажал Run!\n", "log_ok")
                             if app_ref._autopilot_running:
+                                app_ref.log_write("🚀 [АВТОПИЛОТ] Скрипт Tampermonkey вставил промпт в Google AI Studio и нажал Run!\n", "log_ok")
                                 app_ref._autopilot_phase_note = "⏳ Промпт вставлен в Google AI Studio — ИИ генерирует ответ..."
                                 app_ref._render_autopilot_board_in_editor()
+                            else:
+                                app_ref.log_write("🚀 [АВТО-ОТВЕТ] Запрошенный код вставлен в Google AI Studio и отправлен (Run)!\n", "log_ok")
                         app_ref.after(10, _on_prompt_acked)
                 elif self.path == "/ai_event":
                     self._send_cors(200)
@@ -1481,8 +1486,10 @@ class AIBridgeApp(tk.Tk):
         if kind == "need_code":
             if self._autopilot_running and self._autopilot_phase == "waiting_ai":
                 self._autopilot_handle_ai_need_request(text)
+            elif self.auto_apply_var.get() or is_manual:
+                self._auto_reply_need_request_to_browser(text, sig=data.get("sig") or "", is_manual=is_manual)
             else:
-                self.log_write("ℹ️ [AI Bridge] Получен запрос NEED_METHODS/NEED_FILES (Автопилот не запущен — используйте кнопки копирования).\n", "log_info")
+                self.log_write("ℹ️ [AI Bridge] Получен запрос NEED_METHODS/NEED_FILES (включите «Авто-применение» для авто-отправки или используйте кнопки копирования).\n", "log_info")
             return
 
         if kind == "code":
@@ -1493,6 +1500,171 @@ class AIBridgeApp(tk.Tk):
             if self._autopilot_running and self._autopilot_phase == "waiting_ai":
                 preview = " ".join(text.strip().split())[:180]
                 self._autopilot_fail_step(f"ИИ ответил текстом без блоков SEARCH/REPLACE и без NEED_METHODS/NEED_FILES: {preview}")
+
+    def _auto_reply_need_request_to_browser(self, raw_text: str, sig: str = "", is_manual: bool = False):
+        """Автоматически собирает запрошенные ИИ NEED_METHODS / NEED_FILES (без режима шагов) и отправляет их в AI Studio."""
+        sig_key = (sig or f"need:{raw_text.strip()[:2000]}").strip()
+        if not is_manual and sig_key in self._processed_need_sigs:
+            return
+
+        now_ts = time.time()
+        if now_ts - self._standalone_need_last_ts > 60.0:
+            self._standalone_need_streak = 0
+        if not is_manual and self._standalone_need_streak >= 4:
+            self.log_write("⚠️ [АВТО-ОТВЕТ] Достигнут лимит подряд идущих авто-ответов NEED_METHODS/NEED_FILES (4 шт.) — отправьте вручную.\n", "log_reason")
+            return
+
+        self.reload_project()
+
+        has_nm = bool(re.search(r'^\s*NEED_METHODS\s*:', raw_text, re.IGNORECASE | re.MULTILINE))
+        has_nf = bool(re.search(r'^\s*NEED_FILES\s*:', raw_text, re.IGNORECASE | re.MULTILINE))
+
+        def _resolve_for_proj(p_path, f_map, s_map):
+            fm, mm, ff, mf = [], [], [], []
+            if has_nm or not has_nf:
+                fm, mm = self._extract_and_resolve_requested_methods(raw_text, p_path, f_map, s_map)
+            if has_nf:
+                ff, mf = self._extract_and_resolve_requested_files(raw_text, p_path, f_map, s_map)
+            return fm, mm, ff, mf
+
+        found_m, miss_m, found_f, miss_f = _resolve_for_proj(
+            self.active_project, self.files_cache, self.struct_cache
+        )
+
+        # Авто-переключение вкладки проекта, если нужные методы/файлы лежат в другом открытом проекте
+        switched_to = None
+        if len(self.projects) > 1 and ((not found_m and not found_f) or miss_m or miss_f):
+            best_proj = self.active_project
+            best_cnt = len(found_m) + len(found_f)
+            for proj_path in self.projects:
+                if proj_path == self.active_project:
+                    continue
+                p_files = self._read_project_files_quick(proj_path)
+                p_struct = self._build_struct_map_quick(p_files)
+                cm, _, cf, _ = _resolve_for_proj(proj_path, p_files, p_struct)
+                if (len(cm) + len(cf)) > best_cnt:
+                    best_cnt = len(cm) + len(cf)
+                    best_proj = proj_path
+            if best_proj != self.active_project:
+                self.switch_project(best_proj)
+                switched_to = os.path.basename(best_proj.rstrip('/\\'))
+                found_m, miss_m, found_f, miss_f = _resolve_for_proj(
+                    self.active_project, self.files_cache, self.struct_cache
+                )
+
+        found_f_low = {rp.casefold() for rp in found_f}
+        parts = []
+        collected_labels = []
+        total_lines = 0
+
+        for it in found_m:
+            rel_p = it["rel_path"]
+            if rel_p.casefold() in found_f_low:
+                continue
+            content = self.files_cache.get(rel_p)
+            if content is None:
+                continue
+            lines = content.split('\n')
+            s_ln = max(1, min(int(it["start"]), len(lines)))
+            e_ln = max(s_ln, min(int(it["end"]), len(lines)))
+            real_s = s_ln
+            while real_s > 1:
+                prev = lines[real_s - 2].strip()
+                if prev.startswith('@') or (prev.startswith('[') and prev.endswith(']')):
+                    real_s -= 1
+                else:
+                    break
+            snip = '\n'.join(lines[real_s - 1:e_ln]).rstrip('\n')
+            ln_cnt = snip.count('\n') + 1 if snip else 0
+            total_lines += ln_cnt
+            lang = self._guess_code_lang(rel_p)
+            k_ru = "класс" if it["kind"] == "class" else "метод"
+            parts.append(f"FILE: {rel_p} ({k_ru} {it['label']}, стр. {real_s}-{e_ln})\n```{lang}\n{snip}\n```")
+            collected_labels.append(f"{rel_p} :: {it['label']} ({ln_cnt} стр.)")
+
+        for rel_p in found_f:
+            content = self.files_cache.get(rel_p)
+            if content is None and self.active_project:
+                try:
+                    content = read_text_file_smart(os.path.join(self.active_project, rel_p))
+                except Exception:
+                    content = None
+            if content is None:
+                miss_f.append(rel_p)
+                continue
+            clean_c = content.rstrip('\n')
+            ln_cnt = clean_c.count('\n') + 1 if clean_c else 0
+            total_lines += ln_cnt
+            lang = self._guess_code_lang(rel_p)
+            parts.append(f"FILE: {rel_p}\n```{lang}\n{clean_c}\n```")
+            collected_labels.append(f"{rel_p} (файл, {ln_cnt} стр.)")
+
+        missing_all = list(dict.fromkeys(miss_m + miss_f))
+        now_t = datetime.now().strftime("%H:%M:%S")
+
+        if not parts:
+            self.log_write(
+                f"\n🕒 [{now_t}] ℹ️ [АВТО-ОТВЕТ NEED] Запрошенные методы/файлы не найдены в проекте"
+                + (f": {', '.join(missing_all)}" if missing_all else ".") + "\n",
+                "log_reason",
+            )
+            return
+
+        self._processed_need_sigs.add(sig_key)
+        self._standalone_need_streak += 1
+        self._standalone_need_last_ts = now_ts
+
+        miss_note_ai = f"\n\n⚠️ Не найдены в проекте: {', '.join(missing_all)}" if missing_all else ""
+        if self.auto_git_push_var.get():
+            reply_rule = (
+                "\n\nОтветь ТОЛЬКО коротким блоком COMMIT_TITLE / COMMIT_DESC (1–2 предложения) "
+                "и блоками кода с FILE: и SEARCH/REPLACE (без лишнего текста)."
+            )
+        else:
+            reply_rule = "\n\nОтветь ТОЛЬКО блоками кода с FILE: и SEARCH/REPLACE (без объяснений)."
+
+        hdr_kind = "методы и файлы" if (found_m and found_f) else ("методы" if found_m else "файлы")
+        bundle = f"Вот запрошенные {hdr_kind} ({len(parts)} шт.):\n\n" + "\n\n".join(parts) + miss_note_ai + reply_rule
+        total_kb = len(bundle.encode("utf-8")) / 1024.0
+
+        self._last_collected_bundle = bundle
+        self.set_clipboard(bundle)
+        self._autopilot_enqueue_prompt(bundle, expect_reply=True)
+
+        if self.log_box.get("1.0", tk.END).strip():
+            self.log_write("\n" + "═" * 70 + "\n", "log_head")
+        if switched_to:
+            self.log_write(f"🔀 АВТО-ПЕРЕКЛЮЧЕНИЕ ВКЛАДКИ ПРОЕКТА НА: [{switched_to}]\n", "log_info")
+        self.log_write(
+            f"🕒 [{now_t}] 🤖 [АВТО-ОТВЕТ NEED] Отправляю в AI Studio: {len(parts)} шт. ({total_lines} стр., {total_kb:.1f} КБ)\n",
+            "log_head",
+        )
+        for idx, lbl in enumerate(collected_labels, 1):
+            self.log_write(f"✅ {idx:2d}. {lbl}\n", "log_ok")
+        for miss in missing_all:
+            self.log_write(f"❌ Не найден: {miss}\n", "log_err")
+
+        self.current_file = None
+        self.sticky_target_line = None
+        self.sticky_var.set("")
+        self.view_mode_lbl.config(text=f"🤖 Авто-ответ в AI Studio: {len(parts)} шт. ({total_kb:.1f} КБ)")
+        self.editor.delete("1.0", tk.END)
+        self.editor.insert(
+            tk.END,
+            f"=== 🤖 АВТО-ОТПРАВКА ЗАПРОШЕННОГО КОДА В AI STUDIO ({len(parts)} шт., {total_lines} стр., {total_kb:.1f} КБ) ===\n",
+            "header",
+        )
+        for idx, lbl in enumerate(collected_labels, 1):
+            self.editor.insert(tk.END, f"+ {idx:2d}. {lbl}\n", "diff_add")
+        if missing_all:
+            self.editor.insert(tk.END, "\n=== ❌ НЕ НАЙДЕНО В ПРОЕКТЕ ===\n", "header")
+            for miss in missing_all:
+                self.editor.insert(tk.END, f"- {miss}\n", "diff_del")
+        self.editor.insert(tk.END, f"\n{'=' * 70}\n\n", "header")
+        self.editor.insert(tk.END, bundle)
+
+        self.bell()
+        self.status_var.set(f"🤖 Авто-ответ в AI Studio: отправлено {len(parts)} шт. ({total_kb:.1f} КБ)!")
 
     # ================= ПЕРСОНАЛЬНЫЕ НАСТРОЙКИ GIT ПО ПРОЕКТАМ =================
     def _norm_proj_key(self, proj_path: str | None) -> str:
@@ -9042,6 +9214,8 @@ class AIBridgeApp(tk.Tk):
         for msg, tag in log_entries:
             self.log_write(msg, tag)
 
+        if applied > 0:
+            self._standalone_need_streak = 0
         self.reload_project()
         if self.file_diffs and not self._autopilot_running:
             self.open_changes_log_here()
