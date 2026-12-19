@@ -1,3 +1,23 @@
+## ⚡ Изменения от 2026-12-19 16:27:37
+**Коммит:** Исправление потери поля ввода AI Studio (Tampermonkey v4.3)
+> Добавлены @noframes, привязка к активной вкладке чата (tab/vis/has_input), устойчивый поиск поля ввода даже при свёрнутом окне и повторные попытки (до 5с) без ложной остановки Автопилота; убрано ложное сообщение о коде 1 при штатной остановке авто-теста.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._autopilot_stop_by_verify = False
+-         self._autopilot_run_ok_scheduled = False
+-         self._browser_last_ping = 0.0
++ self._autopilot_stop_by_verify = False
++         self._autopilot_run_ok_scheduled = False
++         self._browser_last_ping = 0.0
++         self._browser_preferred_tab_id = ""
++         self._browser_preferred_tab_seen = 0.0
+```
+
+---
+
 ## ⚡ Изменения от 2026-12-19 16:26:44
 **Коммит:** Исправление потери поля ввода AI Studio (Tampermonkey v4.3)
 > Добавлены @noframes, привязка к активной вкладке чата (tab/vis/has_input), устойчивый поиск поля ввода даже при свёрнутом окне и повторные попытки (до 5с) без ложной остановки Автопилота; убрано ложное сообщение о коде 1 при штатной остановке авто-теста.

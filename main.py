@@ -1214,6 +1214,8 @@ class AIBridgeApp(tk.Tk):
         self._browser_last_ping = 0.0
         self._browser_preferred_tab_id = ""
         self._browser_preferred_tab_seen = 0.0
+        self._browser_preferred_tab_id = ""
+        self._browser_preferred_tab_seen = 0.0
         self._test_step_1 = 1
         self._test_step_2 = 2
         self.search_var = tk.StringVar()
