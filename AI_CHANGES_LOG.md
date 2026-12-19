@@ -1,3 +1,1392 @@
+## ⚡ Изменения от 2026-12-19 16:21:06
+**Коммит:** Живое окно всех авто-шагов в редакторе с автопрокруткой
+> Вывод всех шагов плана и их live-статусов (зелёный/жёлтый/красный/ожидает) в центральном окне просмотра с автопрокруткой: сверху 1 предыдущий зелёный шаг, сразу за ним активный жёлтый шаг.
+**Файлы (1):** main.py | **Применено:** 14 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._autopilot_step_idx = None
+-         self._autopilot_phase = "idle"
+-         self._autopilot_need_rounds = 0
++ self._autopilot_step_idx = None
++         self._autopilot_phase = "idle"
++         self._autopilot_phase_note = ""
++         self._autopilot_need_rounds = 0
+```
+
+```diff
+@@ Изменение #2 @@
+- if cleared:
+-                         app_ref.after(10, lambda: app_ref.log_write("🚀 [АВТОПИЛОТ] Скрипт Tampermonkey вставил промпт в Google AI Studio и нажал Run!\n", "log_ok"))
++ if cleared:
++                         def _on_prompt_acked():
++                             app_ref.log_write("🚀 [АВТОПИЛОТ] Скрипт Tampermonkey вставил промпт в Google AI Studio и нажал Run!\n", "log_ok")
++                             if app_ref._autopilot_running:
++                                 app_ref._autopilot_phase_note = "⏳ Промпт вставлен в Google AI Studio — ИИ генерирует ответ..."
++                                 app_ref._render_autopilot_board_in_editor()
++                         app_ref.after(10, _on_prompt_acked)
+```
+
+```diff
+@@ Изменение #3 @@
+- self.editor.tag_configure("syn_comment", foreground="#57a64a")  # Зеленые комментарии // и #
+-         self.editor.tag_configure("search_hit", background="#7a5b14", foreground="#ffffff")
++ self.editor.tag_configure("syn_comment", foreground="#57a64a")  # Зеленые комментарии // и #
++         self.editor.tag_configure("search_hit", background="#7a5b14", foreground="#ffffff")
++         self.editor.tag_configure("step_ed_done_hdr", foreground="#7ee787", background="#163022", font=("Consolas", 10, "bold"))
++         self.editor.tag_configure("step_ed_done_body", foreground="#c9f2d0", background="#13261c", font=("Consolas", 9))
++         self.editor.tag_configure("step_ed_run_hdr", foreground="#ffd166", background="#3d3210", font=("Consolas", 10, "bold"))
++         self.editor.tag_configure("step_ed_run_body", foreground="#fff1c2", background="#2d250d", font=("Consolas", 9))
++         self.editor.tag_configure("step_ed_phase", foreground="#ffd166", background="#2d250d", font=("Consolas", 9, "bold"))
++         self.editor.tag_configure("step_ed_err_hdr", foreground="#ff7b72", background="#451c1f", font=("Consolas", 10, "bold"))
++         self.editor.tag_configure("step_ed_err_body", foreground="#ffd0cc", background="#301517", font=("Consolas", 9))
++         self.editor.tag_configure("step_ed_pend_hdr", foreground="#9cdcfe", background="#252529", font=("Consolas", 10, "bold"))
++         self.editor.tag_configure("step_ed_pend_body", foreground="#b8b8b8", font=("Consolas", 9))
++         self.editor.tag_configure("step_ed_meta", foreground="#8b949e", font=("Consolas", 8))
+```
+
+```diff
+@@ Изменение #4 @@
+- def _on_step_select(self, event=None):
+-         idx = self._get_selected_step_index()
+-         steps = self._get_active_steps()
+-         if idx is None or idx >= len(steps):
+-             return
+-         st = steps[idx]
+-         self.current_file = None
+-         self.sticky_target_line = None
+-         self.sticky_var.set("")
+-         st_ru = {"pending": "⬜ Ожидает", "running": "🟡 В процессе", "done": "🟢 Выполнен", "error": "🔴 Ошибка"}.get(st.get("status", "pending"), "⬜ Ожидает")
+-         self.view_mode_lbl.config(text=f"🤖 Шаг #{idx + 1} — {st_ru}")
+-         self.editor.delete("1.0", tk.END)
+-         self.editor.insert(tk.END, f"=== 🤖 АВТО-ШАГ #{idx + 1} ({st_ru}) ===\n\n", "header")
+-         self.editor.insert(tk.END, f"Задача:\n{st.get('title', '')}\n\n")
+-         self.editor.insert(tk.END, "Запрашиваемые методы/классы (METHODS):\n", "header")
+-         self.editor.insert(tk.END, (", ".join(st.get("methods") or []) or "— (будет отправлена карта проекта)") + "\n\n")
+-         self.editor.insert(tk.END, "Запрашиваемые файлы (FILES):\n", "header")
+-         self.editor.insert(tk.END, (", ".join(st.get("files") or []) or "—") + "\n\n")
+-         if st.get("error"):
+-             self.editor.insert(tk.END, "=== 🔴 ОШИБКА ШАГА ===\n", "header")
+-             self.editor.insert(tk.END, st["error"] + "\n", "diff_del")
++ def _render_autopilot_board_in_editor(self, focus_idx: int | None = None, scroll_prev_green: bool = True):
++         """Отображает ВСЕ авто-шаги и их актуальные статусы в центральном окне с автопрокруткой (1 зелёный + текущий жёлтый)."""
++         steps = self._get_active_steps()
++         self.current_file = None
++         self.sticky_target_line = None
++         self.sticky_var.set("")
++         done_cnt = sum(1 for s in steps if s.get("status") == "done")
++         err_cnt = sum(1 for s in steps if s.get("status") == "error")
++         run_idx = next((i for i, s in enumerate(steps) if s.get("status") == "running"), None)
++         err_idx = next((i for i, s in enumerate(steps) if s.get("status") == "error"), None)
++         if focus_idx is None:
++             if run_idx is not None:
++                 focus_idx = run_idx
++             elif err_idx is not None:
++                 focus_idx = err_idx
++             elif steps:
++                 focus_idx = len(steps) - 1
++             else:
++                 focus_idx = 0
++         if run_idx is not None:
++             state_lbl = f"🟡 Выполняется шаг #{run_idx + 1}"
++         elif err_idx is not None:
++             state_lbl = f"🔴 Остановлен на шаге #{err_idx + 1}"
++         elif steps and done_cnt == len(steps):
++             state_lbl = "🟢 Все шаги выполнены!"
++         else:
++             state_lbl = "⏸ Ожидание запуска"
++         self.view_mode_lbl.config(text=f"🤖 Авто-шаги ({done_cnt}/{len(steps)}) — {state_lbl}")
++         self.editor.delete("1.0", tk.END)
++         err_part = f" | 🔴 ошибок: {err_cnt}" if err_cnt else ""
++         self.editor.insert(
++             tk.END,
++             f"=== 🤖 АВТО-ШАГИ ({done_cnt}/{len(steps)} выполнено{err_part}) — {state_lbl} ===\n\n",
++             "header",
++         )
++         if not steps:
++             self.editor.insert(tk.END, "Список шагов пуст. Нажмите «📝 План» или «📥 Буфер» слева.\n", "step_ed_meta")
++             return
++         status_meta = {
++             "done": ("🟢 ВЫПОЛНЕН", "step_ed_done_hdr", "step_ed_done_body"),
++             "running": ("🟡 В ПРОЦЕССЕ", "step_ed_run_hdr", "step_ed_run_body"),
++             "error": ("🔴 ОШИБКА", "step_ed_err_hdr", "step_ed_err_body"),
++             "pending": ("⬜ ОЖИДАЕТ", "step_ed_pend_hdr", "step_ed_pend_body"),
++         }
++         step_start_lines: dict[int, int] = {}
++         for i, st in enumerate(steps):
++             st_code = st.get("status", "pending")
++             badge_txt, hdr_tag, body_tag = status_meta.get(st_code, status_meta["pending"])
++             step_start_lines[i] = int(self.editor.index("end-1c").split(".")[0])
++             self.editor.insert(tk.END, f"  ШАГ {i + 1} из {len(steps)}   —   {badge_txt}  \n", hdr_tag)
++             self.editor.insert(tk.END, f"  Задача: {st.get('title', '')}\n", body_tag)
++             if st_code == "running" and self._autopilot_phase_note:
++                 self.editor.insert(tk.END, f"  Статус: {self._autopilot_phase_note}\n", "step_ed_phase")
++             m_list = st.get("methods") or []
++             f_list = st.get("files") or []
++             if m_list:
++                 self.editor.insert(tk.END, f"  Методы/классы: {', '.join(m_list)}\n", "step_ed_meta")
++             if f_list:
++                 self.editor.insert(tk.END, f"  Файлы: {', '.join(f_list)}\n", "step_ed_meta")
++             if not m_list and not f_list:
++                 self.editor.insert(tk.END, "  Контекст: карта проекта\n", "step_ed_meta")
++             if st.get("error"):
++                 self.editor.insert(tk.END, f"  ❌ Ошибка: {st['error']}\n", "step_ed_err_body")
++             self.editor.insert(tk.END, "\n")
++         # Небольшой отступ снизу, чтобы даже на последних шагах автопрокрутка ставила сверху 1 зелёный + жёлтый
++         if len(steps) > 1:
++             self.editor.insert(tk.END, "\n" * 18)
++         self.editor.update_idletasks()
++         if 0 <= focus_idx < len(steps):
++             anchor_idx = focus_idx
++             if scroll_prev_green and focus_idx > 0:
++                 prev_green = next((j for j in range(focus_idx - 1, -1, -1) if steps[j].get("status") == "done"), None)
++                 if prev_green is not None:
++                     anchor_idx = prev_green
++             if anchor_idx == 0:
++                 self.editor.yview_moveto(0.0)
++             else:
++                 self.editor.yview(f"{step_start_lines.get(anchor_idx, 1)}.0")
++     def _on_step_select(self, event=None):
++         idx = self._get_selected_step_index()
++         steps = self._get_active_steps()
++         if idx is None or idx >= len(steps):
++             return
++         st_code = steps[idx].get("status", "pending")
++         self._render_autopilot_board_in_editor(
++             focus_idx=idx,
++             scroll_prev_green=(st_code in ("running", "error")),
++         )
+```
+
+```diff
+@@ Изменение #5 @@
+- def stop_autopilot(self, silent: bool = False):
+-         was_running = self._autopilot_running
+-         self._autopilot_running = False
+-         self._autopilot_phase = "idle"
+-         self._autopilot_pending_commit = None
+-         self._autopilot_cancel_verify_timer()
+-         self._autopilot_clear_pending_prompt()
+-         if self._autopilot_stop_by_verify or was_running:
+-             self._autopilot_stop_by_verify = True
+-             self.stop_project(silent=True)
+-             self._autopilot_stop_by_verify = False
+-         steps = self._get_active_steps()
+-         changed = False
+-         for s in steps:
+-             if s.get("status") == "running":
+-                 s["status"] = "pending"
+-                 changed = True
+-         self._autopilot_step_idx = None
+-         if changed:
+-             self._set_active_steps(steps)
+-         else:
+-             self._refresh_steps_tree()
+-         if not silent and was_running:
+-             self.log_write("\n⏹ [АВТОПИЛОТ] Выполнение шагов остановлено пользователем.\n", "log_reason")
+-             self.status_var.set("⏹ Автопилот остановлен.")
++ def stop_autopilot(self, silent: bool = False):
++         was_running = self._autopilot_running
++         stopped_idx = self._autopilot_step_idx
++         self._autopilot_running = False
++         self._autopilot_phase = "idle"
++         self._autopilot_phase_note = ""
++         self._autopilot_pending_commit = None
++         self._autopilot_cancel_verify_timer()
++         self._autopilot_clear_pending_prompt()
++         if self._autopilot_stop_by_verify or was_running:
++             self._autopilot_stop_by_verify = True
++             self.stop_project(silent=True)
++             self._autopilot_stop_by_verify = False
++         steps = self._get_active_steps()
++         changed = False
++         for s in steps:
++             if s.get("status") == "running":
++                 s["status"] = "pending"
++                 changed = True
++         self._autopilot_step_idx = None
++         if changed:
++             self._set_active_steps(steps)
++         else:
++             self._refresh_steps_tree()
++         if not silent and was_running:
++             self.log_write("\n⏹ [АВТОПИЛОТ] Выполнение шагов остановлено пользователем.\n", "log_reason")
++             self.status_var.set("⏹ Автопилот остановлен.")
++             self._render_autopilot_board_in_editor(focus_idx=stopped_idx)
+```
+
+```diff
+@@ Изменение #6 @@
+- if idx >= len(steps):
+-             self._autopilot_running = False
+-             self._autopilot_phase = "idle"
+-             self._autopilot_step_idx = None
+-             self._refresh_steps_tree()
+-             self.bell()
+-             self.log_write("\n🎉 [АВТОПИЛОТ] ВСЕ ШАГИ ПЛАНА УСПЕШНО ВЫПОЛНЕНЫ!\n", "log_ok")
+-             self.status_var.set("🎉 Автопилот: все шаги успешно выполнены!")
+-             return
+-         step = steps[idx]
+-         step["status"] = "running"
+-         step["error"] = ""
+-         self._autopilot_step_idx = idx
+-         self._autopilot_need_rounds = 0
+-         self._autopilot_pending_commit = None
+-         self._set_active_steps(steps)
++ if idx >= len(steps):
++             self._autopilot_running = False
++             self._autopilot_phase = "idle"
++             self._autopilot_phase_note = ""
++             self._autopilot_step_idx = None
++             self._refresh_steps_tree()
++             self._render_autopilot_board_in_editor(focus_idx=max(0, len(steps) - 1), scroll_prev_green=True)
++             self.bell()
++             self.log_write("\n🎉 [АВТОПИЛОТ] ВСЕ ШАГИ ПЛАНА УСПЕШНО ВЫПОЛНЕНЫ!\n", "log_ok")
++             self.status_var.set("🎉 Автопилот: все шаги успешно выполнены!")
++             return
++         step = steps[idx]
++         step["status"] = "running"
++         step["error"] = ""
++         self._autopilot_step_idx = idx
++         self._autopilot_need_rounds = 0
++         self._autopilot_pending_commit = None
++         self._autopilot_phase_note = "📦 Подготовка контекста и отправка промпта в Google AI Studio..."
++         self._set_active_steps(steps)
++         self._render_autopilot_board_in_editor(focus_idx=idx, scroll_prev_green=True)
+```
+
+```diff
+@@ Изменение #7 @@
+- self._autopilot_phase = "waiting_ai"
+-         self._autopilot_enqueue_prompt(prompt_text, expect_reply=True)
+-         self.log_write(f"📤 [АВТОПИЛОТ] Промпт шага #{idx + 1} поставлен в очередь отправки в Google AI Studio...\n", "log_info")
++ self._autopilot_phase = "waiting_ai"
++         self._autopilot_phase_note = "📤 Промпт шага поставлен в очередь отправки в Google AI Studio..."
++         self._autopilot_enqueue_prompt(prompt_text, expect_reply=True)
++         self._render_autopilot_board_in_editor(focus_idx=idx, scroll_prev_green=True)
++         self.log_write(f"📤 [АВТОПИЛОТ] Промпт шага #{idx + 1} поставлен в очередь отправки в Google AI Studio...\n", "log_info")
+```
+
+```diff
+@@ Изменение #8 @@
+- bundle = f"Вот запрошенный код ({len(parts)} шт.):\n\n" + "\n\n".join(parts) + reply_rule
+-         self.log_write(f"🔁 [АВТОПИЛОТ] ИИ запросил код — автоматически отправляю в AI Studio: {', '.join(collected_names)}\n", "log_info")
+-         self._autopilot_enqueue_prompt(bundle, expect_reply=True)
++ bundle = f"Вот запрошенный код ({len(parts)} шт.):\n\n" + "\n\n".join(parts) + reply_rule
++         self.log_write(f"🔁 [АВТОПИЛОТ] ИИ запросил код — автоматически отправляю в AI Studio: {', '.join(collected_names)}\n", "log_info")
++         self._autopilot_phase_note = f"🔁 Отправлен запрошенный ИИ код ({len(collected_names)} шт.) — жду ответ..."
++         self._autopilot_enqueue_prompt(bundle, expect_reply=True)
++         self._render_autopilot_board_in_editor(focus_idx=self._autopilot_step_idx, scroll_prev_green=True)
+```
+
+```diff
+@@ Изменение #9 @@
+- self.log_write(f"✅ [АВТОПИЛОТ] Код шага #{self._autopilot_step_idx + 1} применён (изменено блоков: {applied}).\n", "log_ok")
+-         self._autopilot_start_verification()
++ self.log_write(f"✅ [АВТОПИЛОТ] Код шага #{self._autopilot_step_idx + 1} применён (изменено блоков: {applied}).\n", "log_ok")
++         self._autopilot_phase_note = f"✅ Код применён (блоков: {applied}) — запуск проверки..."
++         self._render_autopilot_board_in_editor(focus_idx=self._autopilot_step_idx, scroll_prev_green=True)
++         self._autopilot_start_verification()
+```
+
+```diff
+@@ Изменение #10 @@
+- self._autopilot_phase = "verifying_build"
+-         self.log_write(f"🔨 [АВТОПИЛОТ] Запускаю проверку сборки ({os.path.basename(target)})...\n", "log_info")
++ self._autopilot_phase = "verifying_build"
++         self._autopilot_phase_note = f"🔨 Проверка сборки ({os.path.basename(target)})..."
++         self._render_autopilot_board_in_editor(focus_idx=self._autopilot_step_idx, scroll_prev_green=True)
++         self.log_write(f"🔨 [АВТОПИЛОТ] Запускаю проверку сборки ({os.path.basename(target)})...\n", "log_info")
+```
+
+```diff
+@@ Изменение #11 @@
+- self._autopilot_phase = "verifying_run"
+-         self._autopilot_stop_by_verify = False
+-         self._autopilot_run_ok_scheduled = False
+-         self._autopilot_cancel_verify_timer()
+-         self.log_write(f"▶️ [АВТОПИЛОТ] Пробный запуск проекта для проверки ({os.path.basename(target)})...\n", "log_info")
++ self._autopilot_phase = "verifying_run"
++         self._autopilot_phase_note = f"▶️ Пробный запуск проекта ({os.path.basename(target)})..."
++         self._autopilot_stop_by_verify = False
++         self._autopilot_run_ok_scheduled = False
++         self._autopilot_cancel_verify_timer()
++         self._render_autopilot_board_in_editor(focus_idx=self._autopilot_step_idx, scroll_prev_green=True)
++         self.log_write(f"▶️ [АВТОПИЛОТ] Пробный запуск проекта для проверки ({os.path.basename(target)})...\n", "log_info")
+```
+
+```diff
+@@ Изменение #12 @@
+- if idx < len(steps):
+-             steps[idx]["status"] = "done"
+-             steps[idx]["error"] = ""
+-             self._set_active_steps(steps)
+-             self.log_write(f"🟢 [АВТОПИЛОТ] ШАГ #{idx + 1} ВЫПОЛНЕН: {steps[idx]['title']}\n", "log_ok")
++ self._autopilot_phase_note = ""
++         if idx < len(steps):
++             steps[idx]["status"] = "done"
++             steps[idx]["error"] = ""
++             self._set_active_steps(steps)
++             self._render_autopilot_board_in_editor(focus_idx=idx, scroll_prev_green=True)
++             self.log_write(f"🟢 [АВТОПИЛОТ] ШАГ #{idx + 1} ВЫПОЛНЕН: {steps[idx]['title']}\n", "log_ok")
+```
+
+```diff
+@@ Изменение #13 @@
+- self._autopilot_running = False
+-         self._autopilot_phase = "idle"
+-         idx = self._autopilot_step_idx
+-         self._autopilot_step_idx = None
+-         steps = self._get_active_steps()
+-         if idx is not None and 0 <= idx < len(steps):
+-             steps[idx]["status"] = "error"
+-             steps[idx]["error"] = reason
+-             self._set_active_steps(steps)
+-             self.log_write(f"\n🔴 [АВТОПИЛОТ ОСТАНОВЛЕН] Ошибка на шаге #{idx + 1} ({steps[idx]['title']}):\n   ↳ {reason}\n", "log_err")
+-             self.status_var.set(f"🔴 Автопилот остановлен на шаге #{idx + 1}: {reason[:80]}")
+-         else:
+-             self.log_write(f"\n🔴 [АВТОПИЛОТ ОСТАНОВЛЕН] {reason}\n", "log_err")
+-             self.status_var.set(f"🔴 Автопилот остановлен: {reason[:80]}")
+-         self.bell()
++ self._autopilot_running = False
++         self._autopilot_phase = "idle"
++         self._autopilot_phase_note = ""
++         idx = self._autopilot_step_idx
++         self._autopilot_step_idx = None
++         steps = self._get_active_steps()
++         if idx is not None and 0 <= idx < len(steps):
++             steps[idx]["status"] = "error"
++             steps[idx]["error"] = reason
++             self._set_active_steps(steps)
++             self._render_autopilot_board_in_editor(focus_idx=idx, scroll_prev_green=True)
++             self.log_write(f"\n🔴 [АВТОПИЛОТ ОСТАНОВЛЕН] Ошибка на шаге #{idx + 1} ({steps[idx]['title']}):\n   ↳ {reason}\n", "log_err")
++             self.status_var.set(f"🔴 Автопилот остановлен на шаге #{idx + 1}: {reason[:80]}")
++         else:
++             self.log_write(f"\n🔴 [АВТОПИЛОТ ОСТАНОВЛЕН] {reason}\n", "log_err")
++             self.status_var.set(f"🔴 Автопилот остановлен: {reason[:80]}")
++         self.bell()
+```
+
+```diff
+@@ Изменение #14 @@
+- self.reload_project()
+-         if self.file_diffs:
+-             self.open_changes_log_here()
+-         self.status_var.set(f"⚡ Применено: {applied} | Ошибок: {failed} | Сохранено в {CHANGES_LOG_FILE}")
++ self.reload_project()
++         if self.file_diffs and not self._autopilot_running:
++             self.open_changes_log_here()
++         self.status_var.set(f"⚡ Применено: {applied} | Ошибок: {failed} | Сохранено в {CHANGES_LOG_FILE}")
+```
+
+---
+
+## ⚡ Изменения от 2026-12-19 16:16:12
+**Коммит:** Исправление зависания авто-отправки ответов в Tampermonkey v4.2
+> Исправлен сброс таймера отправки из-за обновления бейджа каждые 1.2с, фильтрация только ответов модели (без user-сообщений и мыслей) и добавлена гарантированная проверка стабильности ответа по таймеру.
+**Файлы (1):** main.py | **Применено:** 2 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- BROWSER_JS_SCRIPT = r"""// ==UserScript==
+- // @name         AI Studio -> AutoReplacer Bridge
+- // @namespace    http://tampermonkey.net/
+- // @version      4.1
+- // @description  Двусторонний авто-мост + Автопилот по шагам между Google AI Studio и AI Studio Bridge
+- // @match        https://aistudio.google.com/*
+- // @grant        GM_xmlhttpRequest
+- // @grant        GM_setClipboard
+- // @connect      127.0.0.1
+- // @connect      localhost
+- // ==/UserScript==
+- (function() {
+-     'use strict';
+-     const BASE_URL = "http://127.0.0.1:17321";
+-     let lastSentSig = "";
+-     let lastHandledPromptId = "";
+-     let idleTimer = null;
+-     let injectBusy = false;
+-     let awaitingAutopilotReply = false;
+-     let promptSentAt = 0;
+-     let turnBeforeSend = null;
+-     let turnCountBeforeSend = 0;
+-     let turnTextBeforeSend = "";
+-     let bridgeOnline = false;
+-     const expandedTurns = new WeakSet();
+-     function showToast(msg, color = "#0e639c") {
+-         let t = document.createElement("div");
+-         t.textContent = msg;
+-         t.style = `position:fixed;bottom:70px;right:20px;background:${color};color:#fff;padding:10px 18px;border-radius:8px;font-family:sans-serif;font-size:13px;font-weight:bold;z-index:999999;box-shadow:0 4px 12px rgba(0,0,0,0.4);max-width:440px;`;
+-         document.body.appendChild(t);
+-         setTimeout(() => t.remove(), 3500);
+-     }
+-     function updateBadge(online, extraText = "") {
+-         bridgeOnline = online;
+-         const badge = document.getElementById("ai-bridge-status-badge");
+-         if (!badge) return;
+-         if (extraText) {
+-             badge.textContent = extraText;
+-             badge.style.background = "#1f6f54";
+-         } else if (online) {
+-             badge.textContent = "🟢 Bridge v4.1";
+-             badge.style.background = "#184d2c";
+-         } else {
+-             badge.textContent = "🔴 Bridge offline";
+-             badge.style.background = "#6e2222";
+-         }
+-     }
+-     function isModelStillGenerating() {
+-         const runBtns = Array.from(document.querySelectorAll('ms-run-button button, run-button button, button.run-button'));
+-         for (const b of runBtns) {
+-             if (b.offsetParent === null || b.closest("ms-chat-turn")) continue;
+-             const txt = ((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")).trim().toLowerCase();
+-             if (txt.includes("stop") || txt.includes("останов") || b.classList.contains("stop")) {
+-                 return true;
+-             }
+-         }
+-         const stopBtns = Array.from(document.querySelectorAll('button[aria-label*="Stop" i], button[aria-label*="Остановить" i]'));
+-         for (const b of stopBtns) {
+-             if (b.offsetParent !== null) return true;
+-         }
+-         return false;
+-     }
+-     function getModelTurns() {
+-         const selectors = [
+-             "ms-chat-turn",
+-             "[data-turn-role='model']",
+-             ".chat-turn-container"
+-         ];
+-         for (const sel of selectors) {
+-             const els = Array.from(document.querySelectorAll(sel)).filter(el => {
+-                 const txt = (el.textContent || "").trim();
+-                 return txt.length > 5 && !el.querySelector("textarea");
+-             });
+-             if (els.length > 0) return els;
+-         }
+-         return [];
+-     }
+-     function getLatestModelTurn() {
+-         const els = getModelTurns();
+-         return els.length ? els[els.length - 1] : null;
+-     }
+-     function isBlockCollapsed(blk) {
+-         const pre = blk.querySelector("pre, code");
+-         if (!pre) return true;
+-         if (pre.offsetParent === null || pre.clientHeight < 5) return true;
+-         return false;
+-     }
+-     function expandCollapsedCodeBlocks(turnEl) {
+-         if (!turnEl) return 0;
+-         let clicked = 0;
+-         const codeBlocks = turnEl.querySelectorAll("ms-code-block");
+-         for (const blk of codeBlocks) {
+-             if (!isBlockCollapsed(blk)) continue;
+-             const btns = Array.from(blk.querySelectorAll("button"));
+-             for (const b of btns) {
+-                 if (b.hasAttribute("aria-haspopup") || b.classList.contains("mat-mdc-menu-trigger")) continue;
+-                 const label = ((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")).toLowerCase();
+-                 if (
+-                     label.includes("more_vert") || label.includes("download") ||
+-                     label.includes("copy") || label.includes("run") ||
+-                     label.includes("play") || label.includes("скачат") || label.includes("копир")
+-                 ) continue;
+-                 if (
+-                     label.includes("expand") || label.includes("arrow_down") ||
+-                     label.includes("expand_more") || label.includes("chevron") || label.includes("разверн")
+-                 ) {
+-                     b.click();
+-                     clicked++;
+-                     break;
+-                 }
+-             }
+-         }
+-         return clicked;
+-     }
+-     function extractTurnPayload(turnEl) {
+-         if (!turnEl) return { kind: "", text: "", blockCount: 0 };
+-         const chunks = [];
+-         const walker = document.createTreeWalker(turnEl, NodeFilter.SHOW_ELEMENT);
+-         let node;
+-         while ((node = walker.nextNode())) {
+-             if (node.tagName === "PRE") {
+-                 chunks.push((node.textContent || "").replace(/\r\n/g, "\n"));
+-             } else if (
+-                 /^(P|H1|H2|H3|H4|LI|DIV|SPAN)$/.test(node.tagName) &&
+-                 node.children.length <= 3 &&
+-                 !node.closest("pre, code") &&
+-                 !node.querySelector("pre, code")
+-             ) {
+-                 const t = (node.innerText || node.textContent || "").trim();
+-                 if (/^(?:FILE|COMMIT_TITLE|COMMIT_DESC|COMMIT|PLAN_STEPS|STEP\s+\d+|NEED_METHODS|NEED_FILES)\s*:/i.test(t) && t.length < 800) {
+-                     chunks.push(t);
+-                 }
+-             }
+-         }
+-         const combined = chunks.join("\n\n");
+-         const visText = (turnEl.innerText || "").replace(/\r\n/g, "\n");
+-         const rawText = (turnEl.textContent || "").replace(/\r\n/g, "\n");
+-         const sLineTest = /^[ \t]*<{5,12}[ \t]*SEARCH[ \t]*$/m;
+-         const codeCandidate = sLineTest.test(combined) ? combined : (sLineTest.test(visText) ? visText : (sLineTest.test(rawText) ? rawText : ""));
+-         if (codeCandidate) {
+-             const sMatches = [...codeCandidate.matchAll(/^[ \t]*<{5,12}[ \t]*SEARCH[ \t]*$/gm)];
+-             const rMatches = [...codeCandidate.matchAll(/^[ \t]*>{5,12}[ \t]*REPLACE[ \t]*$/gm)];
+-             if (rMatches.length > 0) {
+-                 const lastS = sMatches[sMatches.length - 1].index;
+-                 const lastR = rMatches[rMatches.length - 1].index;
+-                 if (rMatches.length >= sMatches.length && lastR > lastS) {
+-                     return { kind: "code", text: codeCandidate, blockCount: rMatches.length };
+-                 }
+-                 return { kind: "incomplete_code", text: codeCandidate, blockCount: rMatches.length };
+-             }
+-             return { kind: "incomplete_code", text: codeCandidate, blockCount: 0 };
+-         }
+-         const bestText = (combined.trim().length > 15 ? combined : visText).trim();
+-         if (!bestText) return { kind: "", text: "", blockCount: 0 };
+-         const stepLines = bestText.match(/^[ \t]*(?:STEP|ШАГ)\s*\d+\s*[:.)]/gim) || [];
+-         if (/^[ \t]*PLAN_STEPS\s*:/im.test(bestText) || stepLines.length >= 2) {
+-             return { kind: "plan", text: bestText, blockCount: stepLines.length };
+-         }
+-         if (/^[ \t]*(?:NEED_METHODS|NEED_FILES)\s*:/im.test(bestText)) {
+-             return { kind: "need_code", text: bestText, blockCount: 1 };
+-         }
+-         return { kind: "text", text: bestText, blockCount: 0 };
+-     }
+-     function computePayloadSignature(kind, text) {
+-         if (kind === "code") {
+-             const rx = /^[ \t]*<{5,12}[ \t]*SEARCH[ \t]*\n([\s\S]*?)^[ \t]*={5,12}[ \t]*\n([\s\S]*?)^[ \t]*>{5,12}[ \t]*REPLACE[ \t]*$/gm;
+-             const parts = [];
+-             let m;
+-             while ((m = rx.exec(text)) !== null) {
+-                 parts.push(m[1].trim() + ":::" + m[2].trim());
+-             }
+-             return "code:" + parts.join("|||");
+-         }
+-         return kind + ":" + text.trim().slice(0, 4000);
+-     }
+-     function httpGetJson(path, onOk, onErr) {
+-         const url = BASE_URL + path;
+-         if (typeof GM_xmlhttpRequest === "function") {
+-             GM_xmlhttpRequest({
+-                 method: "GET",
+-                 url: url,
+-                 timeout: 3000,
+-                 onload: (resp) => {
+-                     if (resp.status === 200 && resp.responseText) {
+-                         try { onOk(JSON.parse(resp.responseText)); return; } catch (e) {}
+-                     }
+-                     if (onErr) onErr();
+-                 },
+-                 onerror: () => { if (onErr) onErr(); },
+-                 ontimeout: () => { if (onErr) onErr(); }
+-             });
+-         } else {
+-             fetch(url).then(r => r.ok ? r.json() : Promise.reject()).then(onOk).catch(() => { if (onErr) onErr(); });
+-         }
+-     }
+-     function postJson(path, obj, onOk, onErr) {
+-         const url = BASE_URL + path;
+-         const body = JSON.stringify(obj);
+-         if (typeof GM_xmlhttpRequest === "function") {
+-             GM_xmlhttpRequest({
+-                 method: "POST",
+-                 url: url,
+-                 headers: { "Content-Type": "application/json;charset=utf-8" },
+-                 data: body,
+-                 timeout: 8000,
+-                 onload: (resp) => { if (onOk) onOk(resp); },
+-                 onerror: () => { if (onErr) onErr(); },
+-                 ontimeout: () => { if (onErr) onErr(); }
+-             });
+-         } else {
+-             fetch(url, {
+-                 method: "POST",
+-                 headers: { "Content-Type": "application/json;charset=utf-8" },
+-                 body: body
+-             }).then(r => r.ok ? (onOk && onOk(r)) : (onErr && onErr())).catch(() => { if (onErr) onErr(); });
+-         }
+-     }
+-     function fallbackClipboard(payload, label) {
+-         if (typeof GM_setClipboard === "function") {
+-             try {
+-                 GM_setClipboard(payload, "text");
+-                 showToast(`⚡ Скопировано в буфер (${label})!`, "#2ea043");
+-                 return;
+-             } catch (e) {}
+-         }
+-         if (navigator.clipboard && navigator.clipboard.writeText) {
+-             navigator.clipboard.writeText(payload).then(() => {
+-                 showToast(`⚡ Скопировано в буфер (${label})!`, "#2ea043");
+-             }).catch(() => {});
+-         }
+-     }
+-     function pushToApp(force = false, alreadyExpanded = false) {
+-         if (!force && isModelStillGenerating()) return;
+-         const latestTurn = getLatestModelTurn();
+-         if (!latestTurn) return;
+-         if (!force && awaitingAutopilotReply) {
+-             const curCount = getModelTurns().length;
+-             const curRaw = (latestTurn.textContent || "").trim();
+-             const isNewTurn = (latestTurn !== turnBeforeSend) || (curCount > turnCountBeforeSend) || (curRaw && curRaw !== turnTextBeforeSend);
+-             if (!isNewTurn && (Date.now() - promptSentAt < 60000)) return;
+-         }
+-         if (!alreadyExpanded && (force || !expandedTurns.has(latestTurn))) {
+-             expandedTurns.add(latestTurn);
+-             const openedNow = expandCollapsedCodeBlocks(latestTurn);
+-             if (openedNow > 0) {
+-                 if (force) showToast(`📂 Раскрываю блоки кода (${openedNow} шт.)...`, "#0e639c");
+-                 setTimeout(() => pushToApp(force, true), 500);
+-                 return;
+-             }
+-         }
+-         const res = extractTurnPayload(latestTurn);
+-         if (!res.kind || res.kind === "incomplete_code") {
+-             if (force) showToast("⏳ ИИ ещё печатает или не найдено блоков кода/шагов", "#a86e20");
+-             return;
+-         }
+-         if (res.kind === "text" && !awaitingAutopilotReply && !force) return;
+-         const sig = computePayloadSignature(res.kind, res.text);
+-         if (!sig) return;
+-         if (!force && sig === lastSentSig) return;
+-         lastSentSig = sig;
+-         awaitingAutopilotReply = false;
+-         const payloadText = (force && res.kind === "code") ? (res.text + `\n<!-- push_${Date.now()} -->`) : res.text;
+-         const labels = {
+-             code: `код (${res.blockCount} блок.)`,
+-             plan: `план шагов (${res.blockCount} шт.)`,
+-             need_code: "запрос методов/файлов",
+-             text: "текстовый ответ"
+-         };
+-         postJson(
+-             "/ai_event",
+-             { kind: res.kind, text: payloadText, sig: sig, manual: force },
+-             () => showToast(`⚡ Отправлено в AI Bridge: ${labels[res.kind] || res.kind}!`, "#2ea043"),
+-             () => fallbackClipboard(payloadText, labels[res.kind] || res.kind)
+-         );
+-     }
+-     function findPromptInput() {
+-         const selectors = [
+-             'ms-prompt-input-wrapper textarea',
+-             'ms-autosize-textarea textarea',
+-             'ms-chunk-editor footer textarea',
+-             'footer textarea',
+-             'textarea[aria-label*="Type something" i]',
+-             'textarea[aria-label*="prompt" i]',
+-             'textarea[aria-label*="Введите" i]',
+-             'textarea[placeholder]',
+-             'ms-prompt-input-wrapper [contenteditable="true"]',
+-             'div[contenteditable="true"][role="textbox"]'
+-         ];
+-         for (const sel of selectors) {
+-             const els = Array.from(document.querySelectorAll(sel));
+-             for (const el of els) {
+-                 if (el.offsetParent === null || el.disabled || el.readOnly) continue;
+-                 const aria = (el.getAttribute("aria-label") || "").toLowerCase();
+-                 if (aria.includes("system instruction") || aria.includes("системн")) continue;
+-                 if (el.closest("ms-system-instructions")) continue;
+-                 const r = el.getBoundingClientRect();
+-                 if (r.width > 100 && r.height > 15) return el;
+-             }
+-         }
+-         return null;
+-     }
+-     function setPromptText(el, text) {
+-         el.focus();
+-         if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+-             const proto = el.tagName === "TEXTAREA" ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+-             const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+-             if (setter) setter.call(el, text);
+-             else el.value = text;
+-             try {
+-                 el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "" }));
+-             } catch (e) {
+-                 el.dispatchEvent(new Event("input", { bubbles: true }));
+-             }
+-             el.dispatchEvent(new Event("change", { bubbles: true }));
+-             el.dispatchEvent(new KeyboardEvent("keyup", { key: " ", bubbles: true }));
+-         } else {
+-             el.textContent = text;
+-             el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+-         }
+-     }
+-     function findRunButton() {
+-         const selectors = [
+-             'ms-run-button button[type="submit"]',
+-             'ms-run-button button',
+-             'run-button button',
+-             'button.run-button',
+-             'button[aria-label="Run" i]',
+-             'button[aria-label*="Run" i]',
+-             'button[aria-label*="Send" i]',
+-             'button[aria-label*="Отправ" i]',
+-             'button[aria-label*="Выполн" i]'
+-         ];
+-         for (const sel of selectors) {
+-             const els = Array.from(document.querySelectorAll(sel));
+-             for (const b of els) {
+-                 if (b.offsetParent === null || b.disabled || b.getAttribute("aria-disabled") === "true") continue;
+-                 if (b.closest("ms-chat-turn")) continue;
+-                 const lbl = ((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")).toLowerCase();
+-                 if (lbl.includes("stop") || lbl.includes("cancel") || lbl.includes("останов") || lbl.includes("rerun")) continue;
+-                 return b;
+-             }
+-         }
+-         return null;
+-     }
+-     function injectAndSendPrompt(promptId, promptText, expectReply) {
+-         const inputEl = findPromptInput();
+-         if (!inputEl) {
+-             injectBusy = false;
+-             updateBadge(bridgeOnline);
+-             showToast("❌ Не найдено поле ввода промпта в AI Studio!", "#b02c2c");
+-             postJson("/browser_error", { error: "Не найдено поле ввода промпта в Google AI Studio (откройте чат)." });
+-             return;
+-         }
+-         updateBadge(true, "🤖 Вставляю шаг...");
+-         turnBeforeSend = getLatestModelTurn();
+-         turnCountBeforeSend = getModelTurns().length;
+-         turnTextBeforeSend = turnBeforeSend ? (turnBeforeSend.textContent || "").trim() : "";
+-         setPromptText(inputEl, promptText);
+-         function markDispatched(msg) {
+-             awaitingAutopilotReply = Boolean(expectReply);
+-             promptSentAt = Date.now();
+-             injectBusy = false;
+-             updateBadge(true);
+-             postJson("/ack_prompt", { id: promptId });
+-             showToast(msg, "#1f6f54");
+-         }
+-         function tryClick(attempt) {
+-             const runBtn = findRunButton();
+-             if (runBtn) {
+-                 runBtn.click();
+-                 markDispatched("🤖 Автопилот: промпт вставлен и отправлен в AI Studio!");
+-                 return;
+-             }
+-             if (attempt < 5) {
+-                 setTimeout(() => tryClick(attempt + 1), 350);
+-                 return;
+-             }
+-             inputEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", ctrlKey: true, bubbles: true }));
+-             markDispatched("🤖 Автопилот: промпт отправлен (Ctrl+Enter)!");
+-         }
+-         setTimeout(() => tryClick(1), 350);
+-     }
+-     function pollNextPrompt() {
+-         const busy = (injectBusy || isModelStillGenerating()) ? 1 : 0;
+-         httpGetJson(
+-             `/next_prompt?busy=${busy}`,
+-             (data) => {
+-                 updateBadge(true);
+-                 if (!busy && data && data.id && data.text && data.id !== lastHandledPromptId) {
+-                     lastHandledPromptId = data.id;
+-                     injectBusy = true;
+-                     injectAndSendPrompt(data.id, data.text, data.expect_reply !== false);
+-                 }
+-             },
+-             () => updateBadge(false)
+-         );
+-     }
+-     setTimeout(() => {
+-         const t = getLatestModelTurn();
+-         if (t) {
+-             expandedTurns.add(t);
+-             const initRes = extractTurnPayload(t);
+-             if (initRes.kind) lastSentSig = computePayloadSignature(initRes.kind, initRes.text);
+-         }
+-     }, 1500);
+-     const oldWrap = document.getElementById("ai-bridge-wrap");
+-     if (oldWrap) oldWrap.remove();
+-     const oldBtn = document.getElementById("ai-bridge-push-btn");
+-     if (oldBtn) oldBtn.remove();
+-     const wrap = document.createElement("div");
+-     wrap.id = "ai-bridge-wrap";
+-     wrap.style = "position:fixed;bottom:16px;right:20px;display:flex;align-items:center;gap:6px;z-index:999999;";
+-     const badge = document.createElement("div");
+-     badge.id = "ai-bridge-status-badge";
+-     badge.textContent = "⚪ Подключаюсь...";
+-     badge.style = "background:#333;color:#fff;padding:8px 10px;border-radius:8px;font-family:sans-serif;font-size:12px;font-weight:bold;box-shadow:0 4px 12px rgba(0,0,0,0.4);user-select:none;";
+-     wrap.appendChild(badge);
+-     const btn = document.createElement("button");
+-     btn.id = "ai-bridge-push-btn";
+-     btn.textContent = "⚡ Отправить в AI Bridge";
+-     btn.style = "background:#0e639c;color:#fff;border:none;padding:9px 14px;border-radius:8px;font-family:sans-serif;font-size:13px;font-weight:bold;cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,0.4);";
+-     btn.onclick = () => pushToApp(true, false);
+-     wrap.appendChild(btn);
+-     document.body.appendChild(wrap);
+-     const observer = new MutationObserver(() => {
+-         clearTimeout(idleTimer);
+-         idleTimer = setTimeout(() => pushToApp(false, false), 1800);
+-     });
+-     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+-     setInterval(pollNextPrompt, 1200);
+-     pollNextPrompt();
+-     showToast("🟢 Авто-мост + Автопилот AI Bridge v4.1 активен!");
+- })();"""
+- BROWSER_JS_GUIDE = f"""===========================================================================
+- 🌐 ИНСТРУКЦИЯ: КАК ПОДКЛЮЧИТЬ ДВУСТОРОННИЙ АВТО-МОСТ + АВТОПИЛОТ (v4.1)
+- ===========================================================================
+- ✅ САМ JS-СКРИПТ v4.1 УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
+- Этот скрипт двусторонне соединяет Google AI Studio с программой через
+- локальный порт http://127.0.0.1:17321:
+- • Автоматически пересылает ответы ИИ (SEARCH/REPLACE, PLAN_STEPS, NEED_METHODS/FILES) в программу.
+- • В режиме «Авто-шаги (Autopilot)» САМ забирает промпт шага из программы, вставляет его
+-   в поле ввода Google AI Studio и нажимает Run!
+- • Показывает живой индикатор связи «🟢 Bridge v4.1» в правом нижнем углу AI Studio.
++ BROWSER_JS_SCRIPT = r"""// ==UserScript==
++ // @name         AI Studio -> AutoReplacer Bridge
++ // @namespace    http://tampermonkey.net/
++ // @version      4.2
++ // @description  Двусторонний авто-мост + Автопилот по шагам между Google AI Studio и AI Studio Bridge
++ // @match        https://aistudio.google.com/*
++ // @grant        GM_xmlhttpRequest
++ // @grant        GM_setClipboard
++ // @connect      127.0.0.1
++ // @connect      localhost
++ // ==/UserScript==
++ (function() {
++     'use strict';
++     const BASE_URL = "http://127.0.0.1:17321";
++     let lastSentSig = "";
++     let lastHandledPromptId = "";
++     let idleTimer = null;
++     let injectBusy = false;
++     let awaitingAutopilotReply = false;
++     let promptSentAt = 0;
++     let turnBeforeSend = null;
++     let turnCountBeforeSend = 0;
++     let turnTextBeforeSend = "";
++     let bridgeOnline = false;
++     let wasGenerating = false;
++     let lastObsTurn = null;
++     let lastObsLen = -1;
++     let lastObsStableAt = 0;
++     const expandedTurns = new WeakSet();
++     function showToast(msg, color = "#0e639c") {
++         let t = document.createElement("div");
++         t.className = "ai-bridge-toast";
++         t.textContent = msg;
++         t.style = `position:fixed;bottom:70px;right:20px;background:${color};color:#fff;padding:10px 18px;border-radius:8px;font-family:sans-serif;font-size:13px;font-weight:bold;z-index:999999;box-shadow:0 4px 12px rgba(0,0,0,0.4);max-width:440px;`;
++         document.body.appendChild(t);
++         setTimeout(() => t.remove(), 3500);
++     }
++     function updateBadge(online, extraText = "") {
++         bridgeOnline = online;
++         const badge = document.getElementById("ai-bridge-status-badge");
++         if (!badge) return;
++         let nextTxt, nextBg;
++         if (extraText) {
++             nextTxt = extraText;
++             nextBg = "#1f6f54";
++         } else if (online) {
++             nextTxt = "🟢 Bridge v4.2";
++             nextBg = "#184d2c";
++         } else {
++             nextTxt = "🔴 Bridge offline";
++             nextBg = "#6e2222";
++         }
++         // Не трогаем DOM, если статус не изменился (чтобы не дёргать MutationObserver!)
++         if (badge.textContent !== nextTxt) badge.textContent = nextTxt;
++         if (badge.dataset.bg !== nextBg) {
++             badge.style.background = nextBg;
++             badge.dataset.bg = nextBg;
++         }
++     }
++     function isModelStillGenerating() {
++         const runBtns = Array.from(document.querySelectorAll('ms-run-button button, run-button button, button.run-button'));
++         for (const b of runBtns) {
++             if (b.offsetParent === null || b.closest("ms-chat-turn")) continue;
++             const txt = ((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")).trim().toLowerCase();
++             if (txt.includes("stop") || txt.includes("останов") || b.classList.contains("stop")) {
++                 return true;
++             }
++         }
++         const stopBtns = Array.from(document.querySelectorAll('button[aria-label*="Stop" i], button[aria-label*="Остановить" i]'));
++         for (const b of stopBtns) {
++             if (b.offsetParent !== null) return true;
++         }
++         return false;
++     }
++     function isUserTurn(el) {
++         if (!el) return false;
++         const role = (el.getAttribute("data-turn-role") || "").toLowerCase();
++         if (role === "user") return true;
++         if (el.querySelector('[data-turn-role="User"], [data-turn-role="user"], .chat-turn-container.user')) return true;
++         return false;
++     }
++     function getModelTurns() {
++         const strictSelectors = [
++             'ms-chat-turn:has([data-turn-role="Model"])',
++             'ms-chat-turn:has([data-turn-role="model"])',
++             'ms-chat-turn:has(.chat-turn-container.model)',
++             '[data-turn-role="Model"]',
++             '[data-turn-role="model"]',
++             '.chat-turn-container.model'
++         ];
++         for (const sel of strictSelectors) {
++             try {
++                 const els = Array.from(document.querySelectorAll(sel)).filter(el => {
++                     if (isUserTurn(el) || el.querySelector("textarea")) return false;
++                     return (el.textContent || "").trim().length > 5;
++                 });
++                 if (els.length > 0) return els;
++             } catch (e) {}
++         }
++         // Запасной фильтр: ms-chat-turn, кроме user-сообщений
++         return Array.from(document.querySelectorAll("ms-chat-turn")).filter(el => {
++             if (isUserTurn(el) || el.querySelector("textarea")) return false;
++             return (el.textContent || "").trim().length > 5;
++         });
++     }
++     function getLatestModelTurn() {
++         const els = getModelTurns();
++         return els.length ? els[els.length - 1] : null;
++     }
++     function isInsideThought(node) {
++         return Boolean(node && node.closest && node.closest("ms-thought-chunk, .thought-container, [class*='thought-panel']"));
++     }
++     function isBlockCollapsed(blk) {
++         const pre = blk.querySelector("pre, code");
++         if (!pre) return true;
++         if (pre.offsetParent === null || pre.clientHeight < 5) return true;
++         return false;
++     }
++     function expandCollapsedCodeBlocks(turnEl) {
++         if (!turnEl) return 0;
++         let clicked = 0;
++         const codeBlocks = turnEl.querySelectorAll("ms-code-block");
++         for (const blk of codeBlocks) {
++             if (isInsideThought(blk) || !isBlockCollapsed(blk)) continue;
++             const btns = Array.from(blk.querySelectorAll("button"));
++             for (const b of btns) {
++                 if (b.hasAttribute("aria-haspopup") || b.classList.contains("mat-mdc-menu-trigger")) continue;
++                 const label = ((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")).toLowerCase();
++                 if (
++                     label.includes("more_vert") || label.includes("download") ||
++                     label.includes("copy") || label.includes("run") ||
++                     label.includes("play") || label.includes("скачат") || label.includes("копир")
++                 ) continue;
++                 if (
++                     label.includes("expand") || label.includes("arrow_down") ||
++                     label.includes("expand_more") || label.includes("chevron") || label.includes("разверн")
++                 ) {
++                     b.click();
++                     clicked++;
++                     break;
++                 }
++             }
++         }
++         return clicked;
++     }
++     function extractTurnPayload(turnEl) {
++         if (!turnEl) return { kind: "", text: "", blockCount: 0 };
++         const chunks = [];
++         const walker = document.createTreeWalker(turnEl, NodeFilter.SHOW_ELEMENT);
++         let node;
++         while ((node = walker.nextNode())) {
++             if (isInsideThought(node)) continue;
++             if (node.tagName === "PRE") {
++                 chunks.push((node.textContent || "").replace(/\r\n/g, "\n"));
++             } else if (
++                 /^(P|H1|H2|H3|H4|LI|DIV|SPAN)$/.test(node.tagName) &&
++                 node.children.length <= 3 &&
++                 !node.closest("pre, code") &&
++                 !node.querySelector("pre, code")
++             ) {
++                 const t = (node.innerText || node.textContent || "").trim();
++                 if (/^(?:FILE|COMMIT_TITLE|COMMIT_DESC|COMMIT|PLAN_STEPS|STEP\s+\d+|NEED_METHODS|NEED_FILES)\s*:/i.test(t) && t.length < 800) {
++                     chunks.push(t);
++                 }
++             }
++         }
++         const combined = chunks.join("\n\n");
++         const visText = (turnEl.innerText || "").replace(/\r\n/g, "\n");
++         const rawText = (turnEl.textContent || "").replace(/\r\n/g, "\n");
++         const sLineTest = /^[ \t]*<{5,12}[ \t]*SEARCH[ \t]*$/m;
++         const codeCandidate = sLineTest.test(combined) ? combined : (sLineTest.test(visText) ? visText : (sLineTest.test(rawText) ? rawText : ""));
++         if (codeCandidate) {
++             const sMatches = [...codeCandidate.matchAll(/^[ \t]*<{5,12}[ \t]*SEARCH[ \t]*$/gm)];
++             const rMatches = [...codeCandidate.matchAll(/^[ \t]*>{5,12}[ \t]*REPLACE[ \t]*$/gm)];
++             if (rMatches.length > 0) {
++                 const lastS = sMatches[sMatches.length - 1].index;
++                 const lastR = rMatches[rMatches.length - 1].index;
++                 if (rMatches.length >= sMatches.length && lastR > lastS) {
++                     return { kind: "code", text: codeCandidate, blockCount: rMatches.length };
++                 }
++                 return { kind: "incomplete_code", text: codeCandidate, blockCount: rMatches.length };
++             }
++             return { kind: "incomplete_code", text: codeCandidate, blockCount: 0 };
++         }
++         const bestText = (combined.trim().length > 15 ? combined : visText).trim();
++         if (!bestText) return { kind: "", text: "", blockCount: 0 };
++         const stepLines = bestText.match(/^[ \t]*(?:STEP|ШАГ)\s*\d+\s*[:.)]/gim) || [];
++         if (/^[ \t]*PLAN_STEPS\s*:/im.test(bestText) || stepLines.length >= 2) {
++             return { kind: "plan", text: bestText, blockCount: stepLines.length };
++         }
++         if (/^[ \t]*(?:NEED_METHODS|NEED_FILES)\s*:/im.test(bestText)) {
++             return { kind: "need_code", text: bestText, blockCount: 1 };
++         }
++         return { kind: "text", text: bestText, blockCount: 0 };
++     }
++     function computePayloadSignature(kind, text) {
++         if (kind === "code") {
++             const rx = /^[ \t]*<{5,12}[ \t]*SEARCH[ \t]*\n([\s\S]*?)^[ \t]*={5,12}[ \t]*\n([\s\S]*?)^[ \t]*>{5,12}[ \t]*REPLACE[ \t]*$/gm;
++             const parts = [];
++             let m;
++             while ((m = rx.exec(text)) !== null) {
++                 parts.push(m[1].trim() + ":::" + m[2].trim());
++             }
++             return "code:" + parts.join("|||");
++         }
++         return kind + ":" + text.trim().slice(0, 4000);
++     }
++     function httpGetJson(path, onOk, onErr) {
++         const url = BASE_URL + path;
++         if (typeof GM_xmlhttpRequest === "function") {
++             GM_xmlhttpRequest({
++                 method: "GET",
++                 url: url,
++                 timeout: 3000,
++                 onload: (resp) => {
++                     if (resp.status === 200 && resp.responseText) {
++                         try { onOk(JSON.parse(resp.responseText)); return; } catch (e) {}
++                     }
++                     if (onErr) onErr();
++                 },
++                 onerror: () => { if (onErr) onErr(); },
++                 ontimeout: () => { if (onErr) onErr(); }
++             });
++         } else {
++             fetch(url).then(r => r.ok ? r.json() : Promise.reject()).then(onOk).catch(() => { if (onErr) onErr(); });
++         }
++     }
++     function postJson(path, obj, onOk, onErr) {
++         const url = BASE_URL + path;
++         const body = JSON.stringify(obj);
++         if (typeof GM_xmlhttpRequest === "function") {
++             GM_xmlhttpRequest({
++                 method: "POST",
++                 url: url,
++                 headers: { "Content-Type": "application/json;charset=utf-8" },
++                 data: body,
++                 timeout: 8000,
++                 onload: (resp) => { if (onOk) onOk(resp); },
++                 onerror: () => { if (onErr) onErr(); },
++                 ontimeout: () => { if (onErr) onErr(); }
++             });
++         } else {
++             fetch(url, {
++                 method: "POST",
++                 headers: { "Content-Type": "application/json;charset=utf-8" },
++                 body: body
++             }).then(r => r.ok ? (onOk && onOk(r)) : (onErr && onErr())).catch(() => { if (onErr) onErr(); });
++         }
++     }
++     function fallbackClipboard(payload, label) {
++         if (typeof GM_setClipboard === "function") {
++             try {
++                 GM_setClipboard(payload, "text");
++                 showToast(`⚡ Скопировано в буфер (${label})!`, "#2ea043");
++                 return;
++             } catch (e) {}
++         }
++         if (navigator.clipboard && navigator.clipboard.writeText) {
++             navigator.clipboard.writeText(payload).then(() => {
++                 showToast(`⚡ Скопировано в буфер (${label})!`, "#2ea043");
++             }).catch(() => {});
++         }
++     }
++     function pushToApp(force = false, alreadyExpanded = false) {
++         if (!force && isModelStillGenerating()) return;
++         const latestTurn = getLatestModelTurn();
++         if (!latestTurn) return;
++         if (!force && awaitingAutopilotReply) {
++             const curCount = getModelTurns().length;
++             const curRaw = (latestTurn.textContent || "").trim();
++             const isNewTurn = (latestTurn !== turnBeforeSend) || (curCount > turnCountBeforeSend) || (curRaw && curRaw !== turnTextBeforeSend);
++             if (!isNewTurn && (Date.now() - promptSentAt < 60000)) return;
++         }
++         if (!alreadyExpanded && (force || !expandedTurns.has(latestTurn))) {
++             expandedTurns.add(latestTurn);
++             const openedNow = expandCollapsedCodeBlocks(latestTurn);
++             if (openedNow > 0) {
++                 if (force) showToast(`📂 Раскрываю блоки кода (${openedNow} шт.)...`, "#0e639c");
++                 setTimeout(() => pushToApp(force, true), 450);
++                 return;
++             }
++         }
++         const res = extractTurnPayload(latestTurn);
++         if (!res.kind || res.kind === "incomplete_code") {
++             if (force) showToast("⏳ ИИ ещё печатает или не найдено блоков кода/шагов", "#a86e20");
++             return;
++         }
++         if (res.kind === "text" && !awaitingAutopilotReply && !force) return;
++         const sig = computePayloadSignature(res.kind, res.text);
++         if (!sig) return;
++         if (!force && sig === lastSentSig) return;
++         lastSentSig = sig;
++         awaitingAutopilotReply = false;
++         const payloadText = (force && res.kind === "code") ? (res.text + `\n<!-- push_${Date.now()} -->`) : res.text;
++         const labels = {
++             code: `код (${res.blockCount} блок.)`,
++             plan: `план шагов (${res.blockCount} шт.)`,
++             need_code: "запрос методов/файлов",
++             text: "текстовый ответ"
++         };
++         postJson(
++             "/ai_event",
++             { kind: res.kind, text: payloadText, sig: sig, manual: force },
++             () => showToast(`⚡ Отправлено в AI Bridge: ${labels[res.kind] || res.kind}!`, "#2ea043"),
++             () => fallbackClipboard(payloadText, labels[res.kind] || res.kind)
++         );
++     }
++     function findPromptInput() {
++         const selectors = [
++             'ms-prompt-input-wrapper textarea',
++             'ms-autosize-textarea textarea',
++             'ms-chunk-editor footer textarea',
++             'footer textarea',
++             'textarea[aria-label*="Type something" i]',
++             'textarea[aria-label*="prompt" i]',
++             'textarea[aria-label*="Введите" i]',
++             'textarea[placeholder]',
++             'ms-prompt-input-wrapper [contenteditable="true"]',
++             'div[contenteditable="true"][role="textbox"]'
++         ];
++         for (const sel of selectors) {
++             const els = Array.from(document.querySelectorAll(sel));
++             for (const el of els) {
++                 if (el.offsetParent === null || el.disabled || el.readOnly) continue;
++                 const aria = (el.getAttribute("aria-label") || "").toLowerCase();
++                 if (aria.includes("system instruction") || aria.includes("системн")) continue;
++                 if (el.closest("ms-system-instructions")) continue;
++                 const r = el.getBoundingClientRect();
++                 if (r.width > 100 && r.height > 15) return el;
++             }
++         }
++         return null;
++     }
++     function setPromptText(el, text) {
++         el.focus();
++         if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
++             const proto = el.tagName === "TEXTAREA" ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
++             const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
++             if (setter) setter.call(el, text);
++             else el.value = text;
++             try {
++                 el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "" }));
++             } catch (e) {
++                 el.dispatchEvent(new Event("input", { bubbles: true }));
++             }
++             el.dispatchEvent(new Event("change", { bubbles: true }));
++             el.dispatchEvent(new KeyboardEvent("keyup", { key: " ", bubbles: true }));
++         } else {
++             el.textContent = text;
++             el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
++         }
++     }
++     function findRunButton() {
++         const selectors = [
++             'ms-run-button button[type="submit"]',
++             'ms-run-button button',
++             'run-button button',
++             'button.run-button',
++             'button[aria-label="Run" i]',
++             'button[aria-label*="Run" i]',
++             'button[aria-label*="Send" i]',
++             'button[aria-label*="Отправ" i]',
++             'button[aria-label*="Выполн" i]'
++         ];
++         for (const sel of selectors) {
++             const els = Array.from(document.querySelectorAll(sel));
++             for (const b of els) {
++                 if (b.offsetParent === null || b.disabled || b.getAttribute("aria-disabled") === "true") continue;
++                 if (b.closest("ms-chat-turn")) continue;
++                 const lbl = ((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")).toLowerCase();
++                 if (lbl.includes("stop") || lbl.includes("cancel") || lbl.includes("останов") || lbl.includes("rerun")) continue;
++                 return b;
++             }
++         }
++         return null;
++     }
++     function injectAndSendPrompt(promptId, promptText, expectReply) {
++         const inputEl = findPromptInput();
++         if (!inputEl) {
++             injectBusy = false;
++             updateBadge(bridgeOnline);
++             showToast("❌ Не найдено поле ввода промпта в AI Studio!", "#b02c2c");
++             postJson("/browser_error", { error: "Не найдено поле ввода промпта в Google AI Studio (откройте чат)." });
++             return;
++         }
++         updateBadge(true, "🤖 Вставляю шаг...");
++         turnBeforeSend = getLatestModelTurn();
++         turnCountBeforeSend = getModelTurns().length;
++         turnTextBeforeSend = turnBeforeSend ? (turnBeforeSend.textContent || "").trim() : "";
++         setPromptText(inputEl, promptText);
++         function markDispatched(msg) {
++             awaitingAutopilotReply = Boolean(expectReply);
++             promptSentAt = Date.now();
++             injectBusy = false;
++             updateBadge(true);
++             postJson("/ack_prompt", { id: promptId });
++             showToast(msg, "#1f6f54");
++         }
++         function tryClick(attempt) {
++             const runBtn = findRunButton();
++             if (runBtn) {
++                 runBtn.click();
++                 markDispatched("🤖 Автопилот: промпт вставлен и отправлен в AI Studio!");
++                 return;
++             }
++             if (attempt < 5) {
++                 setTimeout(() => tryClick(attempt + 1), 350);
++                 return;
++             }
++             inputEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", ctrlKey: true, bubbles: true }));
++             markDispatched("🤖 Автопилот: промпт отправлен (Ctrl+Enter)!");
++         }
++         setTimeout(() => tryClick(1), 350);
++     }
++     function checkStableTurnAndPoll() {
++         const gen = isModelStillGenerating();
++         // Гарантированная проверка завершения генерации по таймеру (не зависит от MutationObserver!)
++         if (!gen && !injectBusy) {
++             const latestTurn = getLatestModelTurn();
++             if (latestTurn) {
++                 const curLen = (latestTurn.textContent || "").length;
++                 if (latestTurn !== lastObsTurn || curLen !== lastObsLen) {
++                     lastObsTurn = latestTurn;
++                     lastObsLen = curLen;
++                     lastObsStableAt = Date.now();
++                 } else if (wasGenerating || (Date.now() - lastObsStableAt >= 900)) {
++                     pushToApp(false, false);
++                 }
++             }
++         }
++         wasGenerating = gen;
++         const busy = (injectBusy || gen) ? 1 : 0;
++         httpGetJson(
++             `/next_prompt?busy=${busy}`,
++             (data) => {
++                 updateBadge(true);
++                 if (!busy && data && data.id && data.text && data.id !== lastHandledPromptId) {
++                     lastHandledPromptId = data.id;
++                     injectBusy = true;
++                     injectAndSendPrompt(data.id, data.text, data.expect_reply !== false);
++                 }
++             },
++             () => updateBadge(false)
++         );
++     }
++     setTimeout(() => {
++         const t = getLatestModelTurn();
++         if (t) {
++             expandedTurns.add(t);
++             lastObsTurn = t;
++             lastObsLen = (t.textContent || "").length;
++             lastObsStableAt = Date.now();
++             const initRes = extractTurnPayload(t);
++             if (initRes.kind) lastSentSig = computePayloadSignature(initRes.kind, initRes.text);
++         }
++     }, 1500);
++     const oldWrap = document.getElementById("ai-bridge-wrap");
++     if (oldWrap) oldWrap.remove();
++     const oldBtn = document.getElementById("ai-bridge-push-btn");
++     if (oldBtn) oldBtn.remove();
++     const wrap = document.createElement("div");
++     wrap.id = "ai-bridge-wrap";
++     wrap.style = "position:fixed;bottom:16px;right:20px;display:flex;align-items:center;gap:6px;z-index:999999;";
++     const badge = document.createElement("div");
++     badge.id = "ai-bridge-status-badge";
++     badge.textContent = "⚪ Подключаюсь...";
++     badge.style = "background:#333;color:#fff;padding:8px 10px;border-radius:8px;font-family:sans-serif;font-size:12px;font-weight:bold;box-shadow:0 4px 12px rgba(0,0,0,0.4);user-select:none;";
++     wrap.appendChild(badge);
++     const btn = document.createElement("button");
++     btn.id = "ai-bridge-push-btn";
++     btn.textContent = "⚡ Отправить в AI Bridge";
++     btn.style = "background:#0e639c;color:#fff;border:none;padding:9px 14px;border-radius:8px;font-family:sans-serif;font-size:13px;font-weight:bold;cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,0.4);";
++     btn.onclick = () => pushToApp(true, false);
++     wrap.appendChild(btn);
++     document.body.appendChild(wrap);
++     const observer = new MutationObserver((mutations) => {
++         const external = mutations.some(m => {
++             const tgt = m.target && m.target.nodeType === 1 ? m.target : (m.target && m.target.parentElement);
++             return !(tgt && tgt.closest && tgt.closest("#ai-bridge-wrap, .ai-bridge-toast"));
++         });
++         if (!external) return;
++         clearTimeout(idleTimer);
++         idleTimer = setTimeout(() => pushToApp(false, false), 1400);
++     });
++     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
++     setInterval(checkStableTurnAndPoll, 1000);
++     checkStableTurnAndPoll();
++     showToast("🟢 Авто-мост + Автопилот AI Bridge v4.2 активен!");
++ })();"""
++ BROWSER_JS_GUIDE = f"""===========================================================================
++ 🌐 ИНСТРУКЦИЯ: КАК ПОДКЛЮЧИТЬ ДВУСТОРОННИЙ АВТО-МОСТ + АВТОПИЛОТ (v4.2)
++ ===========================================================================
++ ✅ САМ JS-СКРИПТ v4.2 УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
++ Этот скрипт двусторонне соединяет Google AI Studio с программой через
++ локальный порт http://127.0.0.1:17321:
++ • Автоматически пересылает ответы ИИ (SEARCH/REPLACE, PLAN_STEPS, NEED_METHODS/FILES) в программу.
++ • В режиме «Авто-шаги (Autopilot)» САМ забирает промпт шага из программы, вставляет его
++   в поле ввода Google AI Studio и нажимает Run!
++ • Показывает живой индикатор связи «🟢 Bridge v4.2» в правом нижнем углу AI Studio.
+```
+
+```diff
+@@ Изменение #2 @@
+- self.auto_git_tags_var = tk.BooleanVar(value=False)
+-         self._project_git_prefs = {}
+-         self._suppress_pref_save = False
+-         self._project_steps = {}
+-         self.step_verify_mode_var = tk.StringVar(value="Сборка + запуск")
+-         self._autopilot_running = False
+-         self._autopilot_step_idx = None
+-         self._autopilot_phase = "idle"
+-         self._autopilot_need_rounds = 0
+-         self._autopilot_pending_commit = None
+-         self._autopilot_prompt_lock = threading.Lock()
+-         self._autopilot_pending_prompt = None
+-         self._autopilot_verify_timer_id = None
+-         self._autopilot_stop_by_verify = False
+-         self._autopilot_run_ok_scheduled = False
+-         self._browser_last_ping = 0.0
+-         self._project_git_prefs = {}
+-         self._suppress_pref_save = False
+-         self._project_steps = {}
+-         self.step_verify_mode_var = tk.StringVar(value="Сборка + запуск")
+-         self._autopilot_running = False
+-         self._autopilot_step_idx = None
+-         self._autopilot_phase = "idle"
+-         self._autopilot_need_rounds = 0
+-         self._autopilot_pending_commit = None
+-         self._autopilot_prompt_lock = threading.Lock()
+-         self._autopilot_pending_prompt = None
+-         self._autopilot_verify_timer_id = None
+-         self._autopilot_stop_by_verify = False
+-         self._autopilot_run_ok_scheduled = False
+-         self._browser_last_ping = 0.0
++ self.auto_git_tags_var = tk.BooleanVar(value=False)
++         self._project_git_prefs = {}
++         self._suppress_pref_save = False
++         self._project_steps = {}
++         self.step_verify_mode_var = tk.StringVar(value="Сборка + запуск")
++         self._autopilot_running = False
++         self._autopilot_step_idx = None
++         self._autopilot_phase = "idle"
++         self._autopilot_need_rounds = 0
++         self._autopilot_pending_commit = None
++         self._autopilot_prompt_lock = threading.Lock()
++         self._autopilot_pending_prompt = None
++         self._autopilot_verify_timer_id = None
++         self._autopilot_stop_by_verify = False
++         self._autopilot_run_ok_scheduled = False
++         self._browser_last_ping = 0.0
+```
+
+---
+
 ## ⚡ Изменения от 2026-12-19 16:12:52
 **Коммит:** Шаг 2: Удалить тестовую переменную _autopilot_test_var
 > Удалена тестовая переменная self._autopilot_test_var из AIBridgeApp.__init__.
