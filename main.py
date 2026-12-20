@@ -1199,6 +1199,7 @@ class AIBridgeApp(tk.Tk):
         self._project_git_prefs = {}
         self._suppress_pref_save = False
         self._project_steps = {}
+        self._project_pending_pushes = {}
         self.step_verify_mode_var = tk.StringVar(value="Сборка + запуск")
         self._autopilot_running = False
         self._autopilot_step_idx = None
@@ -1615,7 +1616,7 @@ class AIBridgeApp(tk.Tk):
         self._standalone_need_last_ts = now_ts
 
         miss_note_ai = f"\n\n⚠️ Не найдены в проекте: {', '.join(missing_all)}" if missing_all else ""
-        if self.auto_git_push_var.get():
+        if self._wants_commit_block():
             reply_rule = (
                 "\n\nОтветь ТОЛЬКО коротким блоком COMMIT_TITLE / COMMIT_DESC (1–2 предложения) "
                 "и блоками кода с FILE: и SEARCH/REPLACE (без лишнего текста)."
@@ -2139,6 +2140,264 @@ class AIBridgeApp(tk.Tk):
             self.stop_autopilot(silent=True)
             self._set_active_steps([])
 
+    # ================= АККУМУЛЯТОР ПУШЕЙ (ОЧЕРЕДЬ КОММИТОВ В ОДИН PUSH) =================
+    def _get_active_pending_pushes(self) -> list[dict]:
+        key = self._norm_proj_key(self.active_project)
+        if not key:
+            return []
+        return self._project_pending_pushes.setdefault(key, [])
+
+    def _set_active_pending_pushes(self, items: list[dict]):
+        key = self._norm_proj_key(self.active_project)
+        if not key:
+            return
+        self._project_pending_pushes[key] = items
+        self._refresh_pending_pushes_tree()
+        self._save_config()
+
+    def _add_pending_push_item(self, title: str, desc: str = "", files: list[str] | None = None):
+        key = self._norm_proj_key(self.active_project)
+        if not key:
+            return
+        clean_title = (title or "").strip() or f"Update ({datetime.now().strftime('%H:%M')})"
+        clean_desc = (desc or "").strip()
+        clean_files = sorted({str(f).strip() for f in (files or []) if str(f).strip()})
+        items = self._project_pending_pushes.setdefault(key, [])
+        items.append({
+            "id": f"pq_{int(time.time() * 1000)}_{len(items) + 1}",
+            "time": datetime.now().strftime("%H:%M"),
+            "title": clean_title,
+            "desc": clean_desc,
+            "files": clean_files,
+        })
+        self._refresh_pending_pushes_tree()
+        self._save_config()
+        self.log_write(f"📦 [АККУМУЛЯТОР ПУШЕЙ] Добавлено в очередь ({len(items)} шт.): {clean_title}\n", "log_info")
+
+    def _build_accumulated_commit_message(self, items: list[dict]) -> tuple[str, str]:
+        if not items:
+            return f"Update ({datetime.now().strftime('%Y-%m-%d %H:%M')})", ""
+        if len(items) == 1:
+            return (items[0].get("title") or "").strip(), (items[0].get("desc") or "").strip()
+
+        titles = [(it.get("title") or "").strip() for it in items if (it.get("title") or "").strip()]
+        raw_hdr = f"Пакет ({len(items)}): " + "; ".join(titles)
+        if len(raw_hdr) > 72:
+            raw_hdr = raw_hdr[:69].rstrip(" ;,.-") + "..."
+
+        desc_lines = [f"Объединённые изменения ({len(items)} шт.):"]
+        for i, it in enumerate(items, 1):
+            t_p = (it.get("title") or "").strip()
+            d_p = (it.get("desc") or "").strip()
+            tm = (it.get("time") or "").strip()
+            tm_s = f"[{tm}] " if tm else ""
+            if d_p and d_p.casefold() != t_p.casefold():
+                desc_lines.append(f"{i}. {tm_s}{t_p} — {d_p}")
+            else:
+                desc_lines.append(f"{i}. {tm_s}{t_p}")
+
+        all_files = sorted({f for it in items for f in (it.get("files") or [])})
+        if all_files:
+            desc_lines.append("")
+            desc_lines.append(f"Изменённые файлы: {', '.join(all_files)}")
+        return raw_hdr, "\n".join(desc_lines)
+
+    def _refresh_pending_pushes_tree(self):
+        if not hasattr(self, "push_queue_tree"):
+            return
+        self.push_queue_tree.delete(*self.push_queue_tree.get_children())
+        items = self._get_active_pending_pushes()
+        cnt = len(items)
+        self.push_queue_title_lbl.config(
+            text=f"📦 ПУШИ В ОЧЕРЕДИ ({cnt})",
+            fg="#ffd166" if cnt > 0 else "#7ee787",
+        )
+        if hasattr(self, "push_batch_btn"):
+            btn_txt = f"🚀 Закоммитить и запушить ({cnt})" if cnt > 0 else "🚀 Закоммитить и запушить"
+            self.push_batch_btn.config(
+                text=btn_txt,
+                bg="#238636" if cnt > 0 else "#1f6f54",
+            )
+        for idx, it in enumerate(items):
+            tm = it.get("time", "")
+            tm_s = f"[{tm}] " if tm else ""
+            title = it.get("title", "")
+            p_iid = self.push_queue_tree.insert(
+                "", tk.END, text=f"📝 {idx + 1}. {tm_s}{title}",
+                values=(idx,), open=True, tags=("pq_item",),
+            )
+            desc = (it.get("desc") or "").strip()
+            files = it.get("files") or []
+            sub_parts = []
+            if desc:
+                sub_parts.append(desc)
+            if files:
+                sub_parts.append(f"({', '.join(files[:4])}{'…' if len(files) > 4 else ''})")
+            if sub_parts:
+                self.push_queue_tree.insert(
+                    p_iid, tk.END, text="↳ " + " ".join(sub_parts),
+                    values=(idx,), tags=("pq_desc",),
+                )
+
+    def _get_selected_pending_push_index(self) -> int | None:
+        if not hasattr(self, "push_queue_tree"):
+            return None
+        sel = self.push_queue_tree.selection()
+        if not sel:
+            return None
+        vals = self.push_queue_tree.item(sel[0], "values")
+        if not vals:
+            return None
+        try:
+            return int(vals[0])
+        except Exception:
+            return None
+
+    def _show_pending_pushes_preview_in_editor(self, focus_idx: int | None = None):
+        items = self._get_active_pending_pushes()
+        self.current_file = None
+        self.sticky_target_line = None
+        self.sticky_var.set("")
+        self.view_mode_lbl.config(text=f"📦 Аккумулятор пушей ({len(items)} шт.) — единый коммит")
+        self.editor.delete("1.0", tk.END)
+        self.editor.insert(tk.END, f"=== 📦 АККУМУЛЯТОР ПУШЕЙ ({len(items)} записей) ===\n\n", "header")
+        if not items:
+            self.editor.insert(tk.END, "Очередь пуста. Все применённые правки ИИ автоматически попадают сюда и отправляются одним коммитом.\n", "step_ed_meta")
+            return
+        comb_title, comb_desc = self._build_accumulated_commit_message(items)
+        self.editor.insert(tk.END, "Итоговый заголовок коммита:\n", "header")
+        self.editor.insert(tk.END, f"  {comb_title}\n\n", "diff_add")
+        if comb_desc:
+            self.editor.insert(tk.END, "Итоговое описание коммита:\n", "header")
+            self.editor.insert(tk.END, comb_desc + "\n\n")
+        self.editor.insert(tk.END, "─" * 68 + "\nСписок накопленных изменений:\n\n", "header")
+        for i, it in enumerate(items):
+            hdr_tag = "step_ed_run_hdr" if (focus_idx is not None and i == focus_idx) else "step_ed_done_hdr"
+            tm = f"[{it.get('time', '')}] " if it.get("time") else ""
+            self.editor.insert(tk.END, f"  #{i + 1}. {tm}{it.get('title', '')}  \n", hdr_tag)
+            if it.get("desc"):
+                self.editor.insert(tk.END, f"  Описание: {it['desc']}\n")
+            if it.get("files"):
+                self.editor.insert(tk.END, f"  Файлы: {', '.join(it['files'])}\n", "step_ed_meta")
+            self.editor.insert(tk.END, "\n")
+
+    def _on_pending_push_select(self, event=None):
+        idx = self._get_selected_pending_push_index()
+        if idx is not None:
+            self._show_pending_pushes_preview_in_editor(focus_idx=idx)
+
+    def _on_pending_push_double_click(self, event=None):
+        idx = self._get_selected_pending_push_index()
+        if idx is not None:
+            self._edit_pending_push_dialog(idx)
+
+    def _on_pending_push_right_click(self, event):
+        iid = self.push_queue_tree.identify_row(event.y)
+        if iid:
+            self.push_queue_tree.selection_set(iid)
+        self.push_queue_menu.post(event.x_root, event.y_root)
+
+    def _add_pending_push_dialog(self):
+        self._edit_pending_push_dialog(None)
+
+    def _edit_pending_push_dialog(self, idx: int | None):
+        items = self._get_active_pending_pushes()
+        cur = items[idx] if (idx is not None and 0 <= idx < len(items)) else None
+
+        win = tk.Toplevel(self)
+        win.title("✏️ Редактировать запись пуша" if cur else "➕ Добавить запись в очередь пушей")
+        win.geometry("520x250")
+        win.configure(bg="#1e1e1e")
+        win.transient(self)
+        win.grab_set()
+
+        body = tk.Frame(win, bg="#1e1e1e", padx=12, pady=10)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        tk.Label(body, text="Название изменения (COMMIT_TITLE):", bg="#1e1e1e", fg="#dcdcdc", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill=tk.X)
+        t_var = tk.StringVar(value=cur.get("title", "") if cur else "")
+        t_ent = tk.Entry(body, textvariable=t_var, bg="#2d2d30", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Consolas", 10))
+        t_ent.pack(fill=tk.X, ipady=4, pady=(3, 8))
+
+        tk.Label(body, text="Описание (COMMIT_DESC):", bg="#1e1e1e", fg="#dcdcdc", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill=tk.X)
+        d_txt = tk.Text(body, height=4, bg="#2d2d30", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Consolas", 9), wrap=tk.WORD, padx=6, pady=6)
+        d_txt.pack(fill=tk.BOTH, expand=True, pady=(3, 10))
+        if cur and cur.get("desc"):
+            d_txt.insert("1.0", cur["desc"])
+
+        def save_item():
+            nt = t_var.get().strip()
+            nd = d_txt.get("1.0", tk.END).strip()
+            if not nt:
+                messagebox.showwarning("Пусто", "Введите название изменения!", parent=win)
+                return
+            if cur is not None:
+                cur["title"] = nt
+                cur["desc"] = nd
+                self._set_active_pending_pushes(items)
+            else:
+                self._add_pending_push_item(nt, nd, [])
+            win.destroy()
+
+        row = tk.Frame(body, bg="#1e1e1e")
+        row.pack(fill=tk.X)
+        bs_d = {"relief": tk.FLAT, "font": ("Segoe UI", 9, "bold"), "padx": 12, "pady": 5, "cursor": "hand2"}
+        tk.Button(row, text="💾 Сохранить", bg="#1f6f54", fg="white", command=save_item, **bs_d).pack(side=tk.LEFT)
+        tk.Button(row, text="Отмена", bg="#333337", fg="#cccccc", command=win.destroy, **bs_d).pack(side=tk.RIGHT)
+        t_ent.focus_set()
+
+    def _delete_selected_pending_push(self):
+        idx = self._get_selected_pending_push_index()
+        items = self._get_active_pending_pushes()
+        if idx is None or idx >= len(items):
+            return
+        items.pop(idx)
+        self._set_active_pending_pushes(items)
+
+    def _clear_pending_pushes_dialog(self):
+        items = self._get_active_pending_pushes()
+        if not items:
+            return
+        if messagebox.askyesno("Очистить очередь пушей", f"Удалить все накопленные записи ({len(items)} шт.) без отправки на GitHub?"):
+            self._set_active_pending_pushes([])
+
+    def _remove_pushed_items_by_ids(self, proj_key: str, pushed_ids: set[str]):
+        cur_list = self._project_pending_pushes.get(proj_key, [])
+        rem = [it for it in cur_list if it.get("id") not in pushed_ids]
+        self._project_pending_pushes[proj_key] = rem
+        self._save_config()
+        if self._norm_proj_key(self.active_project) == proj_key:
+            self._refresh_pending_pushes_tree()
+        self.log_write(f"🧹 [АККУМУЛЯТОР ПУШЕЙ] Отправлено и очищено из очереди: {len(pushed_ids)} зап.\n", "log_ok")
+
+    def commit_and_push_accumulated(self, is_auto: bool = False):
+        if not self.active_project or not os.path.isdir(self.active_project):
+            return
+        proj_key = self._norm_proj_key(self.active_project)
+        items = list(self._get_active_pending_pushes())
+        if not items:
+            if not is_auto:
+                self.open_manual_commit_dialog()
+            return
+
+        info = self._get_git_repo_info(self.active_project)
+        if not info["is_repo"]:
+            if not is_auto and messagebox.askyesno("Git не настроен", "Эта папка ещё не является Git-репозиторием.\nОткрыть настройки GitHub / Git для подключения?"):
+                self.open_github_settings_dialog()
+            return
+
+        comb_title, comb_desc = self._build_accumulated_commit_message(items)
+        pushed_ids = {it.get("id") for it in items if it.get("id")}
+        self.last_ai_commit_title = comb_title
+        self.last_ai_commit_desc = comb_desc
+
+        self._git_commit_and_push_async(
+            comb_title,
+            comb_desc,
+            is_auto=is_auto,
+            on_success=lambda pk=proj_key, ids=pushed_ids: self._remove_pushed_items_by_ids(pk, ids),
+        )
+
     def _autopilot_enqueue_prompt(self, prompt_text: str, expect_reply: bool = True):
         with self._autopilot_prompt_lock:
             self._autopilot_pending_prompt = {
@@ -2246,6 +2505,9 @@ class AIBridgeApp(tk.Tk):
             self.bell()
             self.log_write("\n🎉 [АВТОПИЛОТ] ВСЕ ШАГИ ПЛАНА УСПЕШНО ВЫПОЛНЕНЫ!\n", "log_ok")
             self.status_var.set("🎉 Автопилот: все шаги успешно выполнены!")
+            if self.auto_git_push_var.get() and self._get_active_pending_pushes():
+                self.log_write("🚀 [АВТОПИЛОТ] Отправляю накопленную пачку коммитов в один Push на GitHub...\n", "log_info")
+                self.commit_and_push_accumulated(is_auto=True)
             return
 
         step = steps[idx]
@@ -2404,7 +2666,7 @@ class AIBridgeApp(tk.Tk):
             self._autopilot_fail_step(f"ИИ запросил отсутствующие в проекте элементы: {miss_str}")
             return
 
-        if self.auto_git_push_var.get():
+        if self._wants_commit_block():
             reply_rule = (
                 "\n\nОтветь ТОЛЬКО коротким блоком COMMIT_TITLE / COMMIT_DESC (1–2 предложения) "
                 "и блоками кода с FILE: и SEARCH/REPLACE (без лишнего текста)."
@@ -2439,6 +2701,7 @@ class AIBridgeApp(tk.Tk):
             self._autopilot_pending_commit = (
                 result_info.get("commit_title", ""),
                 result_info.get("commit_desc", ""),
+                list(result_info.get("modified_files") or []),
             )
 
         self.log_write(f"✅ [АВТОПИЛОТ] Код шага #{self._autopilot_step_idx + 1} применён (изменено блоков: {applied}).\n", "log_ok")
@@ -2591,12 +2854,10 @@ class AIBridgeApp(tk.Tk):
             self._render_autopilot_board_in_editor(focus_idx=idx, scroll_prev_green=True)
             self.log_write(f"🟢 [АВТОПИЛОТ] ШАГ #{idx + 1} ВЫПОЛНЕН: {steps[idx]['title']}\n", "log_ok")
 
-        if self._autopilot_pending_commit and self.auto_git_push_var.get():
-            c_title, c_desc = self._autopilot_pending_commit
+        if self._autopilot_pending_commit:
+            c_title, c_desc, c_files = self._autopilot_pending_commit
             self._autopilot_pending_commit = None
-            self._git_commit_and_push_async(c_title, c_desc, is_auto=True)
-        else:
-            self._autopilot_pending_commit = None
+            self._add_pending_push_item(c_title, c_desc, c_files)
 
         self._autopilot_phase = "idle"
         next_idx = idx + 1
@@ -2850,47 +3111,17 @@ class AIBridgeApp(tk.Tk):
         main_paned.pack(fill=tk.BOTH, expand=True)
         main_paned.bind("<ButtonRelease-1>", lambda e: self.after(60, self._on_sash_dragged))
 
-        # --- КОЛОНКА 1 (СЛЕВА): ОБОЗРЕВАТЕЛЬ РЕШЕНИЙ + АВТО-ШАГИ (AUTOPILOT) ---
+        # --- КОЛОНКА 1 (СЛЕВА): СВЕРХУ АВТО-ШАГИ, СНИЗУ АККУМУЛЯТОР ПУШЕЙ ---
         left_frame = tk.Frame(main_paned, bg="#1f1f22")
-        main_paned.add(left_frame, minsize=200, width=300, stretch="never")
+        main_paned.add(left_frame, minsize=210, width=310, stretch="never")
 
         self.left_paned = tk.PanedWindow(left_frame, orient=tk.VERTICAL, bg="#1e1e1e", sashwidth=5, bd=0)
         self.left_paned.pack(fill=tk.BOTH, expand=True)
         self.left_paned.bind("<ButtonRelease-1>", lambda e: self.after(60, self._on_sash_dragged))
 
-        # Верх левой колонки: Обозреватель решений
-        tree_pane = tk.Frame(self.left_paned, bg="#1f1f22")
-        self.left_paned.add(tree_pane, minsize=140, height=420, stretch="always")
-
-        tk.Label(tree_pane, text="Обозреватель решений", bg="#2d2d30", fg="#dcdcdc", font=("Segoe UI", 9, "bold"), anchor="w", padx=10, pady=6).pack(side=tk.TOP, fill=tk.X)
-
-        tree_scroll = ttk.Scrollbar(tree_pane)
-        tree_scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        self.tree = ttk.Treeview(tree_pane, yscrollcommand=tree_scroll.set, show="tree")
-        self.tree.pack(fill=tk.BOTH, expand=True)
-        tree_scroll.config(command=self.tree.yview)
-
-        self.tree.tag_configure("root_sln", foreground="#ffffff", font=("Segoe UI", 9, "bold"))
-        self.tree.tag_configure("folder", foreground="#dcb67a", font=("Segoe UI", 9))
-        self.tree.tag_configure("file_cs", foreground="#86c691", font=("Segoe UI", 9))
-        self.tree.tag_configure("file_other", foreground="#dcdcdc", font=("Segoe UI", 9))
-        self.tree.tag_configure("file_mod", foreground="#4ec9b0", font=("Segoe UI", 9, "bold"))
-        self.tree.tag_configure("class_node", foreground="#4ec9b0", font=("Consolas", 9, "bold"))
-        self.tree.tag_configure("method", foreground="#dcdcaa", font=("Consolas", 9))
-        self.tree.tag_configure("method_mod", foreground="#ffb86c", background="#3b2e1e", font=("Consolas", 9, "bold"))
-
-        self.tree.bind("<<TreeviewSelect>>", self.on_tree_select)
-        self.tree.bind("<Button-3>", self.on_tree_right_click)
-
-        self.tree_menu = tk.Menu(self, tearoff=0, bg="#2d2d30", fg="white", activebackground="#0e639c")
-        self.tree_menu.add_command(label="📄 Копировать весь файл (Путь + Код)", command=lambda: self.copy_selected_item(force_whole_file=True))
-        self.tree_menu.add_command(label="📦 Копировать выбранный класс / метод", command=lambda: self.copy_selected_item(force_whole_file=False))
-        self.tree_menu.add_separator()
-        self.tree_menu.add_command(label="📋 Копировать файл + Шпаргалку ИИ", command=self.copy_selected_file_with_cheatsheet)
-
-        # Низ левой колонки: Авто-шаги (Autopilot)
+        # Верх левой колонки: Авто-шаги (Autopilot)
         steps_pane = tk.Frame(self.left_paned, bg="#1b1c20")
-        self.left_paned.add(steps_pane, minsize=140, height=260, stretch="never")
+        self.left_paned.add(steps_pane, minsize=150, height=380, stretch="always")
 
         st_hdr = tk.Frame(steps_pane, bg="#252730")
         st_hdr.pack(side=tk.TOP, fill=tk.X)
@@ -2947,6 +3178,50 @@ class AIBridgeApp(tk.Tk):
         self.steps_menu.add_command(label="⬆️ Поднять выше", command=lambda: self._move_step(-1))
         self.steps_menu.add_command(label="⬇️ Опустить ниже", command=lambda: self._move_step(1))
         self.steps_menu.add_command(label="🗑 Удалить шаг", command=self._delete_step)
+
+        # Низ левой колонки: Аккумулятор пушей (копим коммиты и отправляем одной пачкой)
+        push_pane = tk.Frame(self.left_paned, bg="#191c1f")
+        self.left_paned.add(push_pane, minsize=150, height=280, stretch="never")
+
+        pq_hdr = tk.Frame(push_pane, bg="#1f2a26")
+        pq_hdr.pack(side=tk.TOP, fill=tk.X)
+        self.push_queue_title_lbl = tk.Label(
+            pq_hdr, text="📦 ПУШИ В ОЧЕРЕДИ (0)", bg="#1f2a26", fg="#7ee787",
+            font=("Segoe UI", 8, "bold"), anchor="w", padx=8, pady=5
+        )
+        self.push_queue_title_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        pq_bar = tk.Frame(push_pane, bg="#1c2024", padx=4, pady=4)
+        pq_bar.pack(side=tk.TOP, fill=tk.X)
+        pq_bs = {"relief": tk.FLAT, "font": ("Segoe UI", 8, "bold"), "padx": 6, "pady": 3, "cursor": "hand2"}
+        self.push_batch_btn = tk.Button(
+            pq_bar, text="🚀 Закоммитить и запушить", bg="#1f6f54", fg="white",
+            activebackground="#29916e", command=self.commit_and_push_accumulated, **pq_bs
+        )
+        self.push_batch_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3))
+        tk.Button(pq_bar, text="➕", bg="#30343e", fg="#e6edf3", activebackground="#3e4350", command=self._add_pending_push_dialog, **pq_bs).pack(side=tk.LEFT, padx=(0, 3))
+        tk.Button(pq_bar, text="🗑", bg="#30343e", fg="#ffaaaa", activebackground="#4b2929", command=self._clear_pending_pushes_dialog, **pq_bs).pack(side=tk.LEFT)
+
+        pq_scroll = ttk.Scrollbar(push_pane)
+        pq_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.push_queue_tree = ttk.Treeview(push_pane, yscrollcommand=pq_scroll.set, show="tree")
+        self.push_queue_tree.pack(fill=tk.BOTH, expand=True)
+        pq_scroll.config(command=self.push_queue_tree.yview)
+
+        self.push_queue_tree.tag_configure("pq_item", foreground="#e6edf3", font=("Segoe UI", 8, "bold"))
+        self.push_queue_tree.tag_configure("pq_desc", foreground="#9aa5b1", font=("Segoe UI", 8))
+
+        self.push_queue_tree.bind("<<TreeviewSelect>>", self._on_pending_push_select)
+        self.push_queue_tree.bind("<Double-1>", self._on_pending_push_double_click)
+        self.push_queue_tree.bind("<Button-3>", self._on_pending_push_right_click)
+
+        self.push_queue_menu = tk.Menu(self, tearoff=0, bg="#2d2d30", fg="white", activebackground="#0e639c")
+        self.push_queue_menu.add_command(label="🚀 Закоммитить и запушить всё пачкой", command=self.commit_and_push_accumulated)
+        self.push_queue_menu.add_command(label="👁 Показать итоговый коммит", command=self._show_pending_pushes_preview_in_editor)
+        self.push_queue_menu.add_separator()
+        self.push_queue_menu.add_command(label="✏️ Редактировать запись", command=self._on_pending_push_double_click)
+        self.push_queue_menu.add_command(label="🗑 Удалить выбранную запись", command=self._delete_selected_pending_push)
+        self.push_queue_menu.add_command(label="🧹 Очистить всю очередь", command=self._clear_pending_pushes_dialog)
 
         # --- КОЛОНКА 2 (ЦЕНТР): РЕДАКТОР КОДА С ПОДСВЕТКОЙ VS + НИЖНИЙ ЛОГ ---
         center_paned = tk.PanedWindow(main_paned, orient=tk.VERTICAL, bg="#1e1e1e", sashwidth=5, bd=0)
@@ -3081,13 +3356,21 @@ class AIBridgeApp(tk.Tk):
         self.err_box.tag_configure("err_msg", foreground="#f4d0cc")
         self.err_box.tag_configure("err_ok", foreground="#4ec9b0", font=("Consolas", 9, "bold"))
 
-        # --- КОЛОНКА 3 (СПРАВА): ПОИСК ПО КЛАССАМ (ВЫВОДЯТСЯ ТОЛЬКО КЛАССЫ СО СЛОВОМ) ---
+        # --- КОЛОНКА 3 (СПРАВА): СВЕРХУ ПОИСК ПО КЛАССАМ, СНИЗУ ОБОЗРЕВАТЕЛЬ РЕШЕНИЙ ---
         right_frame = tk.Frame(main_paned, bg="#252526")
-        main_paned.add(right_frame, minsize=180, width=320, stretch="never")
+        main_paned.add(right_frame, minsize=200, width=320, stretch="never")
 
-        tk.Label(right_frame, text="🔍 ПОИСК ПО КЛАССАМ", bg="#2d2d30", fg="#4ec9b0", font=("Segoe UI", 9, "bold"), anchor="w", padx=10, pady=6).pack(side=tk.TOP, fill=tk.X)
+        self.right_paned = tk.PanedWindow(right_frame, orient=tk.VERTICAL, bg="#1e1e1e", sashwidth=5, bd=0)
+        self.right_paned.pack(fill=tk.BOTH, expand=True)
+        self.right_paned.bind("<ButtonRelease-1>", lambda e: self.after(60, self._on_sash_dragged))
 
-        s_box = tk.Frame(right_frame, bg="#252526", padx=8, pady=8)
+        # Верх правой колонки: Поиск по классам
+        search_pane = tk.Frame(self.right_paned, bg="#252526")
+        self.right_paned.add(search_pane, minsize=160, height=310, stretch="never")
+
+        tk.Label(search_pane, text="🔍 ПОИСК ПО КЛАССАМ", bg="#2d2d30", fg="#4ec9b0", font=("Segoe UI", 9, "bold"), anchor="w", padx=10, pady=6).pack(side=tk.TOP, fill=tk.X)
+
+        s_box = tk.Frame(search_pane, bg="#252526", padx=8, pady=6)
         s_box.pack(side=tk.TOP, fill=tk.X)
 
         self.search_entry = tk.Entry(s_box, textvariable=self.search_var, bg="#333337", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Segoe UI", 10))
@@ -3096,23 +3379,24 @@ class AIBridgeApp(tk.Tk):
 
         tk.Button(s_box, text="✕", bg="#3e3e42", fg="white", relief=tk.FLAT, font=("Segoe UI", 9), padx=7, pady=3, command=lambda: self.search_var.set(""), cursor="hand2").pack(side=tk.RIGHT)
 
-        # Панель опций поиска: Регистр / Слово целиком / Умный поиск (2x клик)
-        opt_frame = tk.Frame(right_frame, bg="#252526", padx=6, pady=2)
+        opt_frame = tk.Frame(search_pane, bg="#252526", padx=6, pady=2)
         opt_frame.pack(side=tk.TOP, fill=tk.X)
-        cb_st = {"bg": "#252526", "selectcolor": "#1e1e1e", "activebackground": "#252526", "font": ("Segoe UI", 8, "bold"), "cursor": "hand2"}
+        cb_st_r = {"bg": "#252526", "selectcolor": "#1e1e1e", "activebackground": "#252526", "font": ("Segoe UI", 8, "bold"), "cursor": "hand2"}
 
-        tk.Checkbutton(opt_frame, text="Aa Регистр", variable=self.search_case_var, fg="#9cdcfe", activeforeground="#ffffff", command=self.on_search_options_changed, **cb_st).pack(side=tk.LEFT, padx=(0, 4))
-        tk.Checkbutton(opt_frame, text="Слово целиком", variable=self.search_whole_var, fg="#dcdcaa", activeforeground="#ffffff", command=self.on_search_options_changed, **cb_st).pack(side=tk.LEFT, padx=4)
-        tk.Checkbutton(opt_frame, text="✨ Умный поиск", variable=self.smart_search_var, fg="#4ec9b0", activeforeground="#7ee787", **cb_st).pack(side=tk.LEFT, padx=4)
+        tk.Checkbutton(opt_frame, text="Aa Регистр", variable=self.search_case_var, fg="#9cdcfe", activeforeground="#ffffff", command=self.on_search_options_changed, **cb_st_r).pack(side=tk.LEFT, padx=(0, 4))
+        tk.Checkbutton(opt_frame, text="Слово целиком", variable=self.search_whole_var, fg="#dcdcaa", activeforeground="#ffffff", command=self.on_search_options_changed, **cb_st_r).pack(side=tk.LEFT, padx=4)
+        tk.Checkbutton(opt_frame, text="✨ Умный поиск", variable=self.smart_search_var, fg="#4ec9b0", activeforeground="#7ee787", **cb_st_r).pack(side=tk.LEFT, padx=4)
 
-        self.search_count_lbl = tk.Label(right_frame, text="Введите слово или 2x клик по слову в коде", bg="#252526", fg="#999999", font=("Segoe UI", 8), anchor="w", padx=10)
+        self.search_count_lbl = tk.Label(search_pane, text="Введите слово или 2x клик по слову в коде", bg="#252526", fg="#999999", font=("Segoe UI", 8), anchor="w", padx=10)
         self.search_count_lbl.pack(side=tk.TOP, fill=tk.X, pady=(2, 4))
 
-        s_scroll = ttk.Scrollbar(right_frame)
+        tk.Button(search_pane, text="📋 Копировать выбранный класс (для ИИ)", bg="#0e639c", fg="white", activebackground="#1177bb", relief=tk.FLAT, font=("Segoe UI", 8, "bold"), pady=5, command=self.copy_selected_search_class, cursor="hand2").pack(side=tk.BOTTOM, fill=tk.X, padx=8, pady=6)
+
+        s_scroll = ttk.Scrollbar(search_pane)
         s_scroll.pack(side=tk.RIGHT, fill=tk.Y)
 
-        self.search_tree = ttk.Treeview(right_frame, style="Search.Treeview", yscrollcommand=s_scroll.set, show="tree")
-        self.search_tree.pack(fill=tk.BOTH, expand=True, padx=(6, 0), pady=4)
+        self.search_tree = ttk.Treeview(search_pane, style="Search.Treeview", yscrollcommand=s_scroll.set, show="tree")
+        self.search_tree.pack(fill=tk.BOTH, expand=True, padx=(6, 0), pady=2)
         s_scroll.config(command=self.search_tree.yview)
 
         self.search_tree.tag_configure("cls_hit", foreground="#4ec9b0", font=("Consolas", 9, "bold"))
@@ -3121,7 +3405,35 @@ class AIBridgeApp(tk.Tk):
         self.search_tree.tag_configure("cls_link", foreground="#9cdcfe", font=("Consolas", 8))
         self.search_tree.bind("<<TreeviewSelect>>", self.on_search_class_click)
 
-        tk.Button(right_frame, text="📋 Копировать выбранный класс (для ИИ)", bg="#0e639c", fg="white", activebackground="#1177bb", relief=tk.FLAT, font=("Segoe UI", 9, "bold"), pady=7, command=self.copy_selected_search_class, cursor="hand2").pack(side=tk.BOTTOM, fill=tk.X, padx=8, pady=8)
+        # Низ правой колонки: Обозреватель решений Visual Studio
+        tree_pane = tk.Frame(self.right_paned, bg="#1f1f22")
+        self.right_paned.add(tree_pane, minsize=160, height=370, stretch="always")
+
+        tk.Label(tree_pane, text="Обозреватель решений", bg="#2d2d30", fg="#dcdcdc", font=("Segoe UI", 9, "bold"), anchor="w", padx=10, pady=6).pack(side=tk.TOP, fill=tk.X)
+
+        tree_scroll = ttk.Scrollbar(tree_pane)
+        tree_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.tree = ttk.Treeview(tree_pane, yscrollcommand=tree_scroll.set, show="tree")
+        self.tree.pack(fill=tk.BOTH, expand=True)
+        tree_scroll.config(command=self.tree.yview)
+
+        self.tree.tag_configure("root_sln", foreground="#ffffff", font=("Segoe UI", 9, "bold"))
+        self.tree.tag_configure("folder", foreground="#dcb67a", font=("Segoe UI", 9))
+        self.tree.tag_configure("file_cs", foreground="#86c691", font=("Segoe UI", 9))
+        self.tree.tag_configure("file_other", foreground="#dcdcdc", font=("Segoe UI", 9))
+        self.tree.tag_configure("file_mod", foreground="#4ec9b0", font=("Segoe UI", 9, "bold"))
+        self.tree.tag_configure("class_node", foreground="#4ec9b0", font=("Consolas", 9, "bold"))
+        self.tree.tag_configure("method", foreground="#dcdcaa", font=("Consolas", 9))
+        self.tree.tag_configure("method_mod", foreground="#ffb86c", background="#3b2e1e", font=("Consolas", 9, "bold"))
+
+        self.tree.bind("<<TreeviewSelect>>", self.on_tree_select)
+        self.tree.bind("<Button-3>", self.on_tree_right_click)
+
+        self.tree_menu = tk.Menu(self, tearoff=0, bg="#2d2d30", fg="white", activebackground="#0e639c")
+        self.tree_menu.add_command(label="📄 Копировать весь файл (Путь + Код)", command=lambda: self.copy_selected_item(force_whole_file=True))
+        self.tree_menu.add_command(label="📦 Копировать выбранный класс / метод", command=lambda: self.copy_selected_item(force_whole_file=False))
+        self.tree_menu.add_separator()
+        self.tree_menu.add_command(label="📋 Копировать файл + Шпаргалку ИИ", command=self.copy_selected_file_with_cheatsheet)
 
         # Встроенный Fork-интерфейс просмотра веток и графа коммитов
         self._build_git_fork_view()
@@ -4476,6 +4788,7 @@ class AIBridgeApp(tk.Tk):
         self._render_project_tabs()
         self.reload_project()
         self._refresh_steps_tree()
+        self._refresh_pending_pushes_tree()
         if self.active_view_mode == "git":
             self.refresh_git_fork_view()
         self.status_var.set(f"Активный проект: {proj_path}")
@@ -4499,8 +4812,15 @@ class AIBridgeApp(tk.Tk):
             self.set_clipboard(f"FILE: {rel_path} (стр. {s_ln}-{e_ln})\n```\n" + '\n'.join(lines[s_ln - 1:e_ln]) + "\n```")
             self.status_var.set(f"📦 Блок из [{rel_path}] (стр. {s_ln}-{e_ln}) скопирован!")
 
+    def _wants_commit_block(self) -> bool:
+        if self.auto_git_push_var.get():
+            return True
+        if self.active_project and os.path.isdir(os.path.join(self.active_project, ".git")):
+            return True
+        return False
+
     def _get_active_cheatsheet(self) -> str:
-        return AI_CHEATSHEET_COMMIT if self.auto_git_push_var.get() else AI_CHEATSHEET
+        return AI_CHEATSHEET_COMMIT if self._wants_commit_block() else AI_CHEATSHEET
 
     def copy_selected_file_with_cheatsheet(self):
         sel = self.tree.selection()
@@ -5102,7 +5422,7 @@ class AIBridgeApp(tk.Tk):
             total_lines += clean_c.count('\n') + 1 if clean_c else 0
             parts.append(f"FILE: {rel_path}\n```{lang}\n{clean_c}\n```")
 
-        if self.auto_git_push_var.get():
+        if self._wants_commit_block():
             reply_rule = (
                 "\n\nОтветь ТОЛЬКО коротким блоком COMMIT_TITLE / COMMIT_DESC (1–2 предложения) "
                 "и блоками кода с FILE: и SEARCH/REPLACE (без лишнего текста)."
@@ -5590,7 +5910,7 @@ class AIBridgeApp(tk.Tk):
             )
             collected.append((rel_path, item['label'], real_start, end_ln, ln_cnt))
 
-        if self.auto_git_push_var.get():
+        if self._wants_commit_block():
             reply_rule = (
                 "\n\nОтветь ТОЛЬКО коротким блоком COMMIT_TITLE / COMMIT_DESC (1–2 предложения) "
                 "и блоками кода с FILE: и SEARCH/REPLACE (без лишнего текста)."
@@ -6051,6 +6371,7 @@ class AIBridgeApp(tk.Tk):
         is_auto: bool = False,
         create_tag: bool | None = None,
         custom_tag: str = "",
+        on_success=None,
     ):
         cwd = self.active_project
         if not cwd or not os.path.isdir(cwd):
@@ -6189,6 +6510,11 @@ class AIBridgeApp(tk.Tk):
                             self.status_var.set(f"🚀 [GitHub] Push в {br} (ошибка тега {t_name} — см. лог)")
                         else:
                             self.status_var.set(f"🚀 [GitHub] Push в {br}: {t[:65]}")
+                        if on_success:
+                            try:
+                                on_success()
+                            except Exception:
+                                pass
                         if self.active_view_mode == "git":
                             self.refresh_git_fork_view()
 
@@ -6331,7 +6657,8 @@ class AIBridgeApp(tk.Tk):
         if rc_rem != 0 or not out_rem.strip():
             return "no_remote", [], ""
 
-        rc_f, out_f = self._run_git(["fetch", "origin", branch], cwd=cwd, use_auth=True, silent_auth=silent_auth, timeout=45)
+        fetch_timeout = 15 if is_auto else 45
+        rc_f, out_f = self._run_git(["fetch", "origin", branch], cwd=cwd, use_auth=True, silent_auth=silent_auth, timeout=fetch_timeout)
         if rc_f != 0:
             low_f = out_f.lower()
             if "couldn't find remote ref" in low_f or "no such ref" in low_f:
@@ -6433,7 +6760,12 @@ class AIBridgeApp(tk.Tk):
 
         def worker():
             try:
-                with self._git_lock:
+                if is_auto:
+                    if not self._git_lock.acquire(blocking=False):
+                        return
+                else:
+                    self._git_lock.acquire()
+                try:
                     rc, out = self._run_git(["rev-parse", "--is-inside-work-tree"], cwd=cwd, timeout=10)
                     if rc != 0 or out.strip().lower() != "true":
                         if not is_auto:
@@ -6447,6 +6779,8 @@ class AIBridgeApp(tk.Tk):
                     branch = out_br.strip() if (rc_br == 0 and out_br.strip()) else "main"
 
                     outcome, conflicts, details = self._pull_inside_lock(cwd, branch, silent_auth=silent_auth, is_auto=is_auto)
+                finally:
+                    self._git_lock.release()
 
                 def on_ui():
                     if cwd != self.active_project:
@@ -7205,18 +7539,27 @@ class AIBridgeApp(tk.Tk):
         body = tk.Frame(win, bg="#1e1e1e", padx=14, pady=10)
         body.pack(fill=tk.BOTH, expand=True)
 
+        pending_items = list(self._get_active_pending_pushes())
+        pushed_ids = {it.get("id") for it in pending_items if it.get("id")}
+        proj_key = self._norm_proj_key(self.active_project)
+        if pending_items:
+            init_title, init_desc = self._build_accumulated_commit_message(pending_items)
+        else:
+            init_title = self.last_ai_commit_title or f"Update ({datetime.now().strftime('%Y-%m-%d %H:%M')})"
+            init_desc = self.last_ai_commit_desc or ""
+
         tk.Label(body, text="Название коммита (COMMIT_TITLE):", bg="#1e1e1e", fg="#dcdcdc", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill=tk.X)
-        title_var = tk.StringVar(value=self.last_ai_commit_title or f"Update ({datetime.now().strftime('%Y-%m-%d %H:%M')})")
+        title_var = tk.StringVar(value=init_title)
         title_ent = tk.Entry(body, textvariable=title_var, bg="#2d2d30", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Consolas", 10))
         title_ent.pack(fill=tk.X, ipady=5, pady=(4, 10))
         title_ent.select_range(0, tk.END)
         title_ent.focus_set()
 
-        tk.Label(body, text="Описание коммита (1–2 предложения, опционально):", bg="#1e1e1e", fg="#dcdcdc", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill=tk.X)
+        tk.Label(body, text="Описание коммита (опционально):", bg="#1e1e1e", fg="#dcdcdc", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill=tk.X)
         desc_txt = tk.Text(body, height=4, bg="#2d2d30", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Consolas", 9), wrap=tk.WORD, padx=6, pady=6)
         desc_txt.pack(fill=tk.X, pady=(4, 10))
-        if self.last_ai_commit_desc:
-            desc_txt.insert("1.0", self.last_ai_commit_desc)
+        if init_desc:
+            desc_txt.insert("1.0", init_desc)
 
         auto_next_tag = self._compute_next_auto_tag(self.active_project, include_remote=False)
         tag_row = tk.Frame(body, bg="#252526", padx=8, pady=6)
@@ -7280,7 +7623,8 @@ class AIBridgeApp(tk.Tk):
             self.last_ai_commit_title = t
             self.last_ai_commit_desc = d
             win.destroy()
-            self._git_commit_and_push_async(t, d, is_auto=False, create_tag=use_tag, custom_tag=custom_t)
+            on_ok = (lambda pk=proj_key, ids=pushed_ids: self._remove_pushed_items_by_ids(pk, ids)) if pushed_ids else None
+            self._git_commit_and_push_async(t, d, is_auto=False, create_tag=use_tag, custom_tag=custom_t, on_success=on_ok)
 
         bs_d = {"relief": tk.FLAT, "font": ("Segoe UI", 9, "bold"), "padx": 12, "pady": 6, "cursor": "hand2"}
         tk.Button(btn_row, text="🚀 Commit & Push", bg="#1f6f54", fg="white", activebackground="#29916e", command=do_push, **bs_d).pack(side=tk.LEFT)
@@ -7604,7 +7948,7 @@ class AIBridgeApp(tk.Tk):
 
         tk.Checkbutton(
             repo_box,
-            text="🐙 Автоматически делать Commit + Push после каждого применённого ответа ИИ (и просить у ИИ название коммита)",
+            text="🐙 Автоматически отправлять накопленную пачку пушей одним коммитом после завершения всех Авто-шагов",
             variable=self.auto_git_push_var,
             bg="#252526",
             fg="#7ee787",
@@ -8019,109 +8363,187 @@ class AIBridgeApp(tk.Tk):
         if not cwd or not os.path.isdir(cwd):
             return
         proj_name = os.path.basename(cwd.rstrip("/\\"))
+        gen = getattr(self, "_git_refresh_gen", 0) + 1
+        self._git_refresh_gen = gen
         self.git_view_title_var.set(f"⏳ Загрузка Git-истории ({proj_name})...")
         branch_filter = self._git_branch_filter
 
-        def worker():
-            with self._git_lock:
-                rc, out = self._run_git(["rev-parse", "--is-inside-work-tree"], cwd=cwd, timeout=10)
-                if rc != 0 or out.strip().lower() != "true":
-                    self.after(0, lambda: self._render_git_not_a_repo(proj_name))
-                    return
+        def load_local_snapshot():
+            # Читаем все ветки, remotes и теги одним вызовом без ожидания _git_lock
+            rc_refs, out_refs = self._run_git(
+                [
+                    "--no-optional-locks",
+                    "for-each-ref",
+                    "--sort=-committerdate",
+                    "--format=%(refname)\x1f%(HEAD)\x1f%(refname:short)\x1f%(objectname)\x1f%(upstream:track)\x1f%(creatordate:unix)",
+                    "refs/heads",
+                    "refs/remotes",
+                    "refs/tags",
+                ],
+                cwd=cwd,
+                timeout=10,
+            )
+            if rc_refs != 0:
+                if "not a git repository" in out_refs.lower():
+                    return "not_repo", None
+                return "error", out_refs.strip() or f"git for-each-ref завершился с кодом {rc_refs}"
 
-                if do_fetch:
-                    self._run_git(["fetch", "--all", "--prune"], cwd=cwd, use_auth=True, silent_auth=False, timeout=45)
+            local_branches = []
+            remote_branches = []
+            tag_rows = []
+            cur_branch = ""
+            for ln in out_refs.splitlines():
+                parts = ln.split("\x1f")
+                if len(parts) < 4:
+                    continue
+                full_ref = parts[0].strip()
+                is_head = parts[1].strip() == "*"
+                short_n = parts[2].strip()
+                sha = parts[3].strip()
+                track = parts[4].strip() if len(parts) > 4 else ""
+                ts_raw = parts[5].strip() if len(parts) > 5 else "0"
+                if full_ref.startswith("refs/heads/"):
+                    local_branches.append({
+                        "is_head": is_head,
+                        "name": short_n,
+                        "sha": sha,
+                        "track": track,
+                    })
+                    if is_head:
+                        cur_branch = short_n
+                elif full_ref.startswith("refs/remotes/"):
+                    if not short_n.endswith("/HEAD"):
+                        remote_branches.append({"name": short_n, "sha": sha})
+                elif full_ref.startswith("refs/tags/"):
+                    ts_val = int(ts_raw) if ts_raw.isdigit() else 0
+                    tag_rows.append((ts_val, {"name": short_n, "sha": sha}))
 
-                rc_b, out_b = self._run_git(["branch", "--show-current"], cwd=cwd, timeout=10)
+            tag_rows.sort(key=lambda x: x[0], reverse=True)
+            tags = [row[1] for row in tag_rows[:25]]
+
+            if not cur_branch:
+                rc_b, out_b = self._run_git(["--no-optional-locks", "branch", "--show-current"], cwd=cwd, timeout=6)
                 cur_branch = out_b.strip() if (rc_b == 0 and out_b.strip()) else "HEAD"
 
-                # Локальные ветки
-                local_branches = []
-                rc_lb, out_lb = self._run_git(
-                    ["for-each-ref", "--sort=-committerdate", "--format=%(HEAD)\x1f%(refname:short)\x1f%(objectname)\x1f%(upstream:track)", "refs/heads"],
-                    cwd=cwd, timeout=12,
-                )
-                if rc_lb == 0:
-                    for ln in out_lb.splitlines():
-                        parts = ln.split("\x1f")
-                        if len(parts) >= 3:
-                            local_branches.append({
-                                "is_head": parts[0].strip() == "*",
-                                "name": parts[1].strip(),
-                                "sha": parts[2].strip(),
-                                "track": parts[3].strip() if len(parts) > 3 else "",
-                            })
+            dirty_items = []
+            rc_st, out_st = self._run_git(["--no-optional-locks", "status", "--porcelain"], cwd=cwd, timeout=10)
+            if rc_st == 0:
+                for ln in out_st.splitlines():
+                    if len(ln) >= 4:
+                        code = ln[:2]
+                        p = ln[3:].strip()
+                        if " -> " in p:
+                            p = p.split(" -> ", 1)[1].strip()
+                        if p.startswith('"') and p.endswith('"'):
+                            p = p[1:-1]
+                        dirty_items.append((code, p.replace("\\", "/")))
 
-                # Удалённые ветки
-                remote_branches = []
-                rc_rb, out_rb = self._run_git(
-                    ["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)\x1f%(objectname)", "refs/remotes"],
-                    cwd=cwd, timeout=12,
-                )
-                if rc_rb == 0:
-                    for ln in out_rb.splitlines():
-                        parts = ln.split("\x1f")
-                        if len(parts) >= 2 and not parts[0].endswith("/HEAD"):
-                            remote_branches.append({"name": parts[0].strip(), "sha": parts[1].strip()})
+            log_args = ["--no-optional-locks", "log", "--date-order", "--max-count=220"]
+            log_args.append(branch_filter if branch_filter else "--all")
+            log_args += ["--format=%H\x1f%h\x1f%P\x1f%an\x1f%ae\x1f%ad\x1f%D\x1f%s", "--date=format:%d.%m.%Y %H:%M"]
 
-                # Теги
-                tags = []
-                rc_tg, out_tg = self._run_git(
-                    ["for-each-ref", "--sort=-creatordate", "--count=25", "--format=%(refname:short)\x1f%(objectname)", "refs/tags"],
-                    cwd=cwd, timeout=10,
-                )
-                if rc_tg == 0:
-                    for ln in out_tg.splitlines():
-                        parts = ln.split("\x1f")
-                        if len(parts) >= 2:
-                            tags.append({"name": parts[0].strip(), "sha": parts[1].strip()})
+            commits = []
+            rc_lg, out_lg = self._run_git(log_args, cwd=cwd, timeout=12)
+            if rc_lg == 0:
+                for ln in out_lg.splitlines():
+                    parts = ln.split("\x1f")
+                    if len(parts) < 8:
+                        continue
+                    refs_raw = [r.strip() for r in parts[6].split(",") if r.strip()]
+                    is_head = any(r.startswith("HEAD ->") or r == "HEAD" for r in refs_raw)
+                    commits.append({
+                        "sha": parts[0],
+                        "short": parts[1],
+                        "parents": [p for p in parts[2].split() if p],
+                        "author": parts[3],
+                        "email": parts[4],
+                        "date": parts[5],
+                        "refs": refs_raw,
+                        "is_head": is_head,
+                        "subject": parts[7],
+                    })
 
-                # Локальные изменения
-                dirty_items = []
-                rc_st, out_st = self._run_git(["status", "--porcelain"], cwd=cwd, timeout=12)
-                if rc_st == 0:
-                    for ln in out_st.splitlines():
-                        if len(ln) >= 4:
-                            code = ln[:2]
-                            p = ln[3:].strip()
-                            if " -> " in p:
-                                p = p.split(" -> ", 1)[1].strip()
-                            if p.startswith('"') and p.endswith('"'):
-                                p = p[1:-1]
-                            dirty_items.append((code, p.replace("\\", "/")))
+            return "ok", (cur_branch, local_branches, remote_branches, tags, dirty_items, commits)
 
-                # Граф коммитов
-                log_args = ["log", "--date-order", "--max-count=220"]
-                if branch_filter:
-                    log_args.append(branch_filter)
-                else:
-                    log_args.append("--all")
-                log_args += ["--format=%H\x1f%h\x1f%P\x1f%an\x1f%ae\x1f%ad\x1f%D\x1f%s", "--date=format:%d.%m.%Y %H:%M"]
+        def is_stale() -> bool:
+            return gen != getattr(self, "_git_refresh_gen", 0) or cwd != self.active_project
 
-                commits = []
-                rc_lg, out_lg = self._run_git(log_args, cwd=cwd, timeout=20)
-                if rc_lg == 0:
-                    for ln in out_lg.splitlines():
-                        parts = ln.split("\x1f")
-                        if len(parts) < 8:
-                            continue
-                        refs_raw = [r.strip() for r in parts[6].split(",") if r.strip()]
-                        is_head = any(r.startswith("HEAD ->") or r == "HEAD" for r in refs_raw)
-                        commits.append({
-                            "sha": parts[0],
-                            "short": parts[1],
-                            "parents": [p for p in parts[2].split() if p],
-                            "author": parts[3],
-                            "email": parts[4],
-                            "date": parts[5],
-                            "refs": refs_raw,
-                            "is_head": is_head,
-                            "subject": parts[7],
-                        })
+        def worker():
+            try:
+                status, data = load_local_snapshot()
+                if is_stale():
+                    return
+                if status == "not_repo":
+                    self.after(0, lambda: (not is_stale()) and self._render_git_not_a_repo(proj_name))
+                    return
+                if status == "error":
+                    err_msg = str(data or "Ошибка чтения Git")
 
-            self.after(0, lambda: self._populate_git_fork_ui(
-                proj_name, cur_branch, local_branches, remote_branches, tags, dirty_items, commits
-            ))
+                    def _show_err(m=err_msg):
+                        if is_stale():
+                            return
+                        self.git_view_title_var.set(f"⚠️ Ошибка Git ({proj_name})")
+                        self.log_write(f"❌ [Git-история] {m}\n", "log_err")
+                        self.status_var.set(f"⚠️ Ошибка загрузки Git-истории: {m[:80]}")
+
+                    self.after(0, _show_err)
+                    return
+
+                def _apply_snapshot(payload=data, is_after_fetch=False):
+                    if is_stale():
+                        return
+                    cur_b, l_br, r_br, tgs, d_it, cms = payload
+                    try:
+                        self._populate_git_fork_ui(proj_name, cur_b, l_br, r_br, tgs, d_it, cms)
+                        if do_fetch and not is_after_fetch:
+                            self.git_view_title_var.set(f"📁 {proj_name}   •   🌿 {cur_b}   •   🔄 Fetch...")
+                    except Exception as ui_ex:
+                        self.git_view_title_var.set(f"⚠️ Ошибка отображения Git ({proj_name})")
+                        self.log_write(f"❌ [Git UI] {ui_ex}\n", "log_err")
+
+                self.after(0, _apply_snapshot)
+
+                if do_fetch:
+                    def _restore_title(br=data[0], note=""):
+                        if is_stale():
+                            return
+                        self.git_view_title_var.set(f"📁 {proj_name}   •   🌿 {br}")
+                        if note:
+                            self.log_write(f"⚠️ [Git Fetch] {note}\n", "log_reason")
+
+                    if self._git_lock.acquire(timeout=2.0):
+                        try:
+                            rc_f, out_f = self._run_git(
+                                ["fetch", "--all", "--prune"],
+                                cwd=cwd,
+                                use_auth=True,
+                                silent_auth=True,
+                                timeout=25,
+                            )
+                        finally:
+                            self._git_lock.release()
+                        if is_stale():
+                            return
+                        if rc_f == 0:
+                            st2, data2 = load_local_snapshot()
+                            if st2 == "ok" and not is_stale():
+                                self.after(0, lambda p=data2: _apply_snapshot(p, is_after_fetch=True))
+                            else:
+                                self.after(0, _restore_title)
+                        else:
+                            self.after(0, lambda o=out_f.strip(): _restore_title(note=o))
+                    else:
+                        self.after(0, _restore_title)
+            except Exception as ex:
+                msg = str(ex)
+
+                def _show_exc(m=msg):
+                    if is_stale():
+                        return
+                    self.git_view_title_var.set(f"⚠️ Ошибка Git ({proj_name})")
+                    self.log_write(f"❌ [Git-история] {m}\n", "log_err")
+
+                self.after(0, _show_exc)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -9233,8 +9655,8 @@ class AIBridgeApp(tk.Tk):
 
         if self._autopilot_running and self._autopilot_phase == "waiting_ai":
             self._autopilot_on_apply_finished(result_info)
-        elif self.modified_files and self.auto_git_push_var.get():
-            self._git_commit_and_push_async(commit_title, commit_desc, is_auto=True)
+        elif self.modified_files:
+            self._add_pending_push_item(commit_title, commit_desc, sorted(self.modified_files))
 
         return result_info
 
