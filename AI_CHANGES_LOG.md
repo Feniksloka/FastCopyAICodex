@@ -1,3 +1,1855 @@
+## ⚡ Изменения от 2026-12-20 20:48:06
+**Коммит:** Шаг 3: Убрать скачок прокрутки при обновлении таймера авто-шагов
+> Обновление времени в окне авто-шагов переведено на точечную замену строки заголовка и активного шага без полной очистки self.editor, а при preserve_scroll добавлен update_idletasks() перед восстановлением позиции прокрутки.
+**Файлы (1):** main.py | **Применено:** 2 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- # Небольшой отступ снизу, чтобы даже на последних шагах автопрокрутка ставила сверху 1 зелёный + жёлтый
+-         if len(steps) > 1:
+-             self.editor.insert(tk.END, "\n" * 18)
+-         if preserve_scroll and prev_y is not None:
+-             self.editor.yview_moveto(prev_y)
+-             return
+-         self.editor.update_idletasks()
++ # Небольшой отступ снизу, чтобы даже на последних шагах автопрокрутка ставила сверху 1 зелёный + жёлтый
++         if len(steps) > 1:
++             self.editor.insert(tk.END, "\n" * 18)
++         self._board_step_hdr_lines = dict(step_start_lines)
++         self._board_rendered_steps_count = len(steps)
++         self.editor.update_idletasks()
++         if preserve_scroll and prev_y is not None:
++             self.editor.yview_moveto(prev_y)
++             return
+```
+
+```diff
+@@ Изменение #2 @@
+- if (
+-             self.active_view_mode == "code"
+-             and hasattr(self, "view_mode_lbl")
+-             and self.view_mode_lbl.cget("text").startswith("🤖 Авто-шаги")
+-         ):
+-             self._render_autopilot_board_in_editor(preserve_scroll=True)
++ if (
++             self.active_view_mode == "code"
++             and hasattr(self, "view_mode_lbl")
++             and self.view_mode_lbl.cget("text").startswith("🤖 Авто-шаги")
++         ):
++             done_cnt = sum(1 for s in steps if s.get("status") == "done")
++             err_cnt = sum(1 for s in steps if s.get("status") == "error")
++             run_idx = next((i for i, s in enumerate(steps) if s.get("status") == "running"), None)
++             err_idx = next((i for i, s in enumerate(steps) if s.get("status") == "error"), None)
++             steps_t_str = self._format_duration(self._get_steps_total_sec(steps))
++             proj_t_str = self._format_duration(self._get_project_total_sec(self.active_project))
++             if run_idx is not None:
++                 state_lbl = f"🟡 Выполняется шаг #{run_idx + 1}"
++             elif err_idx is not None:
++                 state_lbl = f"🔴 Остановлен на шаге #{err_idx + 1}"
++             elif steps and done_cnt == len(steps):
++                 state_lbl = "🟢 Все шаги выполнены!"
++             else:
++                 state_lbl = "⏸ Ожидание запуска"
++             self.view_mode_lbl.config(
++                 text=f"🤖 Авто-шаги ({done_cnt}/{len(steps)}) • ⏱ {steps_t_str} — {state_lbl}"
++             )
++             first_line = self.editor.get("1.0", "1.end")
++             hdr_lines = getattr(self, "_board_step_hdr_lines", None) or {}
++             if (
++                 first_line.startswith("=== 🤖 АВТО-ШАГИ")
++                 and getattr(self, "_board_rendered_steps_count", -1) == len(steps)
++             ):
++                 err_part = f" | 🔴 ошибок: {err_cnt}" if err_cnt else ""
++                 new_top = f"=== 🤖 АВТО-ШАГИ ({done_cnt}/{len(steps)} выполнено{err_part}) • ⏱ Шаги: {steps_t_str} | Проект: {proj_t_str} — {state_lbl} ==="
++                 if first_line != new_top:
++                     self.editor.delete("1.0", "1.end")
++                     self.editor.insert("1.0", new_top, "header")
++                 if run_idx is not None and run_idx in hdr_lines:
++                     ln = hdr_lines[run_idx]
++                     cur_ln_txt = self.editor.get(f"{ln}.0", f"{ln}.end")
++                     if cur_ln_txt.startswith(f"  ШАГ {run_idx + 1} из {len(steps)} "):
++                         el_s = self._get_step_elapsed_sec(steps[run_idx])
++                         new_hdr = f"  ШАГ {run_idx + 1} из {len(steps)}   —   🟡 В ПРОЦЕССЕ   •   ⏱ {self._format_duration(el_s)}  "
++                         if cur_ln_txt != new_hdr:
++                             self.editor.delete(f"{ln}.0", f"{ln}.end")
++                             self.editor.insert(f"{ln}.0", new_hdr, "step_ed_run_hdr")
++             else:
++                 self._render_autopilot_board_in_editor(preserve_scroll=True)
+```
+
+---
+
+## ⚡ Изменения от 2026-12-20 20:46:48
+**Коммит:** Шаг 2: Исправить фоновый авто-pull и диагностику _git_lock
+> Отключён фоновый авто-pull при снятой галочке auto_git_pull_var и во время работы Автопилота, а в _git_sync_pull_async и _git_commit_and_push_async добавлена запись активной операции в _git_lock_holder с информативной диагностикой ожидания.
+**Файлы (1):** main.py | **Применено:** 4 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- def _periodic_auto_pull_tick(self):
+-         if self.active_project and os.path.isdir(self.active_project):
+-             win_open = bool(self._conflict_win and self._conflict_win.winfo_exists())
+-             if not win_open and not self._auto_pull_busy:
+-                 self._git_sync_pull_async(is_auto=True, silent_auth=True)
+-         self.after(45_000, self._periodic_auto_pull_tick)
++ def _periodic_auto_pull_tick(self):
++         if self.auto_git_pull_var.get() and self.active_project and os.path.isdir(self.active_project):
++             win_open = bool(self._conflict_win and self._conflict_win.winfo_exists())
++             if not win_open and not self._auto_pull_busy and not self._autopilot_running:
++                 self._git_sync_pull_async(is_auto=True, silent_auth=True)
++         self.after(45_000, self._periodic_auto_pull_tick)
+```
+
+```diff
+@@ Изменение #2 @@
+- def worker():
+-             try:
+-                 if is_auto:
+-                     if not self._git_lock.acquire(blocking=False):
+-                         return
+-                 else:
+-                     self._git_lock.acquire()
+-                 try:
+-                     rc, out = self._run_git(["rev-parse", "--is-inside-work-tree"], cwd=cwd, timeout=10)
+-                     if rc != 0 or out.strip().lower() != "true":
+-                         if not is_auto:
+-                             self.after(0, lambda: (
+-                                 self.log_write("⚠️ [Git] Папка не является Git-репозиторием. Откройте «🐙 GitHub».\n", "log_reason"),
+-                                 self.status_var.set("⚠️ Нет Git-репозитория в активном проекте."),
+-                             ))
+-                         return
+-                     rc_br, out_br = self._run_git(["branch", "--show-current"], cwd=cwd, timeout=10)
+-                     branch = out_br.strip() if (rc_br == 0 and out_br.strip()) else "main"
+-                     outcome, conflicts, details = self._pull_inside_lock(cwd, branch, silent_auth=silent_auth, is_auto=is_auto)
+-                 finally:
+-                     self._git_lock.release()
++ def worker():
++             try:
++                 if is_auto:
++                     if not self._git_lock.acquire(blocking=False):
++                         return
++                 else:
++                     if not self._git_lock.acquire(blocking=False):
++                         holder = getattr(self, "_git_lock_holder", "") or "другая Git-операция"
++                         self.after(0, lambda h=holder: self.log_write(
++                             f"⏳ [Git Pull] Ожидаю завершения операции: {h}...\n",
++                             "log_info",
++                         ))
++                         if not self._git_lock.acquire(timeout=25):
++                             holder_now = getattr(self, "_git_lock_holder", "") or holder
++                             self.after(0, lambda h=holder_now: (
++                                 self.log_write(f"❌ [Git Pull] Git занят ({h}) больше 25 сек. Повторите попытку.\n", "log_err"),
++                                 self.status_var.set("🔴 [Git Pull] Git занят другой операцией."),
++                             ))
++                             return
++                 self._git_lock_holder = "Авто-Pull (fetch)" if is_auto else "Ручной Pull"
++                 try:
++                     rc, out = self._run_git(["rev-parse", "--is-inside-work-tree"], cwd=cwd, timeout=10)
++                     if rc != 0 or out.strip().lower() != "true":
++                         if not is_auto:
++                             self.after(0, lambda: (
++                                 self.log_write("⚠️ [Git] Папка не является Git-репозиторием. Откройте «🐙 GitHub».\n", "log_reason"),
++                                 self.status_var.set("⚠️ Нет Git-репозитория в активном проекте."),
++                             ))
++                         return
++                     rc_br, out_br = self._run_git(["branch", "--show-current"], cwd=cwd, timeout=10)
++                     branch = out_br.strip() if (rc_br == 0 and out_br.strip()) else "main"
++                     outcome, conflicts, details = self._pull_inside_lock(cwd, branch, silent_auth=silent_auth, is_auto=is_auto)
++                 finally:
++                     self._git_lock_holder = ""
++                     self._git_lock.release()
+```
+
+```diff
+@@ Изменение #3 @@
+- acquired = self._git_lock.acquire(blocking=False)
+-                 if not acquired:
+-                     self.after(0, lambda: self.log_write(
+-                         "⏳ [Git] Ожидаю завершения предыдущей Git-операции (auto-pull/fetch)...\n",
+-                         "log_info",
+-                     ))
+-                     acquired = self._git_lock.acquire(timeout=25)
+-                     if not acquired:
+-                         self.after(0, lambda: (
+-                             self.log_write(
+-                                 "❌ [Git] Git занят другой операцией больше 25 сек. Повторите нажатие.\n",
+-                                 "log_err",
+-                             ),
+-                             self.status_var.set("🔴 [Git] Git занят другой операцией — повторите попытку."),
+-                         ))
+-                         return
++ acquired = self._git_lock.acquire(blocking=False)
++                 if not acquired:
++                     holder = getattr(self, "_git_lock_holder", "") or "auto-pull/fetch"
++                     self.after(0, lambda h=holder: self.log_write(
++                         f"⏳ [Git] Ожидаю завершения предыдущей Git-операции ({h})...\n",
++                         "log_info",
++                     ))
++                     acquired = self._git_lock.acquire(timeout=25)
++                     if not acquired:
++                         holder_now = getattr(self, "_git_lock_holder", "") or holder
++                         self.after(0, lambda h=holder_now: (
++                             self.log_write(
++                                 f"❌ [Git] Git занят операцией «{h}» больше 25 сек. Повторите нажатие.\n",
++                                 "log_err",
++                             ),
++                             self.status_var.set(f"🔴 [Git] Git занят ({h}) — повторите попытку."),
++                         ))
++                         return
++                 self._git_lock_holder = f"Push ({clean_title[:35]})"
+```
+
+```diff
+@@ Изменение #4 @@
+- finally:
+-                 if acquired:
+-                     self._git_lock.release()
+-                 if on_done:
+-                     self.after(0, on_done)
++ finally:
++                 if acquired:
++                     self._git_lock_holder = ""
++                     self._git_lock.release()
++                 if on_done:
++                     self.after(0, on_done)
+```
+
+---
+
+## ⚡ Изменения от 2026-12-20 20:44:19
+**Коммит:** Шаг 1: Исправить зависание _run_git и вечную блокировку _git_lock
+> В _run_git выполнен переход на subprocess.Popen с фоновым чтением stdout, принудительным taskkill /F /T /PID дерева процессов по таймауту и отключением GUI-диалогов (GCM_GUI_PROMPT=false) в тихом режиме.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- def _run_git(
+-         self,
+-         args: list[str],
+-         cwd: str | None = None,
+-         use_auth: bool = False,
+-         interactive: bool = False,
+-         timeout: int = 60,
+-         silent_auth: bool = False,
+-         extra_env: dict | None = None,
+-     ) -> tuple[int, str]:
+-         work_dir = cwd or self.active_project or os.path.abspath(".")
+-         cmd = ["git", "-c", "core.quotepath=false"]
+-         env = os.environ.copy()
+-         env["LC_ALL"] = "C"
+-         if extra_env:
+-             env.update(extra_env)
+-         flags = 0 if interactive else getattr(subprocess, "CREATE_NO_WINDOW", 0)
+-         if use_auth:
+-             tok = self.github_token.strip()
+-             if self.github_auth_mode == "token" and tok:
+-                 auth_b64 = base64.b64encode(f"x-access-token:{tok}".encode("utf-8")).decode("ascii")
+-                 cmd += [
+-                     "-c", "credential.helper=",
+-                     "-c", f"http.https://github.com/.extraheader=AUTHORIZATION: basic {auth_b64}",
+-                 ]
+-                 env["GIT_TERMINAL_PROMPT"] = "0"
+-                 env["GCM_INTERACTIVE"] = "never"
+-             elif silent_auth:
+-                 env["GIT_TERMINAL_PROMPT"] = "0"
+-                 env["GCM_INTERACTIVE"] = "never"
+-             else:
+-                 env["GCM_INTERACTIVE"] = "auto"
+-                 env["GCM_GUI_PROMPT"] = "true"
+-         elif interactive:
+-             env["GCM_INTERACTIVE"] = "always"
+-             env["GCM_GUI_PROMPT"] = "true"
+-         else:
+-             env["GIT_TERMINAL_PROMPT"] = "0"
+-             env["GCM_INTERACTIVE"] = "never"
+-         cmd += args
+-         try:
+-             proc = subprocess.run(
+-                 cmd,
+-                 cwd=work_dir,
+-                 stdout=subprocess.PIPE,
+-                 stderr=subprocess.STDOUT,
+-                 stdin=subprocess.DEVNULL,
+-                 text=True,
+-                 encoding="utf-8",
+-                 errors="replace",
+-                 creationflags=flags,
+-                 env=env,
+-                 timeout=timeout,
+-             )
+-             return proc.returncode, self._sanitize_git_output(proc.stdout or "")
+-         except FileNotFoundError:
+-             return -1, "Git не найден! Установите Git for Windows (https://git-scm.com)."
+-         except subprocess.TimeoutExpired:
+-             return -2, f"Таймаут выполнения команды: git {' '.join(args[:3])}"
+-         except Exception as ex:
+-             return -3, str(ex)
++ def _run_git(
++         self,
++         args: list[str],
++         cwd: str | None = None,
++         use_auth: bool = False,
++         interactive: bool = False,
++         timeout: int = 60,
++         silent_auth: bool = False,
++         extra_env: dict | None = None,
++     ) -> tuple[int, str]:
++         work_dir = cwd or self.active_project or os.path.abspath(".")
++         cmd = ["git", "-c", "core.quotepath=false"]
++         env = os.environ.copy()
++         env["LC_ALL"] = "C"
++         flags = 0 if interactive else getattr(subprocess, "CREATE_NO_WINDOW", 0)
++         if use_auth:
++             tok = self.github_token.strip()
++             if self.github_auth_mode == "token" and tok:
++                 auth_b64 = base64.b64encode(f"x-access-token:{tok}".encode("utf-8")).decode("ascii")
++                 cmd += [
++                     "-c", "credential.helper=",
++                     "-c", f"http.https://github.com/.extraheader=AUTHORIZATION: basic {auth_b64}",
++                 ]
++                 env["GIT_TERMINAL_PROMPT"] = "0"
++                 env["GCM_INTERACTIVE"] = "never"
++                 env["GCM_GUI_PROMPT"] = "false"
++             elif silent_auth:
++                 env["GIT_TERMINAL_PROMPT"] = "0"
++                 env["GCM_INTERACTIVE"] = "never"
++                 env["GCM_GUI_PROMPT"] = "false"
++                 env["GIT_ASKPASS"] = "echo"
++                 env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
++             else:
++                 env["GCM_INTERACTIVE"] = "auto"
++                 env["GCM_GUI_PROMPT"] = "true"
++         elif interactive:
++             env["GCM_INTERACTIVE"] = "always"
++             env["GCM_GUI_PROMPT"] = "true"
++         else:
++             env["GIT_TERMINAL_PROMPT"] = "0"
++             env["GCM_INTERACTIVE"] = "never"
++             env["GCM_GUI_PROMPT"] = "false"
++         if extra_env:
++             env.update(extra_env)
++         cmd += args
++         proc = None
++         try:
++             proc = subprocess.Popen(
++                 cmd,
++                 cwd=work_dir,
++                 stdout=subprocess.PIPE,
++                 stderr=subprocess.STDOUT,
++                 stdin=subprocess.DEVNULL,
++                 text=True,
++                 encoding="utf-8",
++                 errors="replace",
++                 creationflags=flags,
++                 env=env,
++             )
++             chunks: list[str] = []
++             def _read_stdout():
++                 try:
++                     if proc.stdout:
++                         chunks.append(proc.stdout.read())
++                 except Exception:
++                     pass
++             reader = threading.Thread(target=_read_stdout, daemon=True)
++             reader.start()
++             try:
++                 rc = proc.wait(timeout=timeout)
++             except subprocess.TimeoutExpired:
++                 pid = proc.pid
++                 try:
++                     kill_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
++                     subprocess.run(
++                         ["taskkill", "/F", "/T", "/PID", str(pid)],
++                         stdout=subprocess.DEVNULL,
++                         stderr=subprocess.DEVNULL,
++                         creationflags=kill_flags,
++                         timeout=5,
++                     )
++                 except Exception:
++                     try:
++                         proc.kill()
++                     except Exception:
++                         pass
++                 try:
++                     if proc.stdout:
++                         proc.stdout.close()
++                 except Exception:
++                     pass
++                 reader.join(timeout=1.5)
++                 return -2, f"Таймаут выполнения команды ({timeout}с): git {' '.join(args[:3])}"
++             reader.join(timeout=3.0)
++             try:
++                 if proc.stdout:
++                     proc.stdout.close()
++             except Exception:
++                 pass
++             return rc, self._sanitize_git_output("".join(chunks))
++         except FileNotFoundError:
++             return -1, "Git не найден! Установите Git for Windows (https://git-scm.com)."
++         except Exception as ex:
++             if proc is not None and proc.poll() is None:
++                 try:
++                     proc.kill()
++                 except Exception:
++                     pass
++             return -3, str(ex)
+```
+
+---
+
+## ⚡ Изменения от 2026-12-20 10:24:32
+**Коммит:** Шаг 10: Удалить тестовые поля _timer_test_1..9
+> Удалены все тестовые поля self._timer_test_1 .. self._timer_test_9 из AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._standalone_need_last_ts = 0.0
+-         self._timer_test_1 = 1
+-         self._timer_test_2 = 2
+-         self._timer_test_3 = 3
+-         self._timer_test_4 = 4
+-         self._timer_test_5 = 5
+-         self._timer_test_6 = 6
+-         self._timer_test_7 = 7
+-         self._timer_test_8 = 8
+-         self._timer_test_9 = 9
+-         self.search_var = tk.StringVar()
++ self._standalone_need_last_ts = 0.0
++         self.search_var = tk.StringVar()
+```
+
+---
+
+## ⚡ Изменения от 2026-12-20 10:23:55
+**Коммит:** Шаг 9: Добавить тестовое поле _timer_test_9
+> Добавлено тестовое поле self._timer_test_9 = 9 в AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._timer_test_7 = 7
+-         self._timer_test_8 = 8
+-         self.search_var = tk.StringVar()
++ self._timer_test_7 = 7
++         self._timer_test_8 = 8
++         self._timer_test_9 = 9
++         self.search_var = tk.StringVar()
+```
+
+---
+
+## ⚡ Изменения от 2026-12-20 10:23:24
+**Коммит:** Шаг 8: Добавить тестовое поле _timer_test_8
+> Добавлено тестовое поле self._timer_test_8 = 8 в AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._timer_test_6 = 6
+-         self._timer_test_7 = 7
+-         self.search_var = tk.StringVar()
++ self._timer_test_6 = 6
++         self._timer_test_7 = 7
++         self._timer_test_8 = 8
++         self.search_var = tk.StringVar()
+```
+
+---
+
+## ⚡ Изменения от 2026-12-20 10:23:01
+**Коммит:** Шаг 7: Добавить тестовое поле _timer_test_7
+> Добавлено тестовое поле self._timer_test_7 = 7 в AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._timer_test_5 = 5
+-         self._timer_test_6 = 6
+-         self.search_var = tk.StringVar()
++ self._timer_test_5 = 5
++         self._timer_test_6 = 6
++         self._timer_test_7 = 7
++         self.search_var = tk.StringVar()
+```
+
+---
+
+## ⚡ Изменения от 2026-12-20 10:22:28
+**Коммит:** Шаг 6: Добавить тестовое поле _timer_test_6
+> Добавлено тестовое поле self._timer_test_6 = 6 в AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._timer_test_1 = 1
+-         self._timer_test_2 = 2
+-         self._timer_test_3 = 3
+-         self._timer_test_4 = 4
+-         self._timer_test_5 = 5
+-         self.search_var = tk.StringVar()
++ self._timer_test_1 = 1
++         self._timer_test_2 = 2
++         self._timer_test_3 = 3
++         self._timer_test_4 = 4
++         self._timer_test_5 = 5
++         self._timer_test_6 = 6
++         self.search_var = tk.StringVar()
+```
+
+---
+
+## ⚡ Изменения от 2026-12-20 10:21:57
+**Коммит:** Шаг 5: Добавить тестовое поле _timer_test_5
+> Добавлено тестовое поле self._timer_test_5 = 5 в AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._timer_test_1 = 1
+-         self._timer_test_2 = 2
+-         self._timer_test_3 = 3
+-         self._timer_test_4 = 4
+-         self.search_var = tk.StringVar()
++ self._timer_test_1 = 1
++         self._timer_test_2 = 2
++         self._timer_test_3 = 3
++         self._timer_test_4 = 4
++         self._timer_test_5 = 5
++         self.search_var = tk.StringVar()
+```
+
+---
+
+## ⚡ Изменения от 2026-12-20 10:21:25
+**Коммит:** Шаг 4: Добавить тестовое поле _timer_test_4
+> Добавлено тестовое поле self._timer_test_4 = 4 в AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._timer_test_1 = 1
+-         self._timer_test_2 = 2
+-         self._timer_test_3 = 3
+-         self.search_var = tk.StringVar()
++ self._timer_test_1 = 1
++         self._timer_test_2 = 2
++         self._timer_test_3 = 3
++         self._timer_test_4 = 4
++         self.search_var = tk.StringVar()
+```
+
+---
+
+## ⚡ Изменения от 2026-12-20 10:20:41
+**Коммит:** Шаг 3: Добавить тестовое поле _timer_test_3
+> Добавлено тестовое поле self._timer_test_3 = 3 в AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._timer_test_1 = 1
+-         self._timer_test_2 = 2
+-         self.search_var = tk.StringVar()
++ self._timer_test_1 = 1
++         self._timer_test_2 = 2
++         self._timer_test_3 = 3
++         self.search_var = tk.StringVar()
+```
+
+---
+
+## ⚡ Изменения от 2026-12-20 10:19:32
+**Коммит:** Шаг 2: Добавить тестовое поле _timer_test_2
+> Добавлено тестовое поле self._timer_test_2 = 2 в AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._timer_test_1 = 1
+-         self.search_var = tk.StringVar()
++ self._timer_test_1 = 1
++         self._timer_test_2 = 2
++         self.search_var = tk.StringVar()
+```
+
+---
+
+## ⚡ Изменения от 2026-12-20 10:19:03
+**Коммит:** Шаг 1: Добавить тестовое поле _timer_test_1
+> Добавлено тестовое поле self._timer_test_1 = 1 в AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._standalone_need_last_ts = 0.0
+-         self.search_var = tk.StringVar()
++ self._standalone_need_last_ts = 0.0
++         self._timer_test_1 = 1
++         self.search_var = tk.StringVar()
+```
+
+---
+
+## ⚡ Изменения от 2026-12-20 10:17:13
+**Коммит:** Таймер выполнения шагов и общее время на проект
+> Добавлен live-подсчёт времени (секунды/минуты/часы) для каждого шага в дереве слева и в окне просмотра шагов, суммарное время по шагам и общее накопленное время на весь проект в панели Авто-шагов с сохранением в конфиг (плюс сохранение/загрузка очереди пушей).
+**Файлы (1):** main.py | **Применено:** 11 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- tk.Button(st_bar2, text="🗑", bg="#30343e", fg="#ffaaaa", activebackground="#4b2929", command=self._clear_all_steps, **s_bs).pack(side=tk.RIGHT)
+-         tk.Button(st_bar2, text="➕", bg="#30343e", fg="#e6edf3", activebackground="#3e4350", command=self._add_step_dialog, **s_bs).pack(side=tk.RIGHT, padx=(0, 3))
+-         st_scroll = ttk.Scrollbar(steps_pane)
++ tk.Button(st_bar2, text="🗑", bg="#30343e", fg="#ffaaaa", activebackground="#4b2929", command=self._clear_all_steps, **s_bs).pack(side=tk.RIGHT)
++         tk.Button(st_bar2, text="➕", bg="#30343e", fg="#e6edf3", activebackground="#3e4350", command=self._add_step_dialog, **s_bs).pack(side=tk.RIGHT, padx=(0, 3))
++         st_bar3 = tk.Frame(steps_pane, bg="#181a20", padx=6, pady=3)
++         st_bar3.pack(side=tk.TOP, fill=tk.X)
++         self.project_time_lbl = tk.Label(
++             st_bar3,
++             text="⏱ Проект: 0с  |  Шаги: 0с",
++             bg="#181a20",
++             fg="#ffd166",
++             font=("Segoe UI", 7, "bold"),
++             anchor="w",
++         )
++         self.project_time_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
++         st_scroll = ttk.Scrollbar(steps_pane)
+```
+
+```diff
+@@ Изменение #2 @@
+- def _refresh_steps_tree(self):
+-         if not hasattr(self, "steps_tree"):
+-             return
+-         sel_idx = self._get_selected_step_index()
+-         self.steps_tree.delete(*self.steps_tree.get_children())
+-         steps = self._get_active_steps()
+-         done_cnt = sum(1 for s in steps if s.get("status") == "done")
+-         err_cnt = sum(1 for s in steps if s.get("status") == "error")
+-         run_tag = " ⚡" if self._autopilot_running else ""
+-         err_part = f" | 🔴{err_cnt}" if err_cnt else ""
+-         self.steps_title_lbl.config(text=f"🤖 АВТО-ШАГИ ({done_cnt}/{len(steps)}{err_part}){run_tag}")
+-         icon_map = {
+-             "pending": ("⬜", "step_pending"),
+-             "running": ("🟡", "step_running"),
+-             "done": ("🟢", "step_done"),
+-             "error": ("🔴", "step_error"),
+-         }
+-         iids = []
+-         for idx, st in enumerate(steps):
+-             ico, tag = icon_map.get(st.get("status", "pending"), ("⬜", "step_pending"))
+-             extra = []
+-             if st.get("methods"):
+-                 extra.append(f"🔧{len(st['methods'])}")
+-             if st.get("files"):
+-                 extra.append(f"📄{len(st['files'])}")
+-             suf = f" [{' '.join(extra)}]" if extra else ""
+-             lbl = f"{ico} {idx + 1}. {st.get('title', '')}{suf}"
+-             iid = self.steps_tree.insert("", tk.END, text=lbl, values=(idx,), tags=(tag,))
+-             iids.append(iid)
+-         if sel_idx is not None and 0 <= sel_idx < len(iids):
+-             self.steps_tree.selection_set(iids[sel_idx])
+-         elif self._autopilot_step_idx is not None and 0 <= self._autopilot_step_idx < len(iids):
+-             self.steps_tree.see(iids[self._autopilot_step_idx])
++ def _format_duration(self, seconds: float) -> str:
++         total = max(0, int(round(seconds or 0.0)))
++         h, rem = divmod(total, 3600)
++         m, s = divmod(rem, 60)
++         if h > 0:
++             return f"{h}ч {m:02d}м {s:02d}с"
++         if m > 0:
++             return f"{m}м {s:02d}с"
++         return f"{s}с"
++     def _get_project_total_time_map(self) -> dict[str, float]:
++         t_map = getattr(self, "_project_total_time_sec", None)
++         if not isinstance(t_map, dict):
++             t_map = {}
++             self._project_total_time_sec = t_map
++         return t_map
++     def _get_step_elapsed_sec(self, step: dict) -> float:
++         base = float(step.get("elapsed_sec") or 0.0)
++         if step.get("status") == "running":
++             started = getattr(self, "_autopilot_step_started_at", None)
++             if started:
++                 return base + max(0.0, time.time() - started)
++         return base
++     def _get_steps_total_sec(self, steps: list[dict] | None = None) -> float:
++         src = steps if steps is not None else self._get_active_steps()
++         return sum(self._get_step_elapsed_sec(s) for s in src)
++     def _get_project_total_sec(self, proj_path: str | None = None) -> float:
++         target = proj_path if proj_path is not None else self.active_project
++         key = self._norm_proj_key(target)
++         base = float(self._get_project_total_time_map().get(key, 0.0)) if key else 0.0
++         if (
++             key
++             and key == self._norm_proj_key(self.active_project)
++             and self._autopilot_running
++             and getattr(self, "_autopilot_step_started_at", None)
++         ):
++             base += max(0.0, time.time() - self._autopilot_step_started_at)
++         return base
++     def _flush_active_step_elapsed(self, steps: list[dict] | None, idx: int | None) -> float:
++         started = getattr(self, "_autopilot_step_started_at", None)
++         self._autopilot_step_started_at = None
++         if not started:
++             return 0.0
++         delta = max(0.0, time.time() - started)
++         if steps is not None and idx is not None and 0 <= idx < len(steps):
++             steps[idx]["elapsed_sec"] = round(float(steps[idx].get("elapsed_sec") or 0.0) + delta, 2)
++         proj_key = self._norm_proj_key(self.active_project)
++         if proj_key:
++             t_map = self._get_project_total_time_map()
++             t_map[proj_key] = round(float(t_map.get(proj_key, 0.0)) + delta, 2)
++         return delta
++     def _format_step_tree_label(self, idx: int, st: dict) -> tuple[str, str]:
++         icon_map = {
++             "pending": ("⬜", "step_pending"),
++             "running": ("🟡", "step_running"),
++             "done": ("🟢", "step_done"),
++             "error": ("🔴", "step_error"),
++         }
++         st_code = st.get("status", "pending")
++         ico, tag = icon_map.get(st_code, ("⬜", "step_pending"))
++         el_s = self._get_step_elapsed_sec(st)
++         time_prefix = f"[⏱ {self._format_duration(el_s)}] " if (el_s > 0 or st_code in ("running", "done", "error")) else ""
++         extra = []
++         if st.get("methods"):
++             extra.append(f"🔧{len(st['methods'])}")
++         if st.get("files"):
++             extra.append(f"📄{len(st['files'])}")
++         suf = f" [{' '.join(extra)}]" if extra else ""
++         return f"{ico} {idx + 1}. {time_prefix}{st.get('title', '')}{suf}", tag
++     def _update_step_time_headers(self, steps: list[dict] | None = None):
++         if not hasattr(self, "steps_title_lbl"):
++             return
++         src = steps if steps is not None else self._get_active_steps()
++         done_cnt = sum(1 for s in src if s.get("status") == "done")
++         err_cnt = sum(1 for s in src if s.get("status") == "error")
++         steps_t_str = self._format_duration(self._get_steps_total_sec(src))
++         proj_t_str = self._format_duration(self._get_project_total_sec(self.active_project))
++         run_tag = " ⚡" if self._autopilot_running else ""
++         err_part = f" | 🔴{err_cnt}" if err_cnt else ""
++         self.steps_title_lbl.config(text=f"🤖 АВТО-ШАГИ ({done_cnt}/{len(src)}{err_part}) • {steps_t_str}{run_tag}")
++         if hasattr(self, "project_time_lbl"):
++             self.project_time_lbl.config(text=f"⏱ Проект: {proj_t_str}  |  Шаги: {steps_t_str}")
++     def _start_autopilot_timer_tick(self):
++         if getattr(self, "_autopilot_timer_id", None) is not None:
++             return
++         self._autopilot_timer_id = self.after(1000, self._autopilot_timer_tick)
++     def _stop_autopilot_timer_tick(self):
++         tid = getattr(self, "_autopilot_timer_id", None)
++         if tid is not None:
++             try:
++                 self.after_cancel(tid)
++             except Exception:
++                 pass
++             self._autopilot_timer_id = None
++     def _autopilot_timer_tick(self):
++         self._autopilot_timer_id = None
++         if not self._autopilot_running:
++             return
++         try:
++             self._update_step_time_displays_live()
++         except Exception:
++             pass
++         if self._autopilot_running:
++             self._autopilot_timer_id = self.after(1000, self._autopilot_timer_tick)
++     def _update_step_time_displays_live(self):
++         steps = self._get_active_steps()
++         self._update_step_time_headers(steps)
++         if hasattr(self, "steps_tree"):
++             for iid in self.steps_tree.get_children():
++                 vals = self.steps_tree.item(iid, "values")
++                 if not vals:
++                     continue
++                 try:
++                     idx = int(vals[0])
++                 except Exception:
++                     continue
++                 if 0 <= idx < len(steps):
++                     new_lbl, _ = self._format_step_tree_label(idx, steps[idx])
++                     if self.steps_tree.item(iid, "text") != new_lbl:
++                         self.steps_tree.item(iid, text=new_lbl)
++         if (
++             self.active_view_mode == "code"
++             and hasattr(self, "view_mode_lbl")
++             and self.view_mode_lbl.cget("text").startswith("🤖 Авто-шаги")
++         ):
++             self._render_autopilot_board_in_editor(preserve_scroll=True)
++     def _refresh_steps_tree(self):
++         if not hasattr(self, "steps_tree"):
++             return
++         sel_idx = self._get_selected_step_index()
++         self.steps_tree.delete(*self.steps_tree.get_children())
++         steps = self._get_active_steps()
++         self._update_step_time_headers(steps)
++         iids = []
++         for idx, st in enumerate(steps):
++             lbl, tag = self._format_step_tree_label(idx, st)
++             iid = self.steps_tree.insert("", tk.END, text=lbl, values=(idx,), tags=(tag,))
++             iids.append(iid)
++         if sel_idx is not None and 0 <= sel_idx < len(iids):
++             self.steps_tree.selection_set(iids[sel_idx])
++         elif self._autopilot_step_idx is not None and 0 <= self._autopilot_step_idx < len(iids):
++             self.steps_tree.see(iids[self._autopilot_step_idx])
+```
+
+```diff
+@@ Изменение #3 @@
+- def _render_autopilot_board_in_editor(self, focus_idx: int | None = None, scroll_prev_green: bool = True):
+-         """Отображает ВСЕ авто-шаги и их актуальные статусы в центральном окне с автопрокруткой (1 зелёный + текущий жёлтый)."""
+-         steps = self._get_active_steps()
+-         self.current_file = None
+-         self.sticky_target_line = None
+-         self.sticky_var.set("")
+-         done_cnt = sum(1 for s in steps if s.get("status") == "done")
+-         err_cnt = sum(1 for s in steps if s.get("status") == "error")
+-         run_idx = next((i for i, s in enumerate(steps) if s.get("status") == "running"), None)
+-         err_idx = next((i for i, s in enumerate(steps) if s.get("status") == "error"), None)
+-         if focus_idx is None:
+-             if run_idx is not None:
+-                 focus_idx = run_idx
+-             elif err_idx is not None:
+-                 focus_idx = err_idx
+-             elif steps:
+-                 focus_idx = len(steps) - 1
+-             else:
+-                 focus_idx = 0
+-         if run_idx is not None:
+-             state_lbl = f"🟡 Выполняется шаг #{run_idx + 1}"
+-         elif err_idx is not None:
+-             state_lbl = f"🔴 Остановлен на шаге #{err_idx + 1}"
+-         elif steps and done_cnt == len(steps):
+-             state_lbl = "🟢 Все шаги выполнены!"
+-         else:
+-             state_lbl = "⏸ Ожидание запуска"
+-         self.view_mode_lbl.config(text=f"🤖 Авто-шаги ({done_cnt}/{len(steps)}) — {state_lbl}")
+-         self.editor.delete("1.0", tk.END)
+-         err_part = f" | 🔴 ошибок: {err_cnt}" if err_cnt else ""
+-         self.editor.insert(
+-             tk.END,
+-             f"=== 🤖 АВТО-ШАГИ ({done_cnt}/{len(steps)} выполнено{err_part}) — {state_lbl} ===\n\n",
+-             "header",
+-         )
+-         if not steps:
+-             self.editor.insert(tk.END, "Список шагов пуст. Нажмите «📝 План» или «📥 Буфер» слева.\n", "step_ed_meta")
+-             return
+-         status_meta = {
+-             "done": ("🟢 ВЫПОЛНЕН", "step_ed_done_hdr", "step_ed_done_body"),
+-             "running": ("🟡 В ПРОЦЕССЕ", "step_ed_run_hdr", "step_ed_run_body"),
+-             "error": ("🔴 ОШИБКА", "step_ed_err_hdr", "step_ed_err_body"),
+-             "pending": ("⬜ ОЖИДАЕТ", "step_ed_pend_hdr", "step_ed_pend_body"),
+-         }
+-         step_start_lines: dict[int, int] = {}
+-         for i, st in enumerate(steps):
+-             st_code = st.get("status", "pending")
+-             badge_txt, hdr_tag, body_tag = status_meta.get(st_code, status_meta["pending"])
+-             step_start_lines[i] = int(self.editor.index("end-1c").split(".")[0])
+-             self.editor.insert(tk.END, f"  ШАГ {i + 1} из {len(steps)}   —   {badge_txt}  \n", hdr_tag)
+-             self.editor.insert(tk.END, f"  Задача: {st.get('title', '')}\n", body_tag)
+-             if st_code == "running" and self._autopilot_phase_note:
+-                 self.editor.insert(tk.END, f"  Статус: {self._autopilot_phase_note}\n", "step_ed_phase")
+-             m_list = st.get("methods") or []
+-             f_list = st.get("files") or []
+-             if m_list:
+-                 self.editor.insert(tk.END, f"  Методы/классы: {', '.join(m_list)}\n", "step_ed_meta")
+-             if f_list:
+-                 self.editor.insert(tk.END, f"  Файлы: {', '.join(f_list)}\n", "step_ed_meta")
+-             if not m_list and not f_list:
+-                 self.editor.insert(tk.END, "  Контекст: карта проекта\n", "step_ed_meta")
+-             if st.get("error"):
+-                 self.editor.insert(tk.END, f"  ❌ Ошибка: {st['error']}\n", "step_ed_err_body")
+-             self.editor.insert(tk.END, "\n")
+-         # Небольшой отступ снизу, чтобы даже на последних шагах автопрокрутка ставила сверху 1 зелёный + жёлтый
+-         if len(steps) > 1:
+-             self.editor.insert(tk.END, "\n" * 18)
+-         self.editor.update_idletasks()
+-         if 0 <= focus_idx < len(steps):
+-             anchor_idx = focus_idx
+-             if scroll_prev_green and focus_idx > 0:
+-                 prev_green = next((j for j in range(focus_idx - 1, -1, -1) if steps[j].get("status") == "done"), None)
+-                 if prev_green is not None:
+-                     anchor_idx = prev_green
+-             if anchor_idx == 0:
+-                 self.editor.yview_moveto(0.0)
+-             else:
+-                 self.editor.yview(f"{step_start_lines.get(anchor_idx, 1)}.0")
++ def _render_autopilot_board_in_editor(
++         self,
++         focus_idx: int | None = None,
++         scroll_prev_green: bool = True,
++         preserve_scroll: bool = False,
++     ):
++         """Отображает ВСЕ авто-шаги и их актуальные статусы в центральном окне с автопрокруткой (1 зелёный + текущий жёлтый)."""
++         steps = self._get_active_steps()
++         self.current_file = None
++         self.sticky_target_line = None
++         self.sticky_var.set("")
++         prev_y = None
++         if preserve_scroll:
++             try:
++                 prev_y = self.editor.yview()[0]
++             except Exception:
++                 prev_y = None
++         done_cnt = sum(1 for s in steps if s.get("status") == "done")
++         err_cnt = sum(1 for s in steps if s.get("status") == "error")
++         run_idx = next((i for i, s in enumerate(steps) if s.get("status") == "running"), None)
++         err_idx = next((i for i, s in enumerate(steps) if s.get("status") == "error"), None)
++         steps_t_str = self._format_duration(self._get_steps_total_sec(steps))
++         proj_t_str = self._format_duration(self._get_project_total_sec(self.active_project))
++         if focus_idx is None:
++             if run_idx is not None:
++                 focus_idx = run_idx
++             elif err_idx is not None:
++                 focus_idx = err_idx
++             elif steps:
++                 focus_idx = len(steps) - 1
++             else:
++                 focus_idx = 0
++         if run_idx is not None:
++             state_lbl = f"🟡 Выполняется шаг #{run_idx + 1}"
++         elif err_idx is not None:
++             state_lbl = f"🔴 Остановлен на шаге #{err_idx + 1}"
++         elif steps and done_cnt == len(steps):
++             state_lbl = "🟢 Все шаги выполнены!"
++         else:
++             state_lbl = "⏸ Ожидание запуска"
++         self.view_mode_lbl.config(
++             text=f"🤖 Авто-шаги ({done_cnt}/{len(steps)}) • ⏱ {steps_t_str} — {state_lbl}"
++         )
++         self.editor.delete("1.0", tk.END)
++         err_part = f" | 🔴 ошибок: {err_cnt}" if err_cnt else ""
++         self.editor.insert(
++             tk.END,
++             f"=== 🤖 АВТО-ШАГИ ({done_cnt}/{len(steps)} выполнено{err_part}) • ⏱ Шаги: {steps_t_str} | Проект: {proj_t_str} — {state_lbl} ===\n\n",
++             "header",
++         )
++         if not steps:
++             self.editor.insert(tk.END, "Список шагов пуст. Нажмите «📝 План» или «📥 Буфер» слева.\n", "step_ed_meta")
++             return
++         status_meta = {
++             "done": ("🟢 ВЫПОЛНЕН", "step_ed_done_hdr", "step_ed_done_body"),
++             "running": ("🟡 В ПРОЦЕССЕ", "step_ed_run_hdr", "step_ed_run_body"),
++             "error": ("🔴 ОШИБКА", "step_ed_err_hdr", "step_ed_err_body"),
++             "pending": ("⬜ ОЖИДАЕТ", "step_ed_pend_hdr", "step_ed_pend_body"),
++         }
++         step_start_lines: dict[int, int] = {}
++         for i, st in enumerate(steps):
++             st_code = st.get("status", "pending")
++             badge_txt, hdr_tag, body_tag = status_meta.get(st_code, status_meta["pending"])
++             el_s = self._get_step_elapsed_sec(st)
++             t_badge = f"   •   ⏱ {self._format_duration(el_s)}" if (el_s > 0 or st_code in ("running", "done", "error")) else ""
++             step_start_lines[i] = int(self.editor.index("end-1c").split(".")[0])
++             self.editor.insert(tk.END, f"  ШАГ {i + 1} из {len(steps)}   —   {badge_txt}{t_badge}  \n", hdr_tag)
++             self.editor.insert(tk.END, f"  Задача: {st.get('title', '')}\n", body_tag)
++             if st_code == "running" and self._autopilot_phase_note:
++                 self.editor.insert(tk.END, f"  Статус: {self._autopilot_phase_note}\n", "step_ed_phase")
++             m_list = st.get("methods") or []
++             f_list = st.get("files") or []
++             if m_list:
++                 self.editor.insert(tk.END, f"  Методы/классы: {', '.join(m_list)}\n", "step_ed_meta")
++             if f_list:
++                 self.editor.insert(tk.END, f"  Файлы: {', '.join(f_list)}\n", "step_ed_meta")
++             if not m_list and not f_list:
++                 self.editor.insert(tk.END, "  Контекст: карта проекта\n", "step_ed_meta")
++             if st.get("error"):
++                 self.editor.insert(tk.END, f"  ❌ Ошибка: {st['error']}\n", "step_ed_err_body")
++             self.editor.insert(tk.END, "\n")
++         # Небольшой отступ снизу, чтобы даже на последних шагах автопрокрутка ставила сверху 1 зелёный + жёлтый
++         if len(steps) > 1:
++             self.editor.insert(tk.END, "\n" * 18)
++         if preserve_scroll and prev_y is not None:
++             self.editor.yview_moveto(prev_y)
++             return
++         self.editor.update_idletasks()
++         if 0 <= focus_idx < len(steps):
++             anchor_idx = focus_idx
++             if scroll_prev_green and focus_idx > 0:
++                 prev_green = next((j for j in range(focus_idx - 1, -1, -1) if steps[j].get("status") == "done"), None)
++                 if prev_green is not None:
++                     anchor_idx = prev_green
++             if anchor_idx == 0:
++                 self.editor.yview_moveto(0.0)
++             else:
++                 self.editor.yview(f"{step_start_lines.get(anchor_idx, 1)}.0")
+```
+
+```diff
+@@ Изменение #4 @@
+- def _set_step_status(self, new_status: str):
+-         idx = self._get_selected_step_index()
+-         steps = self._get_active_steps()
+-         if idx is None or idx >= len(steps):
+-             return
+-         steps[idx]["status"] = new_status
+-         if new_status != "error":
+-             steps[idx]["error"] = ""
+-         self._set_active_steps(steps)
+-         self._on_step_select()
++ def _set_step_status(self, new_status: str):
++         idx = self._get_selected_step_index()
++         steps = self._get_active_steps()
++         if idx is None or idx >= len(steps):
++             return
++         steps[idx]["status"] = new_status
++         if new_status != "error":
++             steps[idx]["error"] = ""
++         if new_status == "pending":
++             steps[idx]["elapsed_sec"] = 0.0
++         self._set_active_steps(steps)
++         self._on_step_select()
+```
+
+```diff
+@@ Изменение #5 @@
+- if messagebox.askyesno("Все шаги выполнены", "Все шаги уже отмечены зелёным (выполнены).\nСбросить статусы и запустить заново с шага 1?"):
+-                     for s in steps:
+-                         s["status"] = "pending"
+-                         s["error"] = ""
+-                     self._set_active_steps(steps)
+-                     target_idx = 0
+-                 else:
+-                     return
++ if messagebox.askyesno("Все шаги выполнены", "Все шаги уже отмечены зелёным (выполнены).\nСбросить статусы и запустить заново с шага 1?"):
++                     for s in steps:
++                         s["status"] = "pending"
++                         s["error"] = ""
++                         s["elapsed_sec"] = 0.0
++                     self._set_active_steps(steps)
++                     target_idx = 0
++                 else:
++                     return
+```
+
+```diff
+@@ Изменение #6 @@
+- def stop_autopilot(self, silent: bool = False):
+-         was_running = self._autopilot_running
+-         stopped_idx = self._autopilot_step_idx
+-         self._autopilot_running = False
+-         self._autopilot_phase = "idle"
+-         self._autopilot_phase_note = ""
+-         self._autopilot_pending_commit = None
+-         self._autopilot_cancel_verify_timer()
+-         self._autopilot_clear_pending_prompt()
+-         if self._autopilot_stop_by_verify or was_running:
+-             self._autopilot_stop_by_verify = True
+-             self.stop_project(silent=True)
+-             self._autopilot_stop_by_verify = False
+-         steps = self._get_active_steps()
+-         changed = False
+-         for s in steps:
+-             if s.get("status") == "running":
+-                 s["status"] = "pending"
+-                 changed = True
+-         self._autopilot_step_idx = None
+-         if changed:
+-             self._set_active_steps(steps)
+-         else:
+-             self._refresh_steps_tree()
+-         if not silent and was_running:
+-             self.log_write("\n⏹ [АВТОПИЛОТ] Выполнение шагов остановлено пользователем.\n", "log_reason")
+-             self.status_var.set("⏹ Автопилот остановлен.")
+-             self._render_autopilot_board_in_editor(focus_idx=stopped_idx)
++ def stop_autopilot(self, silent: bool = False):
++         was_running = self._autopilot_running
++         stopped_idx = self._autopilot_step_idx
++         self._autopilot_running = False
++         self._autopilot_phase = "idle"
++         self._autopilot_phase_note = ""
++         self._autopilot_pending_commit = None
++         self._autopilot_cancel_verify_timer()
++         self._stop_autopilot_timer_tick()
++         self._autopilot_clear_pending_prompt()
++         if self._autopilot_stop_by_verify or was_running:
++             self._autopilot_stop_by_verify = True
++             self.stop_project(silent=True)
++             self._autopilot_stop_by_verify = False
++         steps = self._get_active_steps()
++         changed = False
++         if self._flush_active_step_elapsed(steps, stopped_idx) > 0:
++             changed = True
++         for s in steps:
++             if s.get("status") == "running":
++                 s["status"] = "pending"
++                 changed = True
++         self._autopilot_step_idx = None
++         if changed:
++             self._set_active_steps(steps)
++         else:
++             self._refresh_steps_tree()
++         if not silent and was_running:
++             self.log_write("\n⏹ [АВТОПИЛОТ] Выполнение шагов остановлено пользователем.\n", "log_reason")
++             self.status_var.set("⏹ Автопилот остановлен.")
++             self._render_autopilot_board_in_editor(focus_idx=stopped_idx)
+```
+
+```diff
+@@ Изменение #7 @@
+- if idx >= len(steps):
+-             self._autopilot_running = False
+-             self._autopilot_phase = "idle"
+-             self._autopilot_phase_note = ""
+-             self._autopilot_step_idx = None
+-             self._refresh_steps_tree()
+-             self._render_autopilot_board_in_editor(focus_idx=max(0, len(steps) - 1), scroll_prev_green=True)
+-             self.bell()
+-             self.log_write("\n🎉 [АВТОПИЛОТ] ВСЕ ШАГИ ПЛАНА УСПЕШНО ВЫПОЛНЕНЫ!\n", "log_ok")
+-             self.status_var.set("🎉 Автопилот: все шаги успешно выполнены!")
+-             if self.auto_git_push_var.get() and self._get_active_pending_pushes():
+-                 self.log_write("🚀 [АВТОПИЛОТ] Отправляю накопленную пачку коммитов в один Push на GitHub...\n", "log_info")
+-                 self.commit_and_push_accumulated(is_auto=True)
+-             return
+-         step = steps[idx]
+-         step["status"] = "running"
+-         step["error"] = ""
+-         self._autopilot_step_idx = idx
+-         self._autopilot_need_rounds = 0
+-         self._autopilot_pending_commit = None
+-         self._autopilot_phase_note = "📦 Подготовка контекста и отправка промпта в Google AI Studio..."
+-         self._set_active_steps(steps)
+-         self._render_autopilot_board_in_editor(focus_idx=idx, scroll_prev_green=True)
++ if idx >= len(steps):
++             self._stop_autopilot_timer_tick()
++             self._autopilot_step_started_at = None
++             self._autopilot_running = False
++             self._autopilot_phase = "idle"
++             self._autopilot_phase_note = ""
++             self._autopilot_step_idx = None
++             self._refresh_steps_tree()
++             self._render_autopilot_board_in_editor(focus_idx=max(0, len(steps) - 1), scroll_prev_green=True)
++             self.bell()
++             self.log_write("\n🎉 [АВТОПИЛОТ] ВСЕ ШАГИ ПЛАНА УСПЕШНО ВЫПОЛНЕНЫ!\n", "log_ok")
++             self.status_var.set("🎉 Автопилот: все шаги успешно выполнены!")
++             if self.auto_git_push_var.get() and self._get_active_pending_pushes():
++                 self.log_write("🚀 [АВТОПИЛОТ] Отправляю накопленную пачку коммитов в один Push на GitHub...\n", "log_info")
++                 self.commit_and_push_accumulated(is_auto=True)
++             return
++         step = steps[idx]
++         step["status"] = "running"
++         step["error"] = ""
++         self._autopilot_step_idx = idx
++         self._autopilot_step_started_at = time.time()
++         self._autopilot_need_rounds = 0
++         self._autopilot_pending_commit = None
++         self._autopilot_phase_note = "📦 Подготовка контекста и отправка промпта в Google AI Studio..."
++         self._set_active_steps(steps)
++         self._render_autopilot_board_in_editor(focus_idx=idx, scroll_prev_green=True)
++         self._start_autopilot_timer_tick()
+```
+
+```diff
+@@ Изменение #8 @@
+- def _autopilot_complete_current_step(self):
+-         if not self._autopilot_running or self._autopilot_step_idx is None:
+-             return
+-         idx = self._autopilot_step_idx
+-         steps = self._get_active_steps()
+-         self._autopilot_phase_note = ""
+-         if idx < len(steps):
+-             steps[idx]["status"] = "done"
+-             steps[idx]["error"] = ""
+-             self._set_active_steps(steps)
+-             self._render_autopilot_board_in_editor(focus_idx=idx, scroll_prev_green=True)
+-             self.log_write(f"🟢 [АВТОПИЛОТ] ШАГ #{idx + 1} ВЫПОЛНЕН: {steps[idx]['title']}\n", "log_ok")
+-         if self._autopilot_pending_commit:
+-             c_title, c_desc, c_files = self._autopilot_pending_commit
+-             self._autopilot_pending_commit = None
+-             self._add_pending_push_item(c_title, c_desc, c_files)
+-         self._autopilot_phase = "idle"
+-         next_idx = idx + 1
+-         self.after(1400, lambda ni=next_idx: self._autopilot_run_step(ni))
+-     def _autopilot_fail_step(self, reason: str):
+-         self._autopilot_cancel_verify_timer()
+-         self._autopilot_clear_pending_prompt()
+-         self._autopilot_pending_commit = None
+-         self._autopilot_running = False
+-         self._autopilot_phase = "idle"
+-         self._autopilot_phase_note = ""
+-         idx = self._autopilot_step_idx
+-         self._autopilot_step_idx = None
+-         steps = self._get_active_steps()
+-         if idx is not None and 0 <= idx < len(steps):
+-             steps[idx]["status"] = "error"
+-             steps[idx]["error"] = reason
+-             self._set_active_steps(steps)
+-             self._render_autopilot_board_in_editor(focus_idx=idx, scroll_prev_green=True)
+-             self.log_write(f"\n🔴 [АВТОПИЛОТ ОСТАНОВЛЕН] Ошибка на шаге #{idx + 1} ({steps[idx]['title']}):\n   ↳ {reason}\n", "log_err")
+-             self.status_var.set(f"🔴 Автопилот остановлен на шаге #{idx + 1}: {reason[:80]}")
+-         else:
+-             self.log_write(f"\n🔴 [АВТОПИЛОТ ОСТАНОВЛЕН] {reason}\n", "log_err")
+-             self.status_var.set(f"🔴 Автопилот остановлен: {reason[:80]}")
+-         self.bell()
++ def _autopilot_complete_current_step(self):
++         if not self._autopilot_running or self._autopilot_step_idx is None:
++             return
++         idx = self._autopilot_step_idx
++         self._stop_autopilot_timer_tick()
++         steps = self._get_active_steps()
++         self._flush_active_step_elapsed(steps, idx)
++         self._autopilot_phase_note = ""
++         if idx < len(steps):
++             steps[idx]["status"] = "done"
++             steps[idx]["error"] = ""
++             t_str = self._format_duration(steps[idx].get("elapsed_sec", 0.0))
++             self._set_active_steps(steps)
++             self._render_autopilot_board_in_editor(focus_idx=idx, scroll_prev_green=True)
++             self.log_write(f"🟢 [АВТОПИЛОТ] ШАГ #{idx + 1} ВЫПОЛНЕН ({t_str}): {steps[idx]['title']}\n", "log_ok")
++         if self._autopilot_pending_commit:
++             c_title, c_desc, c_files = self._autopilot_pending_commit
++             self._autopilot_pending_commit = None
++             self._add_pending_push_item(c_title, c_desc, c_files)
++         self._autopilot_phase = "idle"
++         next_idx = idx + 1
++         self.after(1400, lambda ni=next_idx: self._autopilot_run_step(ni))
++     def _autopilot_fail_step(self, reason: str):
++         self._autopilot_cancel_verify_timer()
++         self._stop_autopilot_timer_tick()
++         self._autopilot_clear_pending_prompt()
++         self._autopilot_pending_commit = None
++         self._autopilot_running = False
++         self._autopilot_phase = "idle"
++         self._autopilot_phase_note = ""
++         idx = self._autopilot_step_idx
++         self._autopilot_step_idx = None
++         steps = self._get_active_steps()
++         self._flush_active_step_elapsed(steps, idx)
++         if idx is not None and 0 <= idx < len(steps):
++             steps[idx]["status"] = "error"
++             steps[idx]["error"] = reason
++             t_str = self._format_duration(steps[idx].get("elapsed_sec", 0.0))
++             self._set_active_steps(steps)
++             self._render_autopilot_board_in_editor(focus_idx=idx, scroll_prev_green=True)
++             self.log_write(f"\n🔴 [АВТОПИЛОТ ОСТАНОВЛЕН] Ошибка на шаге #{idx + 1} ({t_str}, {steps[idx]['title']}):\n   ↳ {reason}\n", "log_err")
++             self.status_var.set(f"🔴 Автопилот остановлен на шаге #{idx + 1}: {reason[:80]}")
++         else:
++             self.log_write(f"\n🔴 [АВТОПИЛОТ ОСТАНОВЛЕН] {reason}\n", "log_err")
++             self.status_var.set(f"🔴 Автопилот остановлен: {reason[:80]}")
++         self.bell()
+```
+
+```diff
+@@ Изменение #9 @@
+- self._project_steps[self._norm_proj_key(k)] = cleaned
+-                         v_mode = d.get("step_verify_mode", "Сборка + запуск")
++ self._project_steps[self._norm_proj_key(k)] = cleaned
++                         raw_pushes = d.get("project_pending_pushes", {})
++                         if isinstance(raw_pushes, dict):
++                             self._project_pending_pushes = {
++                                 self._norm_proj_key(k): [dict(it) for it in v if isinstance(it, dict) and it.get("title")]
++                                 for k, v in raw_pushes.items()
++                                 if isinstance(v, list)
++                             }
++                         raw_times = d.get("project_total_time_sec", {})
++                         if isinstance(raw_times, dict):
++                             self._project_total_time_sec = {
++                                 self._norm_proj_key(k): max(0.0, float(v))
++                                 for k, v in raw_times.items()
++                                 if isinstance(v, (int, float))
++                             }
++                         v_mode = d.get("step_verify_mode", "Сборка + запуск")
+```
+
+```diff
+@@ Изменение #10 @@
+- self._render_project_tabs()
+-         self.reload_project()
+-         self._refresh_steps_tree()
+-         self.after(120, self._restore_sashes)
++ self._render_project_tabs()
++         self.reload_project()
++         self._refresh_steps_tree()
++         self._refresh_pending_pushes_tree()
++         self.after(120, self._restore_sashes)
+```
+
+```diff
+@@ Изменение #11 @@
+- "project_git_prefs": self._project_git_prefs,
+-                 "project_steps": self._project_steps,
+-                 "step_verify_mode": self.step_verify_mode_var.get(),
++ "project_git_prefs": self._project_git_prefs,
++                 "project_steps": self._project_steps,
++                 "project_pending_pushes": self._project_pending_pushes,
++                 "project_total_time_sec": self._get_project_total_time_map(),
++                 "step_verify_mode": self.step_verify_mode_var.get(),
+```
+
+---
+
+## ⚡ Изменения от 2026-12-20 10:12:56
+**Коммит:** Исправлена кнопка «Закоммитить и запушить» в очереди пушей
+> Убрана синхронная блокировка UI в commit_and_push_accumulated, добавлены мгновенный статус кнопки/лога, защита от двойного клика, неблокирующее ожидание _git_lock с таймаутом 25с, полный перехват исключений в рабочем потоке и восстановление кнопки в любом исходе.
+**Файлы (1):** main.py | **Применено:** 4 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- def _refresh_pending_pushes_tree(self):
+-         if not hasattr(self, "push_queue_tree"):
+-             return
+-         self.push_queue_tree.delete(*self.push_queue_tree.get_children())
+-         items = self._get_active_pending_pushes()
+-         cnt = len(items)
+-         self.push_queue_title_lbl.config(
+-             text=f"📦 ПУШИ В ОЧЕРЕДИ ({cnt})",
+-             fg="#ffd166" if cnt > 0 else "#7ee787",
+-         )
+-         if hasattr(self, "push_batch_btn"):
+-             btn_txt = f"🚀 Закоммитить и запушить ({cnt})" if cnt > 0 else "🚀 Закоммитить и запушить"
+-             self.push_batch_btn.config(
+-                 text=btn_txt,
+-                 bg="#238636" if cnt > 0 else "#1f6f54",
+-             )
++ def _refresh_pending_pushes_tree(self):
++         if not hasattr(self, "push_queue_tree"):
++             return
++         self.push_queue_tree.delete(*self.push_queue_tree.get_children())
++         items = self._get_active_pending_pushes()
++         cnt = len(items)
++         self.push_queue_title_lbl.config(
++             text=f"📦 ПУШИ В ОЧЕРЕДИ ({cnt})",
++             fg="#ffd166" if cnt > 0 else "#7ee787",
++         )
++         if hasattr(self, "push_batch_btn"):
++             if getattr(self, "_push_batch_busy", False):
++                 self.push_batch_btn.config(
++                     text="⏳ Отправляю...",
++                     bg="#8c6d1f",
++                     state=tk.DISABLED,
++                 )
++             else:
++                 btn_txt = f"🚀 Закоммитить и запушить ({cnt})" if cnt > 0 else "🚀 Закоммитить и запушить"
++                 self.push_batch_btn.config(
++                     text=btn_txt,
++                     bg="#238636" if cnt > 0 else "#1f6f54",
++                     state=tk.NORMAL,
++                 )
+```
+
+```diff
+@@ Изменение #2 @@
+- def _remove_pushed_items_by_ids(self, proj_key: str, pushed_ids: set[str]):
+-         cur_list = self._project_pending_pushes.get(proj_key, [])
+-         rem = [it for it in cur_list if it.get("id") not in pushed_ids]
+-         self._project_pending_pushes[proj_key] = rem
+-         self._save_config()
+-         if self._norm_proj_key(self.active_project) == proj_key:
+-             self._refresh_pending_pushes_tree()
+-         self.log_write(f"🧹 [АККУМУЛЯТОР ПУШЕЙ] Отправлено и очищено из очереди: {len(pushed_ids)} зап.\n", "log_ok")
+-     def commit_and_push_accumulated(self, is_auto: bool = False):
+-         if not self.active_project or not os.path.isdir(self.active_project):
+-             return
+-         proj_key = self._norm_proj_key(self.active_project)
+-         items = list(self._get_active_pending_pushes())
+-         if not items:
+-             if not is_auto:
+-                 self.open_manual_commit_dialog()
+-             return
+-         info = self._get_git_repo_info(self.active_project)
+-         if not info["is_repo"]:
+-             if not is_auto and messagebox.askyesno("Git не настроен", "Эта папка ещё не является Git-репозиторием.\nОткрыть настройки GitHub / Git для подключения?"):
+-                 self.open_github_settings_dialog()
+-             return
+-         comb_title, comb_desc = self._build_accumulated_commit_message(items)
+-         pushed_ids = {it.get("id") for it in items if it.get("id")}
+-         self.last_ai_commit_title = comb_title
+-         self.last_ai_commit_desc = comb_desc
+-         self._git_commit_and_push_async(
+-             comb_title,
+-             comb_desc,
+-             is_auto=is_auto,
+-             on_success=lambda pk=proj_key, ids=pushed_ids: self._remove_pushed_items_by_ids(pk, ids),
+-         )
++ def _remove_pushed_items_by_ids(self, proj_key: str, pushed_ids: set[str], fallback_count: int = 0):
++         cur_list = self._project_pending_pushes.get(proj_key, [])
++         if pushed_ids:
++             rem = [it for it in cur_list if it.get("id") not in pushed_ids]
++         elif fallback_count > 0:
++             rem = cur_list[fallback_count:]
++         else:
++             rem = []
++         removed_cnt = len(cur_list) - len(rem)
++         self._project_pending_pushes[proj_key] = rem
++         self._save_config()
++         if self._norm_proj_key(self.active_project) == proj_key:
++             self._refresh_pending_pushes_tree()
++         self.log_write(f"🧹 [АККУМУЛЯТОР ПУШЕЙ] Отправлено и очищено из очереди: {removed_cnt} зап.\n", "log_ok")
++     def commit_and_push_accumulated(self, is_auto: bool = False):
++         try:
++             if not self.active_project or not os.path.isdir(self.active_project):
++                 self.log_write("⚠️ [АККУМУЛЯТОР ПУШЕЙ] Не выбран активный проект.\n", "log_err")
++                 self.status_var.set("⚠️ Не выбран активный проект для Push.")
++                 return
++             if getattr(self, "_push_batch_busy", False):
++                 self.status_var.set("⏳ Отправка пушей уже выполняется...")
++                 return
++             proj_key = self._norm_proj_key(self.active_project)
++             items = list(self._get_active_pending_pushes())
++             if not items:
++                 if not is_auto:
++                     self.open_manual_commit_dialog()
++                 return
++             comb_title, comb_desc = self._build_accumulated_commit_message(items)
++             pushed_ids = {it.get("id") for it in items if it.get("id")}
++             fallback_cnt = len(items)
++             self.last_ai_commit_title = comb_title
++             self.last_ai_commit_desc = comb_desc
++             self._push_batch_busy = True
++             self._refresh_pending_pushes_tree()
++             self.log_write(f"\n📦 [АККУМУЛЯТОР ПУШЕЙ] Запускаю коммит и push ({len(items)} зап.)...\n", "log_info")
++             def _on_done():
++                 self._push_batch_busy = False
++                 self._refresh_pending_pushes_tree()
++             def _on_not_repo():
++                 if not is_auto and messagebox.askyesno(
++                     "Git не настроен",
++                     "Эта папка ещё не является Git-репозиторием.\nОткрыть настройки GitHub / Git для подключения?",
++                 ):
++                     self.open_github_settings_dialog()
++             self._git_commit_and_push_async(
++                 comb_title,
++                 comb_desc,
++                 is_auto=is_auto,
++                 on_success=lambda pk=proj_key, ids=pushed_ids, fc=fallback_cnt: self._remove_pushed_items_by_ids(pk, ids, fallback_count=fc),
++                 on_done=_on_done,
++                 on_not_repo=_on_not_repo,
++             )
++         except Exception as ex:
++             self._push_batch_busy = False
++             self._refresh_pending_pushes_tree()
++             self.log_write(f"❌ [АККУМУЛЯТОР ПУШЕЙ] Ошибка запуска Push: {ex}\n", "log_err")
++             self.status_var.set(f"🔴 Ошибка Push: {str(ex)[:80]}")
++             if not is_auto:
++                 messagebox.showerror("Ошибка Commit & Push", str(ex))
+```
+
+```diff
+@@ Изменение #3 @@
+- def _get_git_repo_info(self, cwd: str | None = None) -> dict:
+-         info = {
+-             "is_repo": False,
+-             "branch": "main",
+-             "remote_url": "",
+-             "user_name": "",
+-             "user_email": "",
+-             "dirty_files": [],
+-         }
+-         work_dir = cwd or self.active_project
+-         if not work_dir or not os.path.isdir(work_dir):
+-             return info
+-         rc, out = self._run_git(["rev-parse", "--is-inside-work-tree"], cwd=work_dir, timeout=10)
+-         if rc == 0 and out.strip().lower() == "true":
+-             info["is_repo"] = True
+-             rc_b, out_b = self._run_git(["branch", "--show-current"], cwd=work_dir, timeout=10)
+-             if rc_b == 0 and out_b.strip():
+-                 info["branch"] = out_b.strip()
+-             rc_r, out_r = self._run_git(["remote", "get-url", "origin"], cwd=work_dir, timeout=10)
+-             if rc_r == 0 and out_r.strip():
+-                 info["remote_url"] = out_r.strip()
+-             rc_s, out_s = self._run_git(["status", "--porcelain"], cwd=work_dir, timeout=10)
+-             if rc_s == 0:
+-                 info["dirty_files"] = [ln for ln in out_s.splitlines() if ln.strip()]
+-         rc_n, out_n = self._run_git(["config", "user.name"], cwd=work_dir, timeout=8)
+-         if rc_n == 0 and out_n.strip():
+-             info["user_name"] = out_n.strip()
+-         rc_e, out_e = self._run_git(["config", "user.email"], cwd=work_dir, timeout=8)
+-         if rc_e == 0 and out_e.strip():
+-             info["user_email"] = out_e.strip()
+-         return info
++ def _get_git_repo_info(self, cwd: str | None = None) -> dict:
++         info = {
++             "is_repo": False,
++             "branch": "main",
++             "remote_url": "",
++             "user_name": "",
++             "user_email": "",
++             "dirty_files": [],
++         }
++         work_dir = cwd or self.active_project
++         if not work_dir or not os.path.isdir(work_dir):
++             return info
++         rc, out = self._run_git(["--no-optional-locks", "rev-parse", "--is-inside-work-tree"], cwd=work_dir, timeout=6)
++         if rc == 0 and out.strip().lower() == "true":
++             info["is_repo"] = True
++             rc_b, out_b = self._run_git(["--no-optional-locks", "branch", "--show-current"], cwd=work_dir, timeout=6)
++             if rc_b == 0 and out_b.strip():
++                 info["branch"] = out_b.strip()
++             rc_r, out_r = self._run_git(["--no-optional-locks", "remote", "get-url", "origin"], cwd=work_dir, timeout=6)
++             if rc_r == 0 and out_r.strip():
++                 info["remote_url"] = out_r.strip()
++             rc_s, out_s = self._run_git(["--no-optional-locks", "status", "--porcelain"], cwd=work_dir, timeout=8)
++             if rc_s == 0:
++                 info["dirty_files"] = [ln for ln in out_s.splitlines() if ln.strip()]
++         rc_n, out_n = self._run_git(["--no-optional-locks", "config", "user.name"], cwd=work_dir, timeout=6)
++         if rc_n == 0 and out_n.strip():
++             info["user_name"] = out_n.strip()
++         rc_e, out_e = self._run_git(["--no-optional-locks", "config", "user.email"], cwd=work_dir, timeout=6)
++         if rc_e == 0 and out_e.strip():
++             info["user_email"] = out_e.strip()
++         return info
+```
+
+```diff
+@@ Изменение #4 @@
+- def _git_commit_and_push_async(
+-         self,
+-         title: str,
+-         desc: str = "",
+-         is_auto: bool = False,
+-         create_tag: bool | None = None,
+-         custom_tag: str = "",
+-         on_success=None,
+-     ):
+-         cwd = self.active_project
+-         if not cwd or not os.path.isdir(cwd):
+-             return
+-         should_tag = self.auto_git_tags_var.get() if create_tag is None else bool(create_tag)
+-         clean_title = (title or "").strip() or f"Update ({datetime.now().strftime('%Y-%m-%d %H:%M')})"
+-         clean_desc = (desc or "").strip()
+-         prefix = "🐙 [АВТО-PUSH]" if is_auto else "🚀 [GIT PUSH]"
+-         self.log_write(f"\n{prefix} Коммит: {clean_title}\n", "log_head")
+-         if clean_desc:
+-             self.log_write(f"   Описание: {clean_desc}\n", "log_reason")
+-         self.status_var.set(f"⏳ {prefix} Выполняю git commit & push...")
+-         def worker():
+-             with self._git_lock:
+-                 rc, out = self._run_git(["rev-parse", "--is-inside-work-tree"], cwd=cwd, timeout=15)
+-                 if rc != 0 or out.strip().lower() != "true":
+-                     self.after(0, lambda: (
+-                         self.log_write(
+-                             "⚠️ [Git] Папка проекта не является Git-репозиторием! Нажмите «🐙 GitHub» для инициализации и привязки.\n",
+-                             "log_err",
+-                         ),
+-                         self.status_var.set("⚠️ [Git] Нет Git-репозитория — откройте «🐙 GitHub» для настройки."),
+-                     ))
+-                     return
+-                 existing_conflicts = self._get_conflicted_files(cwd)
+-                 if existing_conflicts:
+-                     self.after(0, lambda n=len(existing_conflicts): (
+-                         self._update_git_pull_button_ui(conflicts=n, behind=0),
+-                         self.log_write(f"⚠️ [Git] Обнаружены неразрешённые конфликты ({n} файл.) — открываю помощник решения конфликтов!\n", "log_err"),
+-                         self.open_conflict_resolver_dialog(push_after=True),
+-                     ))
+-                     return
+-                 rc_add, out_add = self._run_git(["add", "-A"], cwd=cwd, timeout=30)
+-                 if rc_add != 0:
+-                     self.after(0, lambda o=out_add: (
+-                         self.log_write(f"❌ [Git] Ошибка git add: {o.strip()}\n", "log_err"),
+-                         self.status_var.set("🔴 [Git] Ошибка git add (подробности в логе)."),
+-                     ))
+-                     return
+-                 rc_st, out_st = self._run_git(["status", "--porcelain"], cwd=cwd, timeout=15)
+-                 has_changes = bool(rc_st == 0 and out_st.strip())
+-                 if has_changes:
+-                     commit_args = self._build_git_identity_args(cwd) + ["commit", "-m", clean_title]
+-                     if clean_desc:
+-                         commit_args += ["-m", clean_desc]
+-                     rc_cm, out_cm = self._run_git(commit_args, cwd=cwd, timeout=30)
+-                     if rc_cm != 0:
+-                         self.after(0, lambda o=out_cm: (
+-                             self.log_write(f"❌ [Git] Ошибка коммита:\n{o.strip()}\n", "log_err"),
+-                             self.status_var.set("🔴 [Git] Ошибка создания коммита (см. лог)."),
+-                         ))
+-                         return
+-                     first_ln = next((l.strip() for l in out_cm.splitlines() if l.strip()), "Коммит создан")
+-                     self.after(0, lambda m=first_ln: self.log_write(f"✅ [Git] {m}\n", "log_ok"))
+-                 else:
+-                     self.after(0, lambda: self.log_write("ℹ️ [Git] Новых локальных изменений нет — проверяю отправку на GitHub...\n", "log_info"))
+-                 rc_rem, out_rem = self._run_git(["remote", "get-url", "origin"], cwd=cwd, timeout=10)
+-                 if rc_rem != 0 or not out_rem.strip():
+-                     self.after(0, lambda: (
+-                         self.log_write("⚠️ [GitHub] Коммит сохранён локально, но remote 'origin' не задан. Откройте «🐙 GitHub» и укажите URL репозитория.\n", "log_reason"),
+-                         self.status_var.set("⚠️ [Git] Коммит создан локально (укажите URL GitHub в «🐙 GitHub»)."),
+-                     ))
+-                     return
+-                 rc_br, out_br = self._run_git(["branch", "--show-current"], cwd=cwd, timeout=10)
+-                 branch = out_br.strip() if (rc_br == 0 and out_br.strip()) else "main"
+-                 # Авто-Pull перед Push (как в Fork): если на GitHub появились коммиты, подтягиваем и объединяем!
+-                 if self.auto_git_pull_var.get():
+-                     outcome, pull_conflicts, details = self._pull_inside_lock(cwd, branch, silent_auth=False, is_auto=False)
+-                     if outcome == "pulled":
+-                         self.after(0, lambda d=details: (
+-                             self.log_write(f"⬇️ [Авто-Pull] {d} — продолжаю отправку на GitHub...\n", "log_ok"),
+-                             self._update_git_pull_button_ui(conflicts=0, behind=0),
+-                             self.reload_project(),
+-                         ))
+-                     elif outcome == "conflicts":
+-                         self.after(0, lambda n=len(pull_conflicts), d=details: (
+-                             self._update_git_pull_button_ui(conflicts=n, behind=0),
+-                             self.log_write(f"⚠️ [Авто-Pull] {d} ({n} файл.) — открываю помощник решения конфликтов!\n", "log_err"),
+-                             self.status_var.set(f"⚠️ Конфликты слияния ({n} файл.) — решите их в открытом окне."),
+-                             self.open_conflict_resolver_dialog(push_after=True),
+-                         ))
+-                         return
+-                 rc_p, out_p = self._run_git(["push", "-u", "origin", branch], cwd=cwd, use_auth=True, timeout=90)
+-                 if rc_p != 0 and any(k in out_p.lower() for k in ("rejected", "non-fast-forward", "fetch first")):
+-                     # Повторная попытка через авто-pull, если удалённая ветка обновилась в последний момент
+-                     self.after(0, lambda: self.log_write("⬇️ [GitHub] Удалённая ветка обновилась — автоматически выполняю Pull и повторяю Push...\n", "log_info"))
+-                     outcome, pull_conflicts, details = self._pull_inside_lock(cwd, branch, silent_auth=False, is_auto=False)
+-                     if outcome == "pulled":
+-                         self.after(0, lambda d=details: (
+-                             self.log_write(f"✅ [Авто-Pull] {d}\n", "log_ok"),
+-                             self.reload_project(),
+-                         ))
+-                         rc_p, out_p = self._run_git(["push", "-u", "origin", branch], cwd=cwd, use_auth=True, timeout=90)
+-                     elif outcome == "conflicts":
+-                         self.after(0, lambda n=len(pull_conflicts), d=details: (
+-                             self._update_git_pull_button_ui(conflicts=n, behind=0),
+-                             self.log_write(f"⚠️ [Авто-Pull] {d} ({n} файл.) — открываю помощник решения конфликтов!\n", "log_err"),
+-                             self.status_var.set(f"⚠️ Конфликты слияния ({n} файл.) — решите их в открытом окне."),
+-                             self.open_conflict_resolver_dialog(push_after=True),
+-                         ))
+-                         return
+-                 if rc_p == 0:
+-                     tag_ok, tag_name, tag_msg = None, "", ""
+-                     if should_tag:
+-                         tag_ok, tag_name, tag_msg = self._create_and_push_tag_inside_lock(
+-                             cwd, clean_title, clean_desc, custom_tag=custom_tag
+-                         )
+-                     def _finish_push_ui(
+-                         br=branch,
+-                         t=clean_title,
+-                         t_ok=tag_ok,
+-                         t_name=tag_name,
+-                         t_msg=tag_msg,
+-                     ):
+-                         self._update_git_pull_button_ui(conflicts=0, behind=0)
+-                         self.log_write(f"🚀 [GitHub] Успешно отправлено в origin/{br}!\n", "log_ok")
+-                         if t_ok is True:
+-                             self.log_write(f"🏷️ [GitHub Tag] {t_msg}\n", "log_ok")
+-                             self.status_var.set(f"🚀 [GitHub] Push в {br} [🏷️ {t_name}]: {t[:55]}")
+-                         elif t_ok is False:
+-                             self.log_write(f"⚠️ [GitHub Tag] {t_msg}\n", "log_err")
+-                             self.status_var.set(f"🚀 [GitHub] Push в {br} (ошибка тега {t_name} — см. лог)")
+-                         else:
+-                             self.status_var.set(f"🚀 [GitHub] Push в {br}: {t[:65]}")
+-                         if on_success:
+-                             try:
+-                                 on_success()
+-                             except Exception:
+-                                 pass
+-                         if self.active_view_mode == "git":
+-                             self.refresh_git_fork_view()
+-                     self.after(0, _finish_push_ui)
+-                 else:
+-                     low_err = out_p.lower()
+-                     hint = ""
+-                     if any(k in low_err for k in ("authentication failed", "could not read username", "permission", "403", "401", "logon failed")):
+-                         hint = "💡 Нажмите «🐙 GitHub» и войдите через браузер (Email/Google) или по токену (PAT).\n"
+-                     elif "rejected" in low_err or "non-fast-forward" in low_err or "fetch first" in low_err:
+-                         hint = "💡 На GitHub есть более новые коммиты — нажмите «⬇️ Pull».\n"
+-                     self.after(0, lambda o=out_p, h=hint: (
+-                         self.log_write(f"❌ [GitHub] Ошибка push:\n{o.strip()}\n{h}", "log_err"),
+-                         self.status_var.set("🔴 [GitHub] Ошибка Push! Подробности в логе."),
+-                     ))
+-         threading.Thread(target=worker, daemon=True).start()
++ def _git_commit_and_push_async(
++         self,
++         title: str,
++         desc: str = "",
++         is_auto: bool = False,
++         create_tag: bool | None = None,
++         custom_tag: str = "",
++         on_success=None,
++         on_done=None,
++         on_not_repo=None,
++     ):
++         cwd = self.active_project
++         if not cwd or not os.path.isdir(cwd):
++             if on_done:
++                 on_done()
++             return
++         should_tag = self.auto_git_tags_var.get() if create_tag is None else bool(create_tag)
++         clean_title = (title or "").strip() or f"Update ({datetime.now().strftime('%Y-%m-%d %H:%M')})"
++         clean_desc = (desc or "").strip()
++         prefix = "🐙 [АВТО-PUSH]" if is_auto else "🚀 [GIT PUSH]"
++         self.log_write(f"\n{prefix} Коммит: {clean_title}\n", "log_head")
++         if clean_desc:
++             self.log_write(f"   Описание: {clean_desc}\n", "log_reason")
++         self.status_var.set(f"⏳ {prefix} Выполняю git commit & push...")
++         def worker():
++             acquired = False
++             try:
++                 acquired = self._git_lock.acquire(blocking=False)
++                 if not acquired:
++                     self.after(0, lambda: self.log_write(
++                         "⏳ [Git] Ожидаю завершения предыдущей Git-операции (auto-pull/fetch)...\n",
++                         "log_info",
++                     ))
++                     acquired = self._git_lock.acquire(timeout=25)
++                     if not acquired:
++                         self.after(0, lambda: (
++                             self.log_write(
++                                 "❌ [Git] Git занят другой операцией больше 25 сек. Повторите нажатие.\n",
++                                 "log_err",
++                             ),
++                             self.status_var.set("🔴 [Git] Git занят другой операцией — повторите попытку."),
++                         ))
++                         return
++                 rc, out = self._run_git(["rev-parse", "--is-inside-work-tree"], cwd=cwd, timeout=15)
++                 if rc != 0 or out.strip().lower() != "true":
++                     def _no_repo():
++                         self.log_write(
++                             "⚠️ [Git] Папка проекта не является Git-репозиторием! Нажмите «🐙 GitHub» для инициализации и привязки.\n",
++                             "log_err",
++                         )
++                         self.status_var.set("⚠️ [Git] Нет Git-репозитория — откройте «🐙 GitHub» для настройки.")
++                         if on_not_repo:
++                             on_not_repo()
++                     self.after(0, _no_repo)
++                     return
++                 existing_conflicts = self._get_conflicted_files(cwd)
++                 if existing_conflicts:
++                     self.after(0, lambda n=len(existing_conflicts): (
++                         self._update_git_pull_button_ui(conflicts=n, behind=0),
++                         self.log_write(f"⚠️ [Git] Обнаружены неразрешённые конфликты ({n} файл.) — открываю помощник решения конфликтов!\n", "log_err"),
++                         self.open_conflict_resolver_dialog(push_after=True),
++                     ))
++                     return
++                 rc_add, out_add = self._run_git(["add", "-A"], cwd=cwd, timeout=30)
++                 if rc_add != 0:
++                     self.after(0, lambda o=out_add: (
++                         self.log_write(f"❌ [Git] Ошибка git add: {o.strip()}\n", "log_err"),
++                         self.status_var.set("🔴 [Git] Ошибка git add (подробности в логе)."),
++                     ))
++                     return
++                 rc_st, out_st = self._run_git(["status", "--porcelain"], cwd=cwd, timeout=15)
++                 has_changes = bool(rc_st == 0 and out_st.strip())
++                 if has_changes:
++                     commit_args = self._build_git_identity_args(cwd) + ["commit", "-m", clean_title]
++                     if clean_desc:
++                         commit_args += ["-m", clean_desc]
++                     rc_cm, out_cm = self._run_git(commit_args, cwd=cwd, timeout=30)
++                     if rc_cm != 0:
++                         self.after(0, lambda o=out_cm: (
++                             self.log_write(f"❌ [Git] Ошибка коммита:\n{o.strip()}\n", "log_err"),
++                             self.status_var.set("🔴 [Git] Ошибка создания коммита (см. лог)."),
++                         ))
++                         return
++                     first_ln = next((l.strip() for l in out_cm.splitlines() if l.strip()), "Коммит создан")
++                     self.after(0, lambda m=first_ln: self.log_write(f"✅ [Git] {m}\n", "log_ok"))
++                 else:
++                     self.after(0, lambda: self.log_write("ℹ️ [Git] Новых локальных изменений нет — проверяю отправку на GitHub...\n", "log_info"))
++                 rc_rem, out_rem = self._run_git(["remote", "get-url", "origin"], cwd=cwd, timeout=10)
++                 if rc_rem != 0 or not out_rem.strip():
++                     self.after(0, lambda: (
++                         self.log_write("⚠️ [GitHub] Коммит сохранён локально, но remote 'origin' не задан. Откройте «🐙 GitHub» и укажите URL репозитория.\n", "log_reason"),
++                         self.status_var.set("⚠️ [Git] Коммит создан локально (укажите URL GitHub в «🐙 GitHub»)."),
++                     ))
++                     return
++                 rc_br, out_br = self._run_git(["branch", "--show-current"], cwd=cwd, timeout=10)
++                 branch = out_br.strip() if (rc_br == 0 and out_br.strip()) else "main"
++                 # Авто-Pull перед Push (как в Fork): если на GitHub появились коммиты, подтягиваем и объединяем!
++                 if self.auto_git_pull_var.get():
++                     outcome, pull_conflicts, details = self._pull_inside_lock(cwd, branch, silent_auth=False, is_auto=False)
++                     if outcome == "pulled":
++                         self.after(0, lambda d=details: (
++                             self.log_write(f"⬇️ [Авто-Pull] {d} — продолжаю отправку на GitHub...\n", "log_ok"),
++                             self._update_git_pull_button_ui(conflicts=0, behind=0),
++                             self.reload_project(),
++                         ))
++                     elif outcome == "conflicts":
++                         self.after(0, lambda n=len(pull_conflicts), d=details: (
++                             self._update_git_pull_button_ui(conflicts=n, behind=0),
++                             self.log_write(f"⚠️ [Авто-Pull] {d} ({n} файл.) — открываю помощник решения конфликтов!\n", "log_err"),
++                             self.status_var.set(f"⚠️ Конфликты слияния ({n} файл.) — решите их в открытом окне."),
++                             self.open_conflict_resolver_dialog(push_after=True),
++                         ))
++                         return
++                 self.after(0, lambda br=branch: self.log_write(f"⏳ [GitHub] Отправляю в origin/{br}...\n", "log_info"))
++                 rc_p, out_p = self._run_git(["push", "-u", "origin", branch], cwd=cwd, use_auth=True, timeout=90)
++                 if rc_p != 0 and any(k in out_p.lower() for k in ("rejected", "non-fast-forward", "fetch first")):
++                     self.after(0, lambda: self.log_write("⬇️ [GitHub] Удалённая ветка обновилась — автоматически выполняю Pull и повторяю Push...\n", "log_info"))
++                     outcome, pull_conflicts, details = self._pull_inside_lock(cwd, branch, silent_auth=False, is_auto=False)
++                     if outcome == "pulled":
++                         self.after(0, lambda d=details: (
++                             self.log_write(f"✅ [Авто-Pull] {d}\n", "log_ok"),
++                             self.reload_project(),
++                         ))
++                         rc_p, out_p = self._run_git(["push", "-u", "origin", branch], cwd=cwd, use_auth=True, timeout=90)
++                     elif outcome == "conflicts":
++                         self.after(0, lambda n=len(pull_conflicts), d=details: (
++                             self._update_git_pull_button_ui(conflicts=n, behind=0),
++                             self.log_write(f"⚠️ [Авто-Pull] {d} ({n} файл.) — открываю помощник решения конфликтов!\n", "log_err"),
++                             self.status_var.set(f"⚠️ Конфликты слияния ({n} файл.) — решите их в открытом окне."),
++                             self.open_conflict_resolver_dialog(push_after=True),
++                         ))
++                         return
++                 if rc_p == 0:
++                     tag_ok, tag_name, tag_msg = None, "", ""
++                     if should_tag:
++                         self.after(0, lambda: self.log_write("🏷️ [GitHub Tag] Создаю и отправляю тег...\n", "log_info"))
++                         tag_ok, tag_name, tag_msg = self._create_and_push_tag_inside_lock(
++                             cwd, clean_title, clean_desc, custom_tag=custom_tag
++                         )
++                     def _finish_push_ui(
++                         br=branch,
++                         t=clean_title,
++                         t_ok=tag_ok,
++                         t_name=tag_name,
++                         t_msg=tag_msg,
++                     ):
++                         self._update_git_pull_button_ui(conflicts=0, behind=0)
++                         self.log_write(f"🚀 [GitHub] Успешно отправлено в origin/{br}!\n", "log_ok")
++                         if t_ok is True:
++                             self.log_write(f"🏷️ [GitHub Tag] {t_msg}\n", "log_ok")
++                             self.status_var.set(f"🚀 [GitHub] Push в {br} [🏷️ {t_name}]: {t[:55]}")
++                         elif t_ok is False:
++                             self.log_write(f"⚠️ [GitHub Tag] {t_msg}\n", "log_err")
++                             self.status_var.set(f"🚀 [GitHub] Push в {br} (ошибка тега {t_name} — см. лог)")
++                         else:
++                             self.status_var.set(f"🚀 [GitHub] Push в {br}: {t[:65]}")
++                         if on_success:
++                             try:
++                                 on_success()
++                             except Exception as cb_ex:
++                                 self.log_write(f"⚠️ [АККУМУЛЯТОР ПУШЕЙ] Ошибка очистки очереди: {cb_ex}\n", "log_err")
++                         if self.active_view_mode == "git":
++                             self.refresh_git_fork_view()
++                     self.after(0, _finish_push_ui)
++                 else:
++                     low_err = out_p.lower()
++                     hint = ""
++                     if any(k in low_err for k in ("authentication failed", "could not read username", "permission", "403", "401", "logon failed")):
++                         hint = "💡 Нажмите «🐙 GitHub» и войдите через браузер (Email/Google) или по токену (PAT).\n"
++                     elif "rejected" in low_err or "non-fast-forward" in low_err or "fetch first" in low_err:
++                         hint = "💡 На GitHub есть более новые коммиты — нажмите «⬇️ Pull».\n"
++                     self.after(0, lambda o=out_p, h=hint: (
++                         self.log_write(f"❌ [GitHub] Ошибка push:\n{o.strip()}\n{h}", "log_err"),
++                         self.status_var.set("🔴 [GitHub] Ошибка Push! Подробности в логе."),
++                     ))
++             except Exception as ex:
++                 err_s = str(ex)
++                 self.after(0, lambda m=err_s: (
++                     self.log_write(f"❌ [Git] Неожиданная ошибка при Push: {m}\n", "log_err"),
++                     self.status_var.set(f"🔴 [Git] Ошибка Push: {m[:80]}"),
++                 ))
++             finally:
++                 if acquired:
++                     self._git_lock.release()
++                 if on_done:
++                     self.after(0, on_done)
++         threading.Thread(target=worker, daemon=True).start()
+```
+
+---
+
 ## ⚡ Изменения от 2026-12-20 10:07:07
 **Коммит:** Шаг 6: Удалить тестовые поля _acc_test_1..5
 > Удалены все тестовые поля self._acc_test_1, self._acc_test_2, self._acc_test_3, self._acc_test_4 и self._acc_test_5 из AIBridgeApp.__init__.

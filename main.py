@@ -1731,34 +1731,196 @@ class AIBridgeApp(tk.Tk):
         self._refresh_steps_tree()
         self._save_config()
 
-    def _refresh_steps_tree(self):
-        if not hasattr(self, "steps_tree"):
-            return
-        sel_idx = self._get_selected_step_index()
-        self.steps_tree.delete(*self.steps_tree.get_children())
-        steps = self._get_active_steps()
-        done_cnt = sum(1 for s in steps if s.get("status") == "done")
-        err_cnt = sum(1 for s in steps if s.get("status") == "error")
-        run_tag = " ⚡" if self._autopilot_running else ""
-        err_part = f" | 🔴{err_cnt}" if err_cnt else ""
-        self.steps_title_lbl.config(text=f"🤖 АВТО-ШАГИ ({done_cnt}/{len(steps)}{err_part}){run_tag}")
+    def _format_duration(self, seconds: float) -> str:
+        total = max(0, int(round(seconds or 0.0)))
+        h, rem = divmod(total, 3600)
+        m, s = divmod(rem, 60)
+        if h > 0:
+            return f"{h}ч {m:02d}м {s:02d}с"
+        if m > 0:
+            return f"{m}м {s:02d}с"
+        return f"{s}с"
 
+    def _get_project_total_time_map(self) -> dict[str, float]:
+        t_map = getattr(self, "_project_total_time_sec", None)
+        if not isinstance(t_map, dict):
+            t_map = {}
+            self._project_total_time_sec = t_map
+        return t_map
+
+    def _get_step_elapsed_sec(self, step: dict) -> float:
+        base = float(step.get("elapsed_sec") or 0.0)
+        if step.get("status") == "running":
+            started = getattr(self, "_autopilot_step_started_at", None)
+            if started:
+                return base + max(0.0, time.time() - started)
+        return base
+
+    def _get_steps_total_sec(self, steps: list[dict] | None = None) -> float:
+        src = steps if steps is not None else self._get_active_steps()
+        return sum(self._get_step_elapsed_sec(s) for s in src)
+
+    def _get_project_total_sec(self, proj_path: str | None = None) -> float:
+        target = proj_path if proj_path is not None else self.active_project
+        key = self._norm_proj_key(target)
+        base = float(self._get_project_total_time_map().get(key, 0.0)) if key else 0.0
+        if (
+            key
+            and key == self._norm_proj_key(self.active_project)
+            and self._autopilot_running
+            and getattr(self, "_autopilot_step_started_at", None)
+        ):
+            base += max(0.0, time.time() - self._autopilot_step_started_at)
+        return base
+
+    def _flush_active_step_elapsed(self, steps: list[dict] | None, idx: int | None) -> float:
+        started = getattr(self, "_autopilot_step_started_at", None)
+        self._autopilot_step_started_at = None
+        if not started:
+            return 0.0
+        delta = max(0.0, time.time() - started)
+        if steps is not None and idx is not None and 0 <= idx < len(steps):
+            steps[idx]["elapsed_sec"] = round(float(steps[idx].get("elapsed_sec") or 0.0) + delta, 2)
+        proj_key = self._norm_proj_key(self.active_project)
+        if proj_key:
+            t_map = self._get_project_total_time_map()
+            t_map[proj_key] = round(float(t_map.get(proj_key, 0.0)) + delta, 2)
+        return delta
+
+    def _format_step_tree_label(self, idx: int, st: dict) -> tuple[str, str]:
         icon_map = {
             "pending": ("⬜", "step_pending"),
             "running": ("🟡", "step_running"),
             "done": ("🟢", "step_done"),
             "error": ("🔴", "step_error"),
         }
+        st_code = st.get("status", "pending")
+        ico, tag = icon_map.get(st_code, ("⬜", "step_pending"))
+        el_s = self._get_step_elapsed_sec(st)
+        time_prefix = f"[⏱ {self._format_duration(el_s)}] " if (el_s > 0 or st_code in ("running", "done", "error")) else ""
+        extra = []
+        if st.get("methods"):
+            extra.append(f"🔧{len(st['methods'])}")
+        if st.get("files"):
+            extra.append(f"📄{len(st['files'])}")
+        suf = f" [{' '.join(extra)}]" if extra else ""
+        return f"{ico} {idx + 1}. {time_prefix}{st.get('title', '')}{suf}", tag
+
+    def _update_step_time_headers(self, steps: list[dict] | None = None):
+        if not hasattr(self, "steps_title_lbl"):
+            return
+        src = steps if steps is not None else self._get_active_steps()
+        done_cnt = sum(1 for s in src if s.get("status") == "done")
+        err_cnt = sum(1 for s in src if s.get("status") == "error")
+        steps_t_str = self._format_duration(self._get_steps_total_sec(src))
+        proj_t_str = self._format_duration(self._get_project_total_sec(self.active_project))
+        run_tag = " ⚡" if self._autopilot_running else ""
+        err_part = f" | 🔴{err_cnt}" if err_cnt else ""
+        self.steps_title_lbl.config(text=f"🤖 АВТО-ШАГИ ({done_cnt}/{len(src)}{err_part}) • {steps_t_str}{run_tag}")
+        if hasattr(self, "project_time_lbl"):
+            self.project_time_lbl.config(text=f"⏱ Проект: {proj_t_str}  |  Шаги: {steps_t_str}")
+
+    def _start_autopilot_timer_tick(self):
+        if getattr(self, "_autopilot_timer_id", None) is not None:
+            return
+        self._autopilot_timer_id = self.after(1000, self._autopilot_timer_tick)
+
+    def _stop_autopilot_timer_tick(self):
+        tid = getattr(self, "_autopilot_timer_id", None)
+        if tid is not None:
+            try:
+                self.after_cancel(tid)
+            except Exception:
+                pass
+            self._autopilot_timer_id = None
+
+    def _autopilot_timer_tick(self):
+        self._autopilot_timer_id = None
+        if not self._autopilot_running:
+            return
+        try:
+            self._update_step_time_displays_live()
+        except Exception:
+            pass
+        if self._autopilot_running:
+            self._autopilot_timer_id = self.after(1000, self._autopilot_timer_tick)
+
+    def _update_step_time_displays_live(self):
+        steps = self._get_active_steps()
+        self._update_step_time_headers(steps)
+        if hasattr(self, "steps_tree"):
+            for iid in self.steps_tree.get_children():
+                vals = self.steps_tree.item(iid, "values")
+                if not vals:
+                    continue
+                try:
+                    idx = int(vals[0])
+                except Exception:
+                    continue
+                if 0 <= idx < len(steps):
+                    new_lbl, _ = self._format_step_tree_label(idx, steps[idx])
+                    if self.steps_tree.item(iid, "text") != new_lbl:
+                        self.steps_tree.item(iid, text=new_lbl)
+        if (
+            self.active_view_mode == "code"
+            and hasattr(self, "view_mode_lbl")
+            and self.view_mode_lbl.cget("text").startswith("🤖 Авто-шаги")
+        ):
+            done_cnt = sum(1 for s in steps if s.get("status") == "done")
+            err_cnt = sum(1 for s in steps if s.get("status") == "error")
+            run_idx = next((i for i, s in enumerate(steps) if s.get("status") == "running"), None)
+            err_idx = next((i for i, s in enumerate(steps) if s.get("status") == "error"), None)
+            steps_t_str = self._format_duration(self._get_steps_total_sec(steps))
+            proj_t_str = self._format_duration(self._get_project_total_sec(self.active_project))
+
+            if run_idx is not None:
+                state_lbl = f"🟡 Выполняется шаг #{run_idx + 1}"
+            elif err_idx is not None:
+                state_lbl = f"🔴 Остановлен на шаге #{err_idx + 1}"
+            elif steps and done_cnt == len(steps):
+                state_lbl = "🟢 Все шаги выполнены!"
+            else:
+                state_lbl = "⏸ Ожидание запуска"
+
+            self.view_mode_lbl.config(
+                text=f"🤖 Авто-шаги ({done_cnt}/{len(steps)}) • ⏱ {steps_t_str} — {state_lbl}"
+            )
+
+            first_line = self.editor.get("1.0", "1.end")
+            hdr_lines = getattr(self, "_board_step_hdr_lines", None) or {}
+            if (
+                first_line.startswith("=== 🤖 АВТО-ШАГИ")
+                and getattr(self, "_board_rendered_steps_count", -1) == len(steps)
+            ):
+                err_part = f" | 🔴 ошибок: {err_cnt}" if err_cnt else ""
+                new_top = f"=== 🤖 АВТО-ШАГИ ({done_cnt}/{len(steps)} выполнено{err_part}) • ⏱ Шаги: {steps_t_str} | Проект: {proj_t_str} — {state_lbl} ==="
+                if first_line != new_top:
+                    self.editor.delete("1.0", "1.end")
+                    self.editor.insert("1.0", new_top, "header")
+
+                if run_idx is not None and run_idx in hdr_lines:
+                    ln = hdr_lines[run_idx]
+                    cur_ln_txt = self.editor.get(f"{ln}.0", f"{ln}.end")
+                    if cur_ln_txt.startswith(f"  ШАГ {run_idx + 1} из {len(steps)} "):
+                        el_s = self._get_step_elapsed_sec(steps[run_idx])
+                        new_hdr = f"  ШАГ {run_idx + 1} из {len(steps)}   —   🟡 В ПРОЦЕССЕ   •   ⏱ {self._format_duration(el_s)}  "
+                        if cur_ln_txt != new_hdr:
+                            self.editor.delete(f"{ln}.0", f"{ln}.end")
+                            self.editor.insert(f"{ln}.0", new_hdr, "step_ed_run_hdr")
+            else:
+                self._render_autopilot_board_in_editor(preserve_scroll=True)
+
+    def _refresh_steps_tree(self):
+        if not hasattr(self, "steps_tree"):
+            return
+        sel_idx = self._get_selected_step_index()
+        self.steps_tree.delete(*self.steps_tree.get_children())
+        steps = self._get_active_steps()
+        self._update_step_time_headers(steps)
+
         iids = []
         for idx, st in enumerate(steps):
-            ico, tag = icon_map.get(st.get("status", "pending"), ("⬜", "step_pending"))
-            extra = []
-            if st.get("methods"):
-                extra.append(f"🔧{len(st['methods'])}")
-            if st.get("files"):
-                extra.append(f"📄{len(st['files'])}")
-            suf = f" [{' '.join(extra)}]" if extra else ""
-            lbl = f"{ico} {idx + 1}. {st.get('title', '')}{suf}"
+            lbl, tag = self._format_step_tree_label(idx, st)
             iid = self.steps_tree.insert("", tk.END, text=lbl, values=(idx,), tags=(tag,))
             iids.append(iid)
 
@@ -1921,17 +2083,31 @@ class AIBridgeApp(tk.Tk):
         tk.Button(row, text="📋 Только скопировать", bg="#0e639c", fg="white", activebackground="#1479bd", command=copy_only, **bs_d).pack(side=tk.LEFT, padx=8)
         tk.Button(row, text="Отмена", bg="#333337", fg="#cccccc", command=win.destroy, **bs_d).pack(side=tk.RIGHT)
 
-    def _render_autopilot_board_in_editor(self, focus_idx: int | None = None, scroll_prev_green: bool = True):
+    def _render_autopilot_board_in_editor(
+        self,
+        focus_idx: int | None = None,
+        scroll_prev_green: bool = True,
+        preserve_scroll: bool = False,
+    ):
         """Отображает ВСЕ авто-шаги и их актуальные статусы в центральном окне с автопрокруткой (1 зелёный + текущий жёлтый)."""
         steps = self._get_active_steps()
         self.current_file = None
         self.sticky_target_line = None
         self.sticky_var.set("")
 
+        prev_y = None
+        if preserve_scroll:
+            try:
+                prev_y = self.editor.yview()[0]
+            except Exception:
+                prev_y = None
+
         done_cnt = sum(1 for s in steps if s.get("status") == "done")
         err_cnt = sum(1 for s in steps if s.get("status") == "error")
         run_idx = next((i for i, s in enumerate(steps) if s.get("status") == "running"), None)
         err_idx = next((i for i, s in enumerate(steps) if s.get("status") == "error"), None)
+        steps_t_str = self._format_duration(self._get_steps_total_sec(steps))
+        proj_t_str = self._format_duration(self._get_project_total_sec(self.active_project))
 
         if focus_idx is None:
             if run_idx is not None:
@@ -1952,13 +2128,15 @@ class AIBridgeApp(tk.Tk):
         else:
             state_lbl = "⏸ Ожидание запуска"
 
-        self.view_mode_lbl.config(text=f"🤖 Авто-шаги ({done_cnt}/{len(steps)}) — {state_lbl}")
+        self.view_mode_lbl.config(
+            text=f"🤖 Авто-шаги ({done_cnt}/{len(steps)}) • ⏱ {steps_t_str} — {state_lbl}"
+        )
 
         self.editor.delete("1.0", tk.END)
         err_part = f" | 🔴 ошибок: {err_cnt}" if err_cnt else ""
         self.editor.insert(
             tk.END,
-            f"=== 🤖 АВТО-ШАГИ ({done_cnt}/{len(steps)} выполнено{err_part}) — {state_lbl} ===\n\n",
+            f"=== 🤖 АВТО-ШАГИ ({done_cnt}/{len(steps)} выполнено{err_part}) • ⏱ Шаги: {steps_t_str} | Проект: {proj_t_str} — {state_lbl} ===\n\n",
             "header",
         )
 
@@ -1977,9 +2155,11 @@ class AIBridgeApp(tk.Tk):
         for i, st in enumerate(steps):
             st_code = st.get("status", "pending")
             badge_txt, hdr_tag, body_tag = status_meta.get(st_code, status_meta["pending"])
+            el_s = self._get_step_elapsed_sec(st)
+            t_badge = f"   •   ⏱ {self._format_duration(el_s)}" if (el_s > 0 or st_code in ("running", "done", "error")) else ""
             step_start_lines[i] = int(self.editor.index("end-1c").split(".")[0])
 
-            self.editor.insert(tk.END, f"  ШАГ {i + 1} из {len(steps)}   —   {badge_txt}  \n", hdr_tag)
+            self.editor.insert(tk.END, f"  ШАГ {i + 1} из {len(steps)}   —   {badge_txt}{t_badge}  \n", hdr_tag)
             self.editor.insert(tk.END, f"  Задача: {st.get('title', '')}\n", body_tag)
 
             if st_code == "running" and self._autopilot_phase_note:
@@ -2003,7 +2183,13 @@ class AIBridgeApp(tk.Tk):
         if len(steps) > 1:
             self.editor.insert(tk.END, "\n" * 18)
 
+        self._board_step_hdr_lines = dict(step_start_lines)
+        self._board_rendered_steps_count = len(steps)
+
         self.editor.update_idletasks()
+        if preserve_scroll and prev_y is not None:
+            self.editor.yview_moveto(prev_y)
+            return
         if 0 <= focus_idx < len(steps):
             anchor_idx = focus_idx
             if scroll_prev_green and focus_idx > 0:
@@ -2106,6 +2292,8 @@ class AIBridgeApp(tk.Tk):
         steps[idx]["status"] = new_status
         if new_status != "error":
             steps[idx]["error"] = ""
+        if new_status == "pending":
+            steps[idx]["elapsed_sec"] = 0.0
         self._set_active_steps(steps)
         self._on_step_select()
 
@@ -2213,11 +2401,19 @@ class AIBridgeApp(tk.Tk):
             fg="#ffd166" if cnt > 0 else "#7ee787",
         )
         if hasattr(self, "push_batch_btn"):
-            btn_txt = f"🚀 Закоммитить и запушить ({cnt})" if cnt > 0 else "🚀 Закоммитить и запушить"
-            self.push_batch_btn.config(
-                text=btn_txt,
-                bg="#238636" if cnt > 0 else "#1f6f54",
-            )
+            if getattr(self, "_push_batch_busy", False):
+                self.push_batch_btn.config(
+                    text="⏳ Отправляю...",
+                    bg="#8c6d1f",
+                    state=tk.DISABLED,
+                )
+            else:
+                btn_txt = f"🚀 Закоммитить и запушить ({cnt})" if cnt > 0 else "🚀 Закоммитить и запушить"
+                self.push_batch_btn.config(
+                    text=btn_txt,
+                    bg="#238636" if cnt > 0 else "#1f6f54",
+                    state=tk.NORMAL,
+                )
         for idx, it in enumerate(items):
             tm = it.get("time", "")
             tm_s = f"[{tm}] " if tm else ""
@@ -2361,42 +2557,74 @@ class AIBridgeApp(tk.Tk):
         if messagebox.askyesno("Очистить очередь пушей", f"Удалить все накопленные записи ({len(items)} шт.) без отправки на GitHub?"):
             self._set_active_pending_pushes([])
 
-    def _remove_pushed_items_by_ids(self, proj_key: str, pushed_ids: set[str]):
+    def _remove_pushed_items_by_ids(self, proj_key: str, pushed_ids: set[str], fallback_count: int = 0):
         cur_list = self._project_pending_pushes.get(proj_key, [])
-        rem = [it for it in cur_list if it.get("id") not in pushed_ids]
+        if pushed_ids:
+            rem = [it for it in cur_list if it.get("id") not in pushed_ids]
+        elif fallback_count > 0:
+            rem = cur_list[fallback_count:]
+        else:
+            rem = []
+        removed_cnt = len(cur_list) - len(rem)
         self._project_pending_pushes[proj_key] = rem
         self._save_config()
         if self._norm_proj_key(self.active_project) == proj_key:
             self._refresh_pending_pushes_tree()
-        self.log_write(f"🧹 [АККУМУЛЯТОР ПУШЕЙ] Отправлено и очищено из очереди: {len(pushed_ids)} зап.\n", "log_ok")
+        self.log_write(f"🧹 [АККУМУЛЯТОР ПУШЕЙ] Отправлено и очищено из очереди: {removed_cnt} зап.\n", "log_ok")
 
     def commit_and_push_accumulated(self, is_auto: bool = False):
-        if not self.active_project or not os.path.isdir(self.active_project):
-            return
-        proj_key = self._norm_proj_key(self.active_project)
-        items = list(self._get_active_pending_pushes())
-        if not items:
+        try:
+            if not self.active_project or not os.path.isdir(self.active_project):
+                self.log_write("⚠️ [АККУМУЛЯТОР ПУШЕЙ] Не выбран активный проект.\n", "log_err")
+                self.status_var.set("⚠️ Не выбран активный проект для Push.")
+                return
+            if getattr(self, "_push_batch_busy", False):
+                self.status_var.set("⏳ Отправка пушей уже выполняется...")
+                return
+
+            proj_key = self._norm_proj_key(self.active_project)
+            items = list(self._get_active_pending_pushes())
+            if not items:
+                if not is_auto:
+                    self.open_manual_commit_dialog()
+                return
+
+            comb_title, comb_desc = self._build_accumulated_commit_message(items)
+            pushed_ids = {it.get("id") for it in items if it.get("id")}
+            fallback_cnt = len(items)
+            self.last_ai_commit_title = comb_title
+            self.last_ai_commit_desc = comb_desc
+
+            self._push_batch_busy = True
+            self._refresh_pending_pushes_tree()
+            self.log_write(f"\n📦 [АККУМУЛЯТОР ПУШЕЙ] Запускаю коммит и push ({len(items)} зап.)...\n", "log_info")
+
+            def _on_done():
+                self._push_batch_busy = False
+                self._refresh_pending_pushes_tree()
+
+            def _on_not_repo():
+                if not is_auto and messagebox.askyesno(
+                    "Git не настроен",
+                    "Эта папка ещё не является Git-репозиторием.\nОткрыть настройки GitHub / Git для подключения?",
+                ):
+                    self.open_github_settings_dialog()
+
+            self._git_commit_and_push_async(
+                comb_title,
+                comb_desc,
+                is_auto=is_auto,
+                on_success=lambda pk=proj_key, ids=pushed_ids, fc=fallback_cnt: self._remove_pushed_items_by_ids(pk, ids, fallback_count=fc),
+                on_done=_on_done,
+                on_not_repo=_on_not_repo,
+            )
+        except Exception as ex:
+            self._push_batch_busy = False
+            self._refresh_pending_pushes_tree()
+            self.log_write(f"❌ [АККУМУЛЯТОР ПУШЕЙ] Ошибка запуска Push: {ex}\n", "log_err")
+            self.status_var.set(f"🔴 Ошибка Push: {str(ex)[:80]}")
             if not is_auto:
-                self.open_manual_commit_dialog()
-            return
-
-        info = self._get_git_repo_info(self.active_project)
-        if not info["is_repo"]:
-            if not is_auto and messagebox.askyesno("Git не настроен", "Эта папка ещё не является Git-репозиторием.\nОткрыть настройки GitHub / Git для подключения?"):
-                self.open_github_settings_dialog()
-            return
-
-        comb_title, comb_desc = self._build_accumulated_commit_message(items)
-        pushed_ids = {it.get("id") for it in items if it.get("id")}
-        self.last_ai_commit_title = comb_title
-        self.last_ai_commit_desc = comb_desc
-
-        self._git_commit_and_push_async(
-            comb_title,
-            comb_desc,
-            is_auto=is_auto,
-            on_success=lambda pk=proj_key, ids=pushed_ids: self._remove_pushed_items_by_ids(pk, ids),
-        )
+                messagebox.showerror("Ошибка Commit & Push", str(ex))
 
     def _autopilot_enqueue_prompt(self, prompt_text: str, expect_reply: bool = True):
         with self._autopilot_prompt_lock:
@@ -2433,6 +2661,7 @@ class AIBridgeApp(tk.Tk):
                     for s in steps:
                         s["status"] = "pending"
                         s["error"] = ""
+                        s["elapsed_sec"] = 0.0
                     self._set_active_steps(steps)
                     target_idx = 0
                 else:
@@ -2464,6 +2693,7 @@ class AIBridgeApp(tk.Tk):
         self._autopilot_phase_note = ""
         self._autopilot_pending_commit = None
         self._autopilot_cancel_verify_timer()
+        self._stop_autopilot_timer_tick()
         self._autopilot_clear_pending_prompt()
 
         if self._autopilot_stop_by_verify or was_running:
@@ -2473,6 +2703,8 @@ class AIBridgeApp(tk.Tk):
 
         steps = self._get_active_steps()
         changed = False
+        if self._flush_active_step_elapsed(steps, stopped_idx) > 0:
+            changed = True
         for s in steps:
             if s.get("status") == "running":
                 s["status"] = "pending"
@@ -2496,6 +2728,8 @@ class AIBridgeApp(tk.Tk):
             idx += 1
 
         if idx >= len(steps):
+            self._stop_autopilot_timer_tick()
+            self._autopilot_step_started_at = None
             self._autopilot_running = False
             self._autopilot_phase = "idle"
             self._autopilot_phase_note = ""
@@ -2514,11 +2748,13 @@ class AIBridgeApp(tk.Tk):
         step["status"] = "running"
         step["error"] = ""
         self._autopilot_step_idx = idx
+        self._autopilot_step_started_at = time.time()
         self._autopilot_need_rounds = 0
         self._autopilot_pending_commit = None
         self._autopilot_phase_note = "📦 Подготовка контекста и отправка промпта в Google AI Studio..."
         self._set_active_steps(steps)
         self._render_autopilot_board_in_editor(focus_idx=idx, scroll_prev_green=True)
+        self._start_autopilot_timer_tick()
 
         now_t = datetime.now().strftime("%H:%M:%S")
         self.log_write(f"\n{'═' * 70}\n🕒 [{now_t}] 🟡 [АВТОПИЛОТ] ЗАПУСК ШАГА #{idx + 1}/{len(steps)}: {step['title']}\n", "log_head")
@@ -2845,14 +3081,17 @@ class AIBridgeApp(tk.Tk):
         if not self._autopilot_running or self._autopilot_step_idx is None:
             return
         idx = self._autopilot_step_idx
+        self._stop_autopilot_timer_tick()
         steps = self._get_active_steps()
+        self._flush_active_step_elapsed(steps, idx)
         self._autopilot_phase_note = ""
         if idx < len(steps):
             steps[idx]["status"] = "done"
             steps[idx]["error"] = ""
+            t_str = self._format_duration(steps[idx].get("elapsed_sec", 0.0))
             self._set_active_steps(steps)
             self._render_autopilot_board_in_editor(focus_idx=idx, scroll_prev_green=True)
-            self.log_write(f"🟢 [АВТОПИЛОТ] ШАГ #{idx + 1} ВЫПОЛНЕН: {steps[idx]['title']}\n", "log_ok")
+            self.log_write(f"🟢 [АВТОПИЛОТ] ШАГ #{idx + 1} ВЫПОЛНЕН ({t_str}): {steps[idx]['title']}\n", "log_ok")
 
         if self._autopilot_pending_commit:
             c_title, c_desc, c_files = self._autopilot_pending_commit
@@ -2865,6 +3104,7 @@ class AIBridgeApp(tk.Tk):
 
     def _autopilot_fail_step(self, reason: str):
         self._autopilot_cancel_verify_timer()
+        self._stop_autopilot_timer_tick()
         self._autopilot_clear_pending_prompt()
         self._autopilot_pending_commit = None
         self._autopilot_running = False
@@ -2874,12 +3114,14 @@ class AIBridgeApp(tk.Tk):
         idx = self._autopilot_step_idx
         self._autopilot_step_idx = None
         steps = self._get_active_steps()
+        self._flush_active_step_elapsed(steps, idx)
         if idx is not None and 0 <= idx < len(steps):
             steps[idx]["status"] = "error"
             steps[idx]["error"] = reason
+            t_str = self._format_duration(steps[idx].get("elapsed_sec", 0.0))
             self._set_active_steps(steps)
             self._render_autopilot_board_in_editor(focus_idx=idx, scroll_prev_green=True)
-            self.log_write(f"\n🔴 [АВТОПИЛОТ ОСТАНОВЛЕН] Ошибка на шаге #{idx + 1} ({steps[idx]['title']}):\n   ↳ {reason}\n", "log_err")
+            self.log_write(f"\n🔴 [АВТОПИЛОТ ОСТАНОВЛЕН] Ошибка на шаге #{idx + 1} ({t_str}, {steps[idx]['title']}):\n   ↳ {reason}\n", "log_err")
             self.status_var.set(f"🔴 Автопилот остановлен на шаге #{idx + 1}: {reason[:80]}")
         else:
             self.log_write(f"\n🔴 [АВТОПИЛОТ ОСТАНОВЛЕН] {reason}\n", "log_err")
@@ -3152,6 +3394,18 @@ class AIBridgeApp(tk.Tk):
         verify_cb.pack(side=tk.LEFT, padx=(0, 4))
         tk.Button(st_bar2, text="🗑", bg="#30343e", fg="#ffaaaa", activebackground="#4b2929", command=self._clear_all_steps, **s_bs).pack(side=tk.RIGHT)
         tk.Button(st_bar2, text="➕", bg="#30343e", fg="#e6edf3", activebackground="#3e4350", command=self._add_step_dialog, **s_bs).pack(side=tk.RIGHT, padx=(0, 3))
+
+        st_bar3 = tk.Frame(steps_pane, bg="#181a20", padx=6, pady=3)
+        st_bar3.pack(side=tk.TOP, fill=tk.X)
+        self.project_time_lbl = tk.Label(
+            st_bar3,
+            text="⏱ Проект: 0с  |  Шаги: 0с",
+            bg="#181a20",
+            fg="#ffd166",
+            font=("Segoe UI", 7, "bold"),
+            anchor="w",
+        )
+        self.project_time_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         st_scroll = ttk.Scrollbar(steps_pane)
         st_scroll.pack(side=tk.RIGHT, fill=tk.Y)
@@ -4141,6 +4395,20 @@ class AIBridgeApp(tk.Tk):
                                                 sc["status"] = "pending"
                                             cleaned.append(sc)
                                     self._project_steps[self._norm_proj_key(k)] = cleaned
+                        raw_pushes = d.get("project_pending_pushes", {})
+                        if isinstance(raw_pushes, dict):
+                            self._project_pending_pushes = {
+                                self._norm_proj_key(k): [dict(it) for it in v if isinstance(it, dict) and it.get("title")]
+                                for k, v in raw_pushes.items()
+                                if isinstance(v, list)
+                            }
+                        raw_times = d.get("project_total_time_sec", {})
+                        if isinstance(raw_times, dict):
+                            self._project_total_time_sec = {
+                                self._norm_proj_key(k): max(0.0, float(v))
+                                for k, v in raw_times.items()
+                                if isinstance(v, (int, float))
+                            }
                         v_mode = d.get("step_verify_mode", "Сборка + запуск")
                         if v_mode in ("Сборка + запуск", "Только сборка", "Без проверки"):
                             self.step_verify_mode_var.set(v_mode)
@@ -4186,6 +4454,7 @@ class AIBridgeApp(tk.Tk):
         self._render_project_tabs()
         self.reload_project()
         self._refresh_steps_tree()
+        self._refresh_pending_pushes_tree()
         self.after(120, self._restore_sashes)
         self.after(400, self._restore_sashes)
 
@@ -4261,6 +4530,8 @@ class AIBridgeApp(tk.Tk):
                 "auto_git_tags": self.auto_git_tags_var.get(),
                 "project_git_prefs": self._project_git_prefs,
                 "project_steps": self._project_steps,
+                "project_pending_pushes": self._project_pending_pushes,
+                "project_total_time_sec": self._get_project_total_time_map(),
                 "step_verify_mode": self.step_verify_mode_var.get(),
                 "search_case": self.search_case_var.get(),
                 "search_whole": self.search_whole_var.get(),
@@ -5989,8 +6260,6 @@ class AIBridgeApp(tk.Tk):
         cmd = ["git", "-c", "core.quotepath=false"]
         env = os.environ.copy()
         env["LC_ALL"] = "C"
-        if extra_env:
-            env.update(extra_env)
         flags = 0 if interactive else getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
         if use_auth:
@@ -6003,9 +6272,13 @@ class AIBridgeApp(tk.Tk):
                 ]
                 env["GIT_TERMINAL_PROMPT"] = "0"
                 env["GCM_INTERACTIVE"] = "never"
+                env["GCM_GUI_PROMPT"] = "false"
             elif silent_auth:
                 env["GIT_TERMINAL_PROMPT"] = "0"
                 env["GCM_INTERACTIVE"] = "never"
+                env["GCM_GUI_PROMPT"] = "false"
+                env["GIT_ASKPASS"] = "echo"
+                env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
             else:
                 env["GCM_INTERACTIVE"] = "auto"
                 env["GCM_GUI_PROMPT"] = "true"
@@ -6015,10 +6288,15 @@ class AIBridgeApp(tk.Tk):
         else:
             env["GIT_TERMINAL_PROMPT"] = "0"
             env["GCM_INTERACTIVE"] = "never"
+            env["GCM_GUI_PROMPT"] = "false"
+
+        if extra_env:
+            env.update(extra_env)
 
         cmd += args
+        proc = None
         try:
-            proc = subprocess.run(
+            proc = subprocess.Popen(
                 cmd,
                 cwd=work_dir,
                 stdout=subprocess.PIPE,
@@ -6029,14 +6307,60 @@ class AIBridgeApp(tk.Tk):
                 errors="replace",
                 creationflags=flags,
                 env=env,
-                timeout=timeout,
             )
-            return proc.returncode, self._sanitize_git_output(proc.stdout or "")
+            chunks: list[str] = []
+
+            def _read_stdout():
+                try:
+                    if proc.stdout:
+                        chunks.append(proc.stdout.read())
+                except Exception:
+                    pass
+
+            reader = threading.Thread(target=_read_stdout, daemon=True)
+            reader.start()
+
+            try:
+                rc = proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                pid = proc.pid
+                try:
+                    kill_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                    subprocess.run(
+                        ["taskkill", "/F", "/T", "/PID", str(pid)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=kill_flags,
+                        timeout=5,
+                    )
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                try:
+                    if proc.stdout:
+                        proc.stdout.close()
+                except Exception:
+                    pass
+                reader.join(timeout=1.5)
+                return -2, f"Таймаут выполнения команды ({timeout}с): git {' '.join(args[:3])}"
+
+            reader.join(timeout=3.0)
+            try:
+                if proc.stdout:
+                    proc.stdout.close()
+            except Exception:
+                pass
+            return rc, self._sanitize_git_output("".join(chunks))
         except FileNotFoundError:
             return -1, "Git не найден! Установите Git for Windows (https://git-scm.com)."
-        except subprocess.TimeoutExpired:
-            return -2, f"Таймаут выполнения команды: git {' '.join(args[:3])}"
         except Exception as ex:
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
             return -3, str(ex)
 
     def _detect_browser_github_accounts(self) -> list[str]:
@@ -6157,23 +6481,23 @@ class AIBridgeApp(tk.Tk):
         if not work_dir or not os.path.isdir(work_dir):
             return info
 
-        rc, out = self._run_git(["rev-parse", "--is-inside-work-tree"], cwd=work_dir, timeout=10)
+        rc, out = self._run_git(["--no-optional-locks", "rev-parse", "--is-inside-work-tree"], cwd=work_dir, timeout=6)
         if rc == 0 and out.strip().lower() == "true":
             info["is_repo"] = True
-            rc_b, out_b = self._run_git(["branch", "--show-current"], cwd=work_dir, timeout=10)
+            rc_b, out_b = self._run_git(["--no-optional-locks", "branch", "--show-current"], cwd=work_dir, timeout=6)
             if rc_b == 0 and out_b.strip():
                 info["branch"] = out_b.strip()
-            rc_r, out_r = self._run_git(["remote", "get-url", "origin"], cwd=work_dir, timeout=10)
+            rc_r, out_r = self._run_git(["--no-optional-locks", "remote", "get-url", "origin"], cwd=work_dir, timeout=6)
             if rc_r == 0 and out_r.strip():
                 info["remote_url"] = out_r.strip()
-            rc_s, out_s = self._run_git(["status", "--porcelain"], cwd=work_dir, timeout=10)
+            rc_s, out_s = self._run_git(["--no-optional-locks", "status", "--porcelain"], cwd=work_dir, timeout=8)
             if rc_s == 0:
                 info["dirty_files"] = [ln for ln in out_s.splitlines() if ln.strip()]
 
-        rc_n, out_n = self._run_git(["config", "user.name"], cwd=work_dir, timeout=8)
+        rc_n, out_n = self._run_git(["--no-optional-locks", "config", "user.name"], cwd=work_dir, timeout=6)
         if rc_n == 0 and out_n.strip():
             info["user_name"] = out_n.strip()
-        rc_e, out_e = self._run_git(["config", "user.email"], cwd=work_dir, timeout=8)
+        rc_e, out_e = self._run_git(["--no-optional-locks", "config", "user.email"], cwd=work_dir, timeout=6)
         if rc_e == 0 and out_e.strip():
             info["user_email"] = out_e.strip()
         return info
@@ -6372,9 +6696,13 @@ class AIBridgeApp(tk.Tk):
         create_tag: bool | None = None,
         custom_tag: str = "",
         on_success=None,
+        on_done=None,
+        on_not_repo=None,
     ):
         cwd = self.active_project
         if not cwd or not os.path.isdir(cwd):
+            if on_done:
+                on_done()
             return
 
         should_tag = self.auto_git_tags_var.get() if create_tag is None else bool(create_tag)
@@ -6388,16 +6716,39 @@ class AIBridgeApp(tk.Tk):
         self.status_var.set(f"⏳ {prefix} Выполняю git commit & push...")
 
         def worker():
-            with self._git_lock:
+            acquired = False
+            try:
+                acquired = self._git_lock.acquire(blocking=False)
+                if not acquired:
+                    holder = getattr(self, "_git_lock_holder", "") or "auto-pull/fetch"
+                    self.after(0, lambda h=holder: self.log_write(
+                        f"⏳ [Git] Ожидаю завершения предыдущей Git-операции ({h})...\n",
+                        "log_info",
+                    ))
+                    acquired = self._git_lock.acquire(timeout=25)
+                    if not acquired:
+                        holder_now = getattr(self, "_git_lock_holder", "") or holder
+                        self.after(0, lambda h=holder_now: (
+                            self.log_write(
+                                f"❌ [Git] Git занят операцией «{h}» больше 25 сек. Повторите нажатие.\n",
+                                "log_err",
+                            ),
+                            self.status_var.set(f"🔴 [Git] Git занят ({h}) — повторите попытку."),
+                        ))
+                        return
+                self._git_lock_holder = f"Push ({clean_title[:35]})"
+
                 rc, out = self._run_git(["rev-parse", "--is-inside-work-tree"], cwd=cwd, timeout=15)
                 if rc != 0 or out.strip().lower() != "true":
-                    self.after(0, lambda: (
+                    def _no_repo():
                         self.log_write(
                             "⚠️ [Git] Папка проекта не является Git-репозиторием! Нажмите «🐙 GitHub» для инициализации и привязки.\n",
                             "log_err",
-                        ),
-                        self.status_var.set("⚠️ [Git] Нет Git-репозитория — откройте «🐙 GitHub» для настройки."),
-                    ))
+                        )
+                        self.status_var.set("⚠️ [Git] Нет Git-репозитория — откройте «🐙 GitHub» для настройки.")
+                        if on_not_repo:
+                            on_not_repo()
+                    self.after(0, _no_repo)
                     return
 
                 existing_conflicts = self._get_conflicted_files(cwd)
@@ -6466,9 +6817,9 @@ class AIBridgeApp(tk.Tk):
                         ))
                         return
 
+                self.after(0, lambda br=branch: self.log_write(f"⏳ [GitHub] Отправляю в origin/{br}...\n", "log_info"))
                 rc_p, out_p = self._run_git(["push", "-u", "origin", branch], cwd=cwd, use_auth=True, timeout=90)
                 if rc_p != 0 and any(k in out_p.lower() for k in ("rejected", "non-fast-forward", "fetch first")):
-                    # Повторная попытка через авто-pull, если удалённая ветка обновилась в последний момент
                     self.after(0, lambda: self.log_write("⬇️ [GitHub] Удалённая ветка обновилась — автоматически выполняю Pull и повторяю Push...\n", "log_info"))
                     outcome, pull_conflicts, details = self._pull_inside_lock(cwd, branch, silent_auth=False, is_auto=False)
                     if outcome == "pulled":
@@ -6489,6 +6840,7 @@ class AIBridgeApp(tk.Tk):
                 if rc_p == 0:
                     tag_ok, tag_name, tag_msg = None, "", ""
                     if should_tag:
+                        self.after(0, lambda: self.log_write("🏷️ [GitHub Tag] Создаю и отправляю тег...\n", "log_info"))
                         tag_ok, tag_name, tag_msg = self._create_and_push_tag_inside_lock(
                             cwd, clean_title, clean_desc, custom_tag=custom_tag
                         )
@@ -6513,8 +6865,8 @@ class AIBridgeApp(tk.Tk):
                         if on_success:
                             try:
                                 on_success()
-                            except Exception:
-                                pass
+                            except Exception as cb_ex:
+                                self.log_write(f"⚠️ [АККУМУЛЯТОР ПУШЕЙ] Ошибка очистки очереди: {cb_ex}\n", "log_err")
                         if self.active_view_mode == "git":
                             self.refresh_git_fork_view()
 
@@ -6530,6 +6882,18 @@ class AIBridgeApp(tk.Tk):
                         self.log_write(f"❌ [GitHub] Ошибка push:\n{o.strip()}\n{h}", "log_err"),
                         self.status_var.set("🔴 [GitHub] Ошибка Push! Подробности в логе."),
                     ))
+            except Exception as ex:
+                err_s = str(ex)
+                self.after(0, lambda m=err_s: (
+                    self.log_write(f"❌ [Git] Неожиданная ошибка при Push: {m}\n", "log_err"),
+                    self.status_var.set(f"🔴 [Git] Ошибка Push: {m[:80]}"),
+                ))
+            finally:
+                if acquired:
+                    self._git_lock_holder = ""
+                    self._git_lock.release()
+                if on_done:
+                    self.after(0, on_done)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -6636,9 +7000,9 @@ class AIBridgeApp(tk.Tk):
             self._git_sync_pull_async(is_auto=False, silent_auth=False)
 
     def _periodic_auto_pull_tick(self):
-        if self.active_project and os.path.isdir(self.active_project):
+        if self.auto_git_pull_var.get() and self.active_project and os.path.isdir(self.active_project):
             win_open = bool(self._conflict_win and self._conflict_win.winfo_exists())
-            if not win_open and not self._auto_pull_busy:
+            if not win_open and not self._auto_pull_busy and not self._autopilot_running:
                 self._git_sync_pull_async(is_auto=True, silent_auth=True)
         self.after(45_000, self._periodic_auto_pull_tick)
 
@@ -6764,7 +7128,20 @@ class AIBridgeApp(tk.Tk):
                     if not self._git_lock.acquire(blocking=False):
                         return
                 else:
-                    self._git_lock.acquire()
+                    if not self._git_lock.acquire(blocking=False):
+                        holder = getattr(self, "_git_lock_holder", "") or "другая Git-операция"
+                        self.after(0, lambda h=holder: self.log_write(
+                            f"⏳ [Git Pull] Ожидаю завершения операции: {h}...\n",
+                            "log_info",
+                        ))
+                        if not self._git_lock.acquire(timeout=25):
+                            holder_now = getattr(self, "_git_lock_holder", "") or holder
+                            self.after(0, lambda h=holder_now: (
+                                self.log_write(f"❌ [Git Pull] Git занят ({h}) больше 25 сек. Повторите попытку.\n", "log_err"),
+                                self.status_var.set("🔴 [Git Pull] Git занят другой операцией."),
+                            ))
+                            return
+                self._git_lock_holder = "Авто-Pull (fetch)" if is_auto else "Ручной Pull"
                 try:
                     rc, out = self._run_git(["rev-parse", "--is-inside-work-tree"], cwd=cwd, timeout=10)
                     if rc != 0 or out.strip().lower() != "true":
@@ -6780,6 +7157,7 @@ class AIBridgeApp(tk.Tk):
 
                     outcome, conflicts, details = self._pull_inside_lock(cwd, branch, silent_auth=silent_auth, is_auto=is_auto)
                 finally:
+                    self._git_lock_holder = ""
                     self._git_lock.release()
 
                 def on_ui():
