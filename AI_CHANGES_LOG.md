@@ -1,3 +1,121 @@
+## ⚡ Изменения от 2026-12-20 10:07:07
+**Коммит:** Шаг 6: Удалить тестовые поля _acc_test_1..5
+> Удалены все тестовые поля self._acc_test_1, self._acc_test_2, self._acc_test_3, self._acc_test_4 и self._acc_test_5 из AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._standalone_need_last_ts = 0.0
+-         self._acc_test_1 = 1
+-         self._acc_test_2 = 2
+-         self._acc_test_3 = 3
+-         self._acc_test_4 = 4
+-         self._acc_test_5 = 5
+-         self.search_var = tk.StringVar()
++ self._standalone_need_last_ts = 0.0
++         self.search_var = tk.StringVar()
+```
+
+---
+
+## ⚡ Изменения от 2026-12-20 10:06:36
+**Коммит:** Шаг 5: Добавить тестовое поле _acc_test_5
+> Добавлено тестовое поле self._acc_test_5 = 5 в AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._acc_test_1 = 1
+-         self._acc_test_2 = 2
+-         self._acc_test_3 = 3
+-         self._acc_test_4 = 4
+-         self.search_var = tk.StringVar()
++ self._acc_test_1 = 1
++         self._acc_test_2 = 2
++         self._acc_test_3 = 3
++         self._acc_test_4 = 4
++         self._acc_test_5 = 5
++         self.search_var = tk.StringVar()
+```
+
+---
+
+## ⚡ Изменения от 2026-12-20 10:06:04
+**Коммит:** Шаг 4: Добавить тестовое поле _acc_test_4
+> Добавлено тестовое поле self._acc_test_4 = 4 в AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._acc_test_1 = 1
+-         self._acc_test_2 = 2
+-         self._acc_test_3 = 3
+-         self.search_var = tk.StringVar()
++ self._acc_test_1 = 1
++         self._acc_test_2 = 2
++         self._acc_test_3 = 3
++         self._acc_test_4 = 4
++         self.search_var = tk.StringVar()
+```
+
+---
+
+## ⚡ Изменения от 2026-12-20 10:05:17
+**Коммит:** Шаг 3: Добавить тестовое поле _acc_test_3
+> Добавлено тестовое поле self._acc_test_3 = 3 в AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._acc_test_1 = 1
+-         self._acc_test_2 = 2
+-         self.search_var = tk.StringVar()
++ self._acc_test_1 = 1
++         self._acc_test_2 = 2
++         self._acc_test_3 = 3
++         self.search_var = tk.StringVar()
+```
+
+---
+
+## ⚡ Изменения от 2026-12-20 10:04:40
+**Коммит:** Шаг 2: Добавить тестовое поле _acc_test_2
+> Добавлено тестовое поле self._acc_test_2 = 2 в AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._acc_test_1 = 1
+-         self.search_var = tk.StringVar()
++ self._acc_test_1 = 1
++         self._acc_test_2 = 2
++         self.search_var = tk.StringVar()
+```
+
+---
+
+## ⚡ Изменения от 2026-12-20 10:04:06
+**Коммит:** Шаг 1: Добавить тестовое поле _acc_test_1
+> Добавлено тестовое поле self._acc_test_1 = 1 в AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._standalone_need_last_ts = 0.0
+-         self.search_var = tk.StringVar()
++ self._standalone_need_last_ts = 0.0
++         self._acc_test_1 = 1
++         self.search_var = tk.StringVar()
+```
+
+---
+
 ## ⚡ Изменения от 2026-12-20 10:00:45
 **Коммит:** Ускорена загрузка Git-истории и снята блокировка на _git_lock
 > Чтение веток, тегов, статуса и лога в refresh_git_fork_view переведено на неблокирующий режим без ожидания _git_lock (--no-optional-locks, объединённый for-each-ref, обработка ошибок и счётчик генераций), а фоновый авто-pull перестал блокировать интерфейс и сократил таймаут fetch до 15с.
