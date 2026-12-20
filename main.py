@@ -29,8 +29,8 @@ MAX_FILE_SIZE = 2_000_000  # Не читаем огромные минифици
 BROWSER_JS_SCRIPT = r"""// ==UserScript==
 // @name         AI Studio -> AutoReplacer Bridge
 // @namespace    http://tampermonkey.net/
-// @version      4.3
-// @description  Двусторонний авто-мост + Автопилот по шагам между Google AI Studio и AI Studio Bridge
+// @version      4.4
+// @description  Двусторонний авто-мост + Автопилот + детекция ошибок/обрыва генерации Google AI Studio
 // @match        https://aistudio.google.com/*
 // @noframes
 // @grant        GM_xmlhttpRequest
@@ -45,6 +45,25 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
 
     const BASE_URL = "http://127.0.0.1:17321";
     const TAB_ID = "tab_" + Math.random().toString(36).slice(2, 10);
+    const ERR_PATTERNS = [
+        /model\s+isn['’]?t\s+available/i,
+        /model\s+is\s+not\s+available/i,
+        /please\s+wait\s+a\s+minute\s+and\s+try\s+again/i,
+        /an\s+internal\s+error\s+has\s+occurred/i,
+        /internal\s+error/i,
+        /resource\s+exhausted/i,
+        /quota\s+exceeded/i,
+        /rate\s+limit/i,
+        /too\s+many\s+requests/i,
+        /service\s+unavailable/i,
+        /failed\s+to\s+generate/i,
+        /something\s+went\s+wrong/i,
+        /overloaded/i,
+        /content\s+blocked/i,
+        /превышен\s+лимит/i,
+        /внутренняя\s+ошибка/i,
+        /подождите.*попробуйте\s+снова/i
+    ];
     let lastSentSig = "";
     let lastHandledPromptId = "";
     let idleTimer = null;
@@ -79,7 +98,7 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
             nextTxt = extraText;
             nextBg = "#1f6f54";
         } else if (online) {
-            nextTxt = "🟢 Bridge v4.3";
+            nextTxt = "🟢 Bridge v4.4";
             nextBg = "#184d2c";
         } else {
             nextTxt = "🔴 Bridge offline";
@@ -160,6 +179,70 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
         return Boolean(node && node.closest && node.closest("ms-thought-chunk, .thought-container, [class*='thought-panel']"));
     }
 
+    function matchesErrorText(txt) {
+        if (!txt) return false;
+        return ERR_PATTERNS.some(rx => rx.test(txt));
+    }
+
+    function detectGlobalErrorBanner() {
+        const sels = [
+            'mat-snack-bar-container',
+            'simple-snack-bar',
+            '.mdc-snackbar__label',
+            '[role="alert"]',
+            'ms-error',
+            '.error-banner'
+        ];
+        for (const sel of sels) {
+            const els = Array.from(document.querySelectorAll(sel));
+            for (const el of els) {
+                if (!el.isConnected || el.closest('#ai-bridge-wrap, .ai-bridge-toast, pre, code')) continue;
+                const cs = window.getComputedStyle(el);
+                if (!cs || cs.display === "none" || cs.visibility === "hidden") continue;
+                const t = (el.innerText || el.textContent || "").trim();
+                if (t.length > 3 && t.length < 500 && matchesErrorText(t)) return t;
+            }
+        }
+        return "";
+    }
+
+    function detectTurnError(turnEl) {
+        if (!turnEl) return "";
+        const errSels = [
+            'ms-error',
+            '.error-container',
+            '.error-message',
+            '.turn-error',
+            '[class*="error" i]',
+            '[role="alert"]'
+        ];
+        for (const sel of errSels) {
+            const els = Array.from(turnEl.querySelectorAll(sel));
+            for (const el of els) {
+                if (el.closest('pre, code') || isInsideThought(el)) continue;
+                const t = (el.innerText || el.textContent || "").trim();
+                if (t.length > 4 && t.length < 500 && matchesErrorText(t)) return t;
+            }
+        }
+        // Проверяем текст вне блоков кода <pre>/<code>
+        const walker = document.createTreeWalker(turnEl, NodeFilter.SHOW_TEXT);
+        let tn;
+        while ((tn = walker.nextNode())) {
+            const parent = tn.parentElement;
+            if (!parent || parent.closest('pre, code') || isInsideThought(parent)) continue;
+            const txt = (tn.nodeValue || "").trim();
+            if (txt.length > 8 && txt.length < 400 && matchesErrorText(txt)) return txt;
+        }
+        return "";
+    }
+
+    function getNonThoughtVisibleText(turnEl) {
+        if (!turnEl) return "";
+        const clone = turnEl.cloneNode(true);
+        clone.querySelectorAll("ms-thought-chunk, .thought-container, [class*='thought-panel']").forEach(el => el.remove());
+        return (clone.innerText || clone.textContent || "").replace(/\r\n/g, "\n");
+    }
+
     function isBlockCollapsed(blk) {
         const pre = blk.querySelector("pre, code");
         if (!pre) return true;
@@ -197,6 +280,13 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
 
     function extractTurnPayload(turnEl) {
         if (!turnEl) return { kind: "", text: "", blockCount: 0 };
+
+        // 1. В первую очередь проверяем, нет ли ошибки генерации AI Studio в этом ответе!
+        const turnErr = detectTurnError(turnEl);
+        if (turnErr) {
+            return { kind: "gen_error", text: turnErr, blockCount: 0 };
+        }
+
         const chunks = [];
         const walker = document.createTreeWalker(turnEl, NodeFilter.SHOW_ELEMENT);
         let node;
@@ -218,23 +308,28 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
         }
 
         const combined = chunks.join("\n\n");
-        const visText = (turnEl.innerText || "").replace(/\r\n/g, "\n");
-        const rawText = (turnEl.textContent || "").replace(/\r\n/g, "\n");
+        const visText = getNonThoughtVisibleText(turnEl);
         const sLineTest = /^[ \t]*<{5,12}[ \t]*SEARCH[ \t]*$/m;
 
-        const codeCandidate = sLineTest.test(combined) ? combined : (sLineTest.test(visText) ? visText : (sLineTest.test(rawText) ? rawText : ""));
+        // Проверяем баланс SEARCH и REPLACE по ВСЕМУ видимому тексту (чтобы поймать оборванный блок вне <PRE>!)
+        const fullS = [...visText.matchAll(/^[ \t]*<{5,12}[ \t]*SEARCH[ \t]*$/gm)];
+        const fullR = [...visText.matchAll(/^[ \t]*>{5,12}[ \t]*REPLACE[ \t]*$/gm)];
+        if (fullS.length > 0) {
+            if (fullR.length < fullS.length || fullR.length === 0 || fullR[fullR.length - 1].index < fullS[fullS.length - 1].index) {
+                return { kind: "incomplete_code", text: visText, blockCount: fullR.length, searchCount: fullS.length };
+            }
+        }
+
+        const codeCandidate = sLineTest.test(combined) ? combined : (sLineTest.test(visText) ? visText : "");
         if (codeCandidate) {
             const sMatches = [...codeCandidate.matchAll(/^[ \t]*<{5,12}[ \t]*SEARCH[ \t]*$/gm)];
             const rMatches = [...codeCandidate.matchAll(/^[ \t]*>{5,12}[ \t]*REPLACE[ \t]*$/gm)];
-            if (rMatches.length > 0) {
-                const lastS = sMatches[sMatches.length - 1].index;
-                const lastR = rMatches[rMatches.length - 1].index;
-                if (rMatches.length >= sMatches.length && lastR > lastS) {
-                    return { kind: "code", text: codeCandidate, blockCount: rMatches.length };
-                }
-                return { kind: "incomplete_code", text: codeCandidate, blockCount: rMatches.length };
+            if (rMatches.length > 0 && rMatches.length === sMatches.length && rMatches[rMatches.length - 1].index > sMatches[sMatches.length - 1].index) {
+                // Если в combined пропал один из блоков по сравнению с visText — берём visText
+                const finalCode = (fullR.length > rMatches.length) ? visText : codeCandidate;
+                return { kind: "code", text: finalCode, blockCount: Math.max(rMatches.length, fullR.length) };
             }
-            return { kind: "incomplete_code", text: codeCandidate, blockCount: 0 };
+            return { kind: "incomplete_code", text: codeCandidate, blockCount: rMatches.length, searchCount: sMatches.length };
         }
 
         const bestText = (combined.trim().length > 15 ? combined : visText).trim();
@@ -324,8 +419,24 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
         }
     }
 
+    function sendGenErrorToApp(errText, force = false) {
+        const sig = "gen_error:" + promptSentAt + ":" + errText.slice(0, 200);
+        if (!force && sig === lastSentSig) return;
+        lastSentSig = sig;
+        awaitingAutopilotReply = false;
+        showToast(`⚠️ Ошибка генерации AI Studio: ${errText.slice(0, 90)}`, "#b02c2c");
+        postJson("/ai_event", { kind: "gen_error", text: errText, sig: sig, manual: force, tab: TAB_ID });
+    }
+
     function pushToApp(force = false, alreadyExpanded = false) {
         if (!force && isModelStillGenerating()) return;
+
+        // Проверяем глобальный баннер ошибки (например, Model isn't available right now)
+        const globalErr = detectGlobalErrorBanner();
+        if (globalErr && (awaitingAutopilotReply || force)) {
+            sendGenErrorToApp(globalErr, force);
+            return;
+        }
 
         const latestTurn = getLatestModelTurn();
         if (!latestTurn) return;
@@ -348,8 +459,26 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
         }
 
         const res = extractTurnPayload(latestTurn);
-        if (!res.kind || res.kind === "incomplete_code") {
-            if (force) showToast("⏳ ИИ ещё печатает или не найдено блоков кода/шагов", "#a86e20");
+        if (res.kind === "gen_error") {
+            sendGenErrorToApp(res.text, force);
+            return;
+        }
+        if (res.kind === "incomplete_code") {
+            // Если генерация уже завершилась и текст не меняется >= 4.5с — значит ответ оборвался!
+            const stableMs = Date.now() - lastObsStableAt;
+            if (!isModelStillGenerating() && (force || (awaitingAutopilotReply && stableMs >= 4500))) {
+                const extraErr = detectGlobalErrorBanner();
+                const msg = extraErr
+                    ? `${extraErr} (незакрытый блок SEARCH/REPLACE: ${res.searchCount || "?"}/${res.blockCount})`
+                    : `Ответ ИИ оборвался на середине (блоков SEARCH: ${res.searchCount || "?"}, REPLACE: ${res.blockCount})`;
+                sendGenErrorToApp(msg, force);
+            } else if (force) {
+                showToast("⏳ ИИ ещё печатает или блок SEARCH/REPLACE оборван", "#a86e20");
+            }
+            return;
+        }
+        if (!res.kind) {
+            if (force) showToast("⚠️ В последнем ответе не найдено блоков кода/шагов", "#a86e20");
             return;
         }
 
@@ -405,7 +534,6 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
                 return el;
             }
         }
-        // Запасной поиск: самый нижний textarea/textbox вне системных инструкций и истории чата
         const fallback = Array.from(document.querySelectorAll('textarea, [contenteditable="true"][role="textbox"]'))
             .filter(el => isElementUsable(el) && !isForbiddenInput(el));
         if (fallback.length > 0) {
@@ -488,6 +616,7 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
             function markDispatched(msg) {
                 awaitingAutopilotReply = Boolean(expectReply);
                 promptSentAt = Date.now();
+                lastObsStableAt = Date.now();
                 injectBusy = false;
                 updateBadge(true);
                 postJson("/ack_prompt", { id: promptId, tab: TAB_ID });
@@ -520,6 +649,12 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
         const hasInput = Boolean(findPromptInput());
 
         if (!gen && !injectBusy && hasInput) {
+            if (awaitingAutopilotReply && (Date.now() - promptSentAt > 3000)) {
+                const gErr = detectGlobalErrorBanner();
+                if (gErr) {
+                    sendGenErrorToApp(gErr, false);
+                }
+            }
             const latestTurn = getLatestModelTurn();
             if (latestTurn) {
                 const curLen = (latestTurn.textContent || "").length;
@@ -558,7 +693,9 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
             lastObsLen = (t.textContent || "").length;
             lastObsStableAt = Date.now();
             const initRes = extractTurnPayload(t);
-            if (initRes.kind) lastSentSig = computePayloadSignature(initRes.kind, initRes.text);
+            if (initRes.kind && initRes.kind !== "gen_error") {
+                lastSentSig = computePayloadSignature(initRes.kind, initRes.text);
+            }
         }
     }, 1500);
 
@@ -598,20 +735,20 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
     setInterval(checkStableTurnAndPoll, 1000);
     checkStableTurnAndPoll();
-    showToast("🟢 Авто-мост + Автопилот AI Bridge v4.3 активен!");
+    showToast("🟢 Авто-мост + Автопилот AI Bridge v4.4 активен!");
 })();"""
 
 BROWSER_JS_GUIDE = f"""===========================================================================
-🌐 ИНСТРУКЦИЯ: КАК ПОДКЛЮЧИТЬ ДВУСТОРОННИЙ АВТО-МОСТ + АВТОПИЛОТ (v4.3)
+🌐 ИНСТРУКЦИЯ: КАК ПОДКЛЮЧИТЬ ДВУСТОРОННИЙ АВТО-МОСТ + АВТОПИЛОТ (v4.4)
 ===========================================================================
-✅ САМ JS-СКРИПТ v4.3 УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
+✅ САМ JS-СКРИПТ v4.4 УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
 
 Этот скрипт двусторонне соединяет Google AI Studio с программой через
 локальный порт http://127.0.0.1:17321:
 • Автоматически пересылает ответы ИИ (SEARCH/REPLACE, PLAN_STEPS, NEED_METHODS/FILES) в программу.
-• В режиме «Авто-шаги (Autopilot)» САМ забирает промпт шага из программы, вставляет его
-  в поле ввода активной вкладки чата Google AI Studio и нажимает Run!
-• Показывает живой индикатор связи «🟢 Bridge v4.3» в правом нижнем углу AI Studio.
+• Отслеживает ошибки и обрывы генерации AI Studio (Model isn't available / незакрытые блоки),
+  НЕ применяет оборванный код и автоматически ждёт и повторяет шаг (до 3 раз)!
+• Показывает живой индикатор связи «🟢 Bridge v4.4» в правом нижнем углу AI Studio.
 
 ---------------------------------------------------------------------------
 ВАРИАНТ 1 (ЛУЧШИЙ — НАСТРОИТЬ ОДИН РАЗ НАВСЕГДА ЧЕРЕЗ TAMPERMONKEY):
@@ -1201,6 +1338,7 @@ class AIBridgeApp(tk.Tk):
         self._project_steps = {}
         self._project_pending_pushes = {}
         self.step_verify_mode_var = tk.StringVar(value="Сборка + запуск")
+        self.ui_font_size_var = tk.IntVar(value=11)
         self._autopilot_running = False
         self._autopilot_step_idx = None
         self._autopilot_phase = "idle"
@@ -1286,6 +1424,11 @@ class AIBridgeApp(tk.Tk):
 
         self._resize_after_id = None
         self.bind("<Configure>", self._on_window_configure)
+        self.bind("<Control-plus>", lambda e: self._change_font_size(1))
+        self.bind("<Control-equal>", lambda e: self._change_font_size(1))
+        self.bind("<Control-KP_Add>", lambda e: self._change_font_size(1))
+        self.bind("<Control-minus>", lambda e: self._change_font_size(-1))
+        self.bind("<Control-KP_Subtract>", lambda e: self._change_font_size(-1))
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._last_seen_clipboard = self.get_clipboard()
         self._start_browser_bridge_server()
@@ -1491,6 +1634,15 @@ class AIBridgeApp(tk.Tk):
                 self._auto_reply_need_request_to_browser(text, sig=data.get("sig") or "", is_manual=is_manual)
             else:
                 self.log_write("ℹ️ [AI Bridge] Получен запрос NEED_METHODS/NEED_FILES (включите «Авто-применение» для авто-отправки или используйте кнопки копирования).\n", "log_info")
+            return
+
+        if kind == "gen_error":
+            if self._autopilot_running and self._autopilot_phase in ("waiting_ai", "retry_wait"):
+                self._autopilot_handle_gen_error(text)
+            else:
+                self.log_write(f"\n⚠️ [AI Studio] Ошибка или обрыв генерации: {text}\n", "log_err")
+                self.status_var.set(f"⚠️ Ошибка генерации AI Studio: {text[:80]}")
+                self.bell()
             return
 
         if kind == "code":
@@ -2132,6 +2284,7 @@ class AIBridgeApp(tk.Tk):
             text=f"🤖 Авто-шаги ({done_cnt}/{len(steps)}) • ⏱ {steps_t_str} — {state_lbl}"
         )
 
+        self.editor.config(wrap=tk.WORD)
         self.editor.delete("1.0", tk.END)
         err_part = f" | 🔴 ошибок: {err_cnt}" if err_cnt else ""
         self.editor.insert(
@@ -2160,24 +2313,53 @@ class AIBridgeApp(tk.Tk):
             step_start_lines[i] = int(self.editor.index("end-1c").split(".")[0])
 
             self.editor.insert(tk.END, f"  ШАГ {i + 1} из {len(steps)}   —   {badge_txt}{t_badge}  \n", hdr_tag)
-            self.editor.insert(tk.END, f"  Задача: {st.get('title', '')}\n", body_tag)
+
+            self.editor.insert(tk.END, "  📝 Описание: ", "step_ed_lbl_task")
+            self.editor.insert(tk.END, f"{st.get('title', '')}\n", body_tag)
 
             if st_code == "running" and self._autopilot_phase_note:
-                self.editor.insert(tk.END, f"  Статус: {self._autopilot_phase_note}\n", "step_ed_phase")
+                self.editor.insert(tk.END, f"  ⚡ Сейчас: {self._autopilot_phase_note}\n", "step_ed_phase")
 
             m_list = st.get("methods") or []
             f_list = st.get("files") or []
             if m_list:
-                self.editor.insert(tk.END, f"  Методы/классы: {', '.join(m_list)}\n", "step_ed_meta")
+                self.editor.insert(tk.END, "  🔧 Методы / классы: ", "step_ed_lbl_meth")
+                for m_idx, raw_m in enumerate(m_list):
+                    if m_idx > 0:
+                        self.editor.insert(tk.END, ", ", "step_ed_sep")
+                    item_s = str(raw_m).strip()
+                    if "::" in item_s:
+                        f_part, sym_part = item_s.split("::", 1)
+                        self.editor.insert(tk.END, f_part, "step_ed_file_val")
+                        self.editor.insert(tk.END, "::", "step_ed_sep")
+                    else:
+                        sym_part = item_s
+                    if "." in sym_part:
+                        cls_part, meth_part = sym_part.rsplit(".", 1)
+                        self.editor.insert(tk.END, cls_part, "step_ed_cls_val")
+                        self.editor.insert(tk.END, ".", "step_ed_sep")
+                        self.editor.insert(tk.END, meth_part, "step_ed_meth_val")
+                    else:
+                        self.editor.insert(tk.END, sym_part, "step_ed_meth_val")
+                self.editor.insert(tk.END, "\n")
+
             if f_list:
-                self.editor.insert(tk.END, f"  Файлы: {', '.join(f_list)}\n", "step_ed_meta")
+                self.editor.insert(tk.END, "  📄 Файлы: ", "step_ed_lbl_file")
+                for f_idx, raw_f in enumerate(f_list):
+                    if f_idx > 0:
+                        self.editor.insert(tk.END, ", ", "step_ed_sep")
+                    self.editor.insert(tk.END, str(raw_f).strip(), "step_ed_file_val")
+                self.editor.insert(tk.END, "\n")
+
             if not m_list and not f_list:
-                self.editor.insert(tk.END, "  Контекст: карта проекта\n", "step_ed_meta")
+                self.editor.insert(tk.END, "  🗺️ Контекст: ", "step_ed_lbl_file")
+                self.editor.insert(tk.END, "карта проекта\n", "step_ed_meta")
 
             if st.get("error"):
-                self.editor.insert(tk.END, f"  ❌ Ошибка: {st['error']}\n", "step_ed_err_body")
+                self.editor.insert(tk.END, "  ❌ Ошибка: ", "step_ed_lbl_err")
+                self.editor.insert(tk.END, f"{st['error']}\n", "step_ed_err_body")
 
-            self.editor.insert(tk.END, "\n")
+            self.editor.insert(tk.END, "  " + "─" * 56 + "\n\n", "step_ed_div")
 
         # Небольшой отступ снизу, чтобы даже на последних шагах автопрокрутка ставила сверху 1 зелёный + жёлтый
         if len(steps) > 1:
@@ -2391,11 +2573,16 @@ class AIBridgeApp(tk.Tk):
         return raw_hdr, "\n".join(desc_lines)
 
     def _refresh_pending_pushes_tree(self):
+        items = self._get_active_pending_pushes()
+        cnt = len(items)
+        if hasattr(self, "code_push_counter_lbl"):
+            self.code_push_counter_lbl.config(
+                text=f"📦 Накоплено пушей: {cnt}",
+                fg="#ffd166" if cnt > 0 else "#7ee787",
+            )
         if not hasattr(self, "push_queue_tree"):
             return
         self.push_queue_tree.delete(*self.push_queue_tree.get_children())
-        items = self._get_active_pending_pushes()
-        cnt = len(items)
         self.push_queue_title_lbl.config(
             text=f"📦 ПУШИ В ОЧЕРЕДИ ({cnt})",
             fg="#ffd166" if cnt > 0 else "#7ee787",
@@ -2450,11 +2637,14 @@ class AIBridgeApp(tk.Tk):
             return None
 
     def _show_pending_pushes_preview_in_editor(self, focus_idx: int | None = None):
+        if self.active_view_mode != "code":
+            self.show_code_view()
         items = self._get_active_pending_pushes()
         self.current_file = None
         self.sticky_target_line = None
         self.sticky_var.set("")
         self.view_mode_lbl.config(text=f"📦 Аккумулятор пушей ({len(items)} шт.) — единый коммит")
+        self.editor.config(wrap=tk.WORD)
         self.editor.delete("1.0", tk.END)
         self.editor.insert(tk.END, f"=== 📦 АККУМУЛЯТОР ПУШЕЙ ({len(items)} записей) ===\n\n", "header")
         if not items:
@@ -2465,16 +2655,22 @@ class AIBridgeApp(tk.Tk):
         self.editor.insert(tk.END, f"  {comb_title}\n\n", "diff_add")
         if comb_desc:
             self.editor.insert(tk.END, "Итоговое описание коммита:\n", "header")
-            self.editor.insert(tk.END, comb_desc + "\n\n")
+            self.editor.insert(tk.END, comb_desc + "\n\n", "step_ed_pend_body")
         self.editor.insert(tk.END, "─" * 68 + "\nСписок накопленных изменений:\n\n", "header")
         for i, it in enumerate(items):
             hdr_tag = "step_ed_run_hdr" if (focus_idx is not None and i == focus_idx) else "step_ed_done_hdr"
             tm = f"[{it.get('time', '')}] " if it.get("time") else ""
             self.editor.insert(tk.END, f"  #{i + 1}. {tm}{it.get('title', '')}  \n", hdr_tag)
             if it.get("desc"):
-                self.editor.insert(tk.END, f"  Описание: {it['desc']}\n")
+                self.editor.insert(tk.END, "  📝 Описание: ", "step_ed_lbl_task")
+                self.editor.insert(tk.END, f"{it['desc']}\n", "step_ed_done_body")
             if it.get("files"):
-                self.editor.insert(tk.END, f"  Файлы: {', '.join(it['files'])}\n", "step_ed_meta")
+                self.editor.insert(tk.END, "  📄 Файлы: ", "step_ed_lbl_file")
+                for f_idx, fp in enumerate(it["files"]):
+                    if f_idx > 0:
+                        self.editor.insert(tk.END, ", ", "step_ed_sep")
+                    self.editor.insert(tk.END, fp, "step_ed_file_val")
+                self.editor.insert(tk.END, "\n")
             self.editor.insert(tk.END, "\n")
 
     def _on_pending_push_select(self, event=None):
@@ -2685,6 +2881,63 @@ class AIBridgeApp(tk.Tk):
         self._autopilot_pending_commit = None
         self._autopilot_run_step(target_idx)
 
+    def _autopilot_cancel_retry_timer(self):
+        tid = getattr(self, "_autopilot_retry_timer_id", None)
+        if tid is not None:
+            try:
+                self.after_cancel(tid)
+            except Exception:
+                pass
+            self._autopilot_retry_timer_id = None
+
+    def _autopilot_handle_gen_error(self, err_msg: str):
+        if not self._autopilot_running or self._autopilot_step_idx is None:
+            return
+        if self._autopilot_phase == "retry_wait":
+            return
+        self._autopilot_cancel_verify_timer()
+        self._autopilot_clear_pending_prompt()
+
+        cur_retry = int(getattr(self, "_autopilot_retry_count", 0))
+        max_retries = 3
+        cur_idx = self._autopilot_step_idx
+
+        if cur_retry >= max_retries:
+            self._autopilot_fail_step(f"Ошибка/обрыв генерации AI Studio (после {max_retries} авто-повторов): {err_msg}")
+            return
+
+        self._autopilot_retry_count = cur_retry + 1
+        low_e = (err_msg or "").lower()
+        wait_sec = 65 if any(k in low_e for k in ("available", "wait a minute", "rate limit", "quota", "429", "overloaded", "exhausted", "лимит")) else 18
+        self._autopilot_phase = "retry_wait"
+        self.log_write(
+            f"\n⚠️ [АВТОПИЛОТ] Ошибка/обрыв генерации AI Studio на шаге #{cur_idx + 1}: {err_msg}\n"
+            f"⏳ [АВТОПИЛОТ] Авто-повтор #{self._autopilot_retry_count}/{max_retries} через {wait_sec} сек...\n",
+            "log_reason",
+        )
+        self.bell()
+
+        rem = [wait_sec]
+
+        def _countdown_tick():
+            self._autopilot_retry_timer_id = None
+            if not self._autopilot_running or self._autopilot_phase != "retry_wait":
+                return
+            if rem[0] <= 0:
+                self._autopilot_phase = "idle"
+                self.log_write(f"🔁 [АВТОПИЛОТ] Выполняю авто-повтор #{self._autopilot_retry_count}/{max_retries} шага #{cur_idx + 1}...\n", "log_info")
+                self._autopilot_run_step(cur_idx, is_retry=True)
+                return
+            self._autopilot_phase_note = (
+                f"⏳ Ошибка AI Studio ({err_msg[:70]}) — авто-повтор #{self._autopilot_retry_count}/{max_retries} через {rem[0]}с..."
+            )
+            self.status_var.set(f"⏳ Автопилот: пауза {rem[0]}с перед повтором шага #{cur_idx + 1} ({self._autopilot_retry_count}/{max_retries})")
+            self._render_autopilot_board_in_editor(focus_idx=cur_idx, preserve_scroll=True)
+            rem[0] -= 1
+            self._autopilot_retry_timer_id = self.after(1000, _countdown_tick)
+
+        _countdown_tick()
+
     def stop_autopilot(self, silent: bool = False):
         was_running = self._autopilot_running
         stopped_idx = self._autopilot_step_idx
@@ -2692,7 +2945,9 @@ class AIBridgeApp(tk.Tk):
         self._autopilot_phase = "idle"
         self._autopilot_phase_note = ""
         self._autopilot_pending_commit = None
+        self._autopilot_retry_count = 0
         self._autopilot_cancel_verify_timer()
+        self._autopilot_cancel_retry_timer()
         self._stop_autopilot_timer_tick()
         self._autopilot_clear_pending_prompt()
 
@@ -2720,9 +2975,10 @@ class AIBridgeApp(tk.Tk):
             self.status_var.set("⏹ Автопилот остановлен.")
             self._render_autopilot_board_in_editor(focus_idx=stopped_idx)
 
-    def _autopilot_run_step(self, idx: int):
+    def _autopilot_run_step(self, idx: int, is_retry: bool = False):
         if not self._autopilot_running:
             return
+        self._autopilot_cancel_retry_timer()
         steps = self._get_active_steps()
         while idx < len(steps) and steps[idx].get("status") == "done":
             idx += 1
@@ -2734,21 +2990,31 @@ class AIBridgeApp(tk.Tk):
             self._autopilot_phase = "idle"
             self._autopilot_phase_note = ""
             self._autopilot_step_idx = None
+            self._autopilot_retry_count = 0
             self._refresh_steps_tree()
             self._render_autopilot_board_in_editor(focus_idx=max(0, len(steps) - 1), scroll_prev_green=True)
             self.bell()
             self.log_write("\n🎉 [АВТОПИЛОТ] ВСЕ ШАГИ ПЛАНА УСПЕШНО ВЫПОЛНЕНЫ!\n", "log_ok")
-            self.status_var.set("🎉 Автопилот: все шаги успешно выполнены!")
-            if self.auto_git_push_var.get() and self._get_active_pending_pushes():
-                self.log_write("🚀 [АВТОПИЛОТ] Отправляю накопленную пачку коммитов в один Push на GitHub...\n", "log_info")
-                self.commit_and_push_accumulated(is_auto=True)
+            pending_cnt = len(self._get_active_pending_pushes())
+            if pending_cnt > 0:
+                self.log_write(
+                    f"📦 [АВТОПИЛОТ] В очереди пушей накоплено: {pending_cnt} шт. — нажмите «🚀 Закоммитить и запушить» для отправки на GitHub.\n",
+                    "log_info",
+                )
+                self.status_var.set(f"🎉 Все шаги выполнены! В очереди пушей: {pending_cnt} шт. (нажмите «🚀 Закоммитить и запушить»).")
+            else:
+                self.status_var.set("🎉 Автопилот: все шаги успешно выполнены!")
             return
 
         step = steps[idx]
         step["status"] = "running"
         step["error"] = ""
         self._autopilot_step_idx = idx
-        self._autopilot_step_started_at = time.time()
+        if not is_retry:
+            self._autopilot_retry_count = 0
+            self._autopilot_step_started_at = time.time()
+        elif not getattr(self, "_autopilot_step_started_at", None):
+            self._autopilot_step_started_at = time.time()
         self._autopilot_need_rounds = 0
         self._autopilot_pending_commit = None
         self._autopilot_phase_note = "📦 Подготовка контекста и отправка промпта в Google AI Studio..."
@@ -3104,8 +3370,10 @@ class AIBridgeApp(tk.Tk):
 
     def _autopilot_fail_step(self, reason: str):
         self._autopilot_cancel_verify_timer()
+        self._autopilot_cancel_retry_timer()
         self._stop_autopilot_timer_tick()
         self._autopilot_clear_pending_prompt()
+        self._autopilot_retry_count = 0
         self._autopilot_pending_commit = None
         self._autopilot_running = False
         self._autopilot_phase = "idle"
@@ -3220,11 +3488,182 @@ class AIBridgeApp(tk.Tk):
 
     def _setup_styles(self):
         style = ttk.Style(self)
+        self._ttk_style = style
         style.theme_use("clam")
-        style.configure("Treeview", background="#1f1f22", foreground="#dcdcdc", fieldbackground="#1f1f22", rowheight=24, borderwidth=0, font=("Segoe UI", 9))
+        base = max(8, min(18, int(getattr(self, "ui_font_size_var", None).get() if hasattr(self, "ui_font_size_var") else 11)))
+        ui_sz = max(8, base - 1)
+        style.configure("Treeview", background="#1f1f22", foreground="#dcdcdc", fieldbackground="#1f1f22", rowheight=max(24, int(ui_sz * 2.5)), borderwidth=0, font=("Segoe UI", ui_sz))
         style.map("Treeview", background=[("selected", "#264f78")], foreground=[("selected", "#ffffff")])
-        style.configure("Search.Treeview", background="#252526", foreground="#e0e0e0", fieldbackground="#252526", rowheight=28, borderwidth=0, font=("Consolas", 9))
+        style.configure("Search.Treeview", background="#252526", foreground="#e0e0e0", fieldbackground="#252526", rowheight=max(26, int(ui_sz * 2.7)), borderwidth=0, font=("Consolas", ui_sz))
         style.map("Search.Treeview", background=[("selected", "#094771")], foreground=[("selected", "#ffffff")])
+
+    def _change_font_size(self, delta: int):
+        if not hasattr(self, "ui_font_size_var"):
+            self.ui_font_size_var = tk.IntVar(value=11)
+        cur = int(self.ui_font_size_var.get())
+        new_sz = max(8, min(18, cur + delta))
+        if new_sz == cur:
+            return
+        self.ui_font_size_var.set(new_sz)
+        self._apply_font_scale()
+        self._save_config()
+        self.status_var.set(f"🔤 Размер шрифта: {new_sz}")
+
+    def _apply_font_scale(self):
+        if not hasattr(self, "ui_font_size_var"):
+            self.ui_font_size_var = tk.IntVar(value=11)
+        sz = max(8, min(18, int(self.ui_font_size_var.get())))
+        ui_sz = max(8, sz - 1)
+        small_sz = max(8, sz - 2)
+        hdr_sz = sz + 1
+
+        if hasattr(self, "font_size_lbl"):
+            self.font_size_lbl.config(text=f"🔤 {sz}")
+
+        style = getattr(self, "_ttk_style", None)
+        if style is not None:
+            style.configure("Treeview", font=("Segoe UI", ui_sz), rowheight=max(24, int(ui_sz * 2.5)))
+            style.configure("Search.Treeview", font=("Consolas", ui_sz), rowheight=max(26, int(ui_sz * 2.7)))
+
+        if hasattr(self, "editor"):
+            self.editor.config(font=("Consolas", sz))
+            self.editor.tag_configure("header", font=("Consolas", hdr_sz, "bold"))
+            self.editor.tag_configure("step_ed_done_hdr", font=("Segoe UI", hdr_sz, "bold"))
+            self.editor.tag_configure("step_ed_done_body", font=("Segoe UI", sz))
+            self.editor.tag_configure("step_ed_run_hdr", font=("Segoe UI", hdr_sz, "bold"))
+            self.editor.tag_configure("step_ed_run_body", font=("Segoe UI", sz))
+            self.editor.tag_configure("step_ed_phase", font=("Segoe UI", ui_sz, "bold"))
+            self.editor.tag_configure("step_ed_err_hdr", font=("Segoe UI", hdr_sz, "bold"))
+            self.editor.tag_configure("step_ed_err_body", font=("Segoe UI", sz))
+            self.editor.tag_configure("step_ed_pend_hdr", font=("Segoe UI", hdr_sz, "bold"))
+            self.editor.tag_configure("step_ed_pend_body", font=("Segoe UI", sz))
+            self.editor.tag_configure("step_ed_meta", font=("Consolas", ui_sz))
+            self.editor.tag_configure("step_ed_lbl_task", font=("Segoe UI", ui_sz, "bold"))
+            self.editor.tag_configure("step_ed_lbl_meth", font=("Segoe UI", ui_sz, "bold"))
+            self.editor.tag_configure("step_ed_lbl_file", font=("Segoe UI", ui_sz, "bold"))
+            self.editor.tag_configure("step_ed_lbl_err", font=("Segoe UI", ui_sz, "bold"))
+            self.editor.tag_configure("step_ed_file_val", font=("Consolas", ui_sz, "bold"))
+            self.editor.tag_configure("step_ed_cls_val", font=("Consolas", ui_sz, "bold"))
+            self.editor.tag_configure("step_ed_meth_val", font=("Consolas", ui_sz, "bold"))
+            self.editor.tag_configure("step_ed_sep", font=("Consolas", ui_sz))
+            self.editor.tag_configure("step_ed_div", font=("Consolas", small_sz))
+
+        if hasattr(self, "log_box"):
+            self.log_box.config(font=("Consolas", ui_sz))
+            self.log_box.tag_configure("log_head", font=("Consolas", ui_sz, "bold"))
+            self.log_box.tag_configure("log_err", font=("Consolas", ui_sz, "bold"))
+
+        if hasattr(self, "err_box"):
+            self.err_box.config(font=("Consolas", ui_sz))
+            self.err_box.tag_configure("err_code", font=("Consolas", ui_sz, "bold"))
+            self.err_box.tag_configure("err_file", font=("Consolas", ui_sz, "bold"))
+            self.err_box.tag_configure("err_ok", font=("Consolas", ui_sz, "bold"))
+
+        if hasattr(self, "tree"):
+            self.tree.tag_configure("root_sln", font=("Segoe UI", ui_sz, "bold"))
+            self.tree.tag_configure("folder", font=("Segoe UI", ui_sz))
+            self.tree.tag_configure("file_cs", font=("Segoe UI", ui_sz))
+            self.tree.tag_configure("file_other", font=("Segoe UI", ui_sz))
+            self.tree.tag_configure("file_mod", font=("Segoe UI", ui_sz, "bold"))
+            self.tree.tag_configure("class_node", font=("Consolas", ui_sz, "bold"))
+            self.tree.tag_configure("method", font=("Consolas", ui_sz))
+            self.tree.tag_configure("method_mod", font=("Consolas", ui_sz, "bold"))
+
+        if hasattr(self, "search_tree"):
+            self.search_tree.tag_configure("cls_hit", font=("Consolas", ui_sz, "bold"))
+            self.search_tree.tag_configure("cls_path", font=("Segoe UI", small_sz))
+            self.search_tree.tag_configure("cls_group", font=("Segoe UI", small_sz, "bold"))
+            self.search_tree.tag_configure("cls_link", font=("Consolas", small_sz))
+
+        if hasattr(self, "steps_tree"):
+            self.steps_tree.tag_configure("step_pending", font=("Segoe UI", small_sz))
+            self.steps_tree.tag_configure("step_running", font=("Segoe UI", small_sz, "bold"))
+            self.steps_tree.tag_configure("step_done", font=("Segoe UI", small_sz, "bold"))
+            self.steps_tree.tag_configure("step_error", font=("Segoe UI", small_sz, "bold"))
+
+        if hasattr(self, "push_queue_tree"):
+            self.push_queue_tree.tag_configure("pq_item", font=("Segoe UI", small_sz, "bold"))
+            self.push_queue_tree.tag_configure("pq_desc", font=("Segoe UI", small_sz))
+
+        if hasattr(self, "search_entry"):
+            self.search_entry.config(font=("Segoe UI", sz))
+        if hasattr(self, "view_mode_lbl"):
+            self.view_mode_lbl.config(font=("Segoe UI", small_sz, "bold"))
+        if hasattr(self, "sticky_btn"):
+            self.sticky_btn.config(font=("Consolas", small_sz, "bold"))
+        if hasattr(self, "steps_title_lbl"):
+            self.steps_title_lbl.config(font=("Segoe UI", small_sz, "bold"))
+        if hasattr(self, "project_time_lbl"):
+            self.project_time_lbl.config(font=("Segoe UI", small_sz, "bold"))
+        if hasattr(self, "push_queue_title_lbl"):
+            self.push_queue_title_lbl.config(font=("Segoe UI", small_sz, "bold"))
+        if hasattr(self, "status_lbl"):
+            self.status_lbl.config(font=("Segoe UI", ui_sz))
+
+        self.after(40, lambda: self._reflow_ribbon(force=True))
+
+    def _reflow_ribbon(self, event=None, force: bool = False):
+        """Показывает блоки ленты активного режима (Код / Git) и переносит их на новую строку при узком окне."""
+        if not hasattr(self, "_ribbon_cards") or not hasattr(self, "_ribbon_inner"):
+            return
+        try:
+            self.update_idletasks()
+            avail_w = self.toolbar.winfo_width() - 16
+            if avail_w < 260:
+                avail_w = max(600, self.winfo_width() - 24)
+            cur_mode = self.active_view_mode or "code"
+            if (
+                not force
+                and getattr(self, "_last_ribbon_w", None) == avail_w
+                and getattr(self, "_last_ribbon_mode", None) == cur_mode
+                and getattr(self, "_ribbon_placed", False)
+            ):
+                return
+            self._last_ribbon_w = avail_w
+            self._last_ribbon_mode = cur_mode
+
+            visible_cards = []
+            for entry in self._ribbon_cards:
+                card, mode = entry if isinstance(entry, tuple) else (entry, "all")
+                if mode == "all" or mode == cur_mode:
+                    visible_cards.append(card)
+                else:
+                    card.place_forget()
+
+            rows: list[list[tuple[tk.Widget, int, int]]] = []
+            cur_row: list[tuple[tk.Widget, int, int]] = []
+            cur_w = 0
+            gap_x = 6
+            gap_y = 5
+
+            for card in visible_cards:
+                cw = max(110, card.winfo_reqwidth())
+                ch = max(56, card.winfo_reqheight())
+                if cur_row and (cur_w + cw > avail_w):
+                    rows.append(cur_row)
+                    cur_row = [(card, cw, ch)]
+                    cur_w = cw + gap_x
+                else:
+                    cur_row.append((card, cw, ch))
+                    cur_w += cw + gap_x
+            if cur_row:
+                rows.append(cur_row)
+
+            cur_y = 4
+            for r_cards in rows:
+                row_h = max(ch for _, _, ch in r_cards)
+                cur_x = 6
+                for card, cw, _ in r_cards:
+                    card.place(x=cur_x, y=cur_y, width=cw, height=row_h)
+                    card.lift()
+                    cur_x += cw + gap_x
+                cur_y += row_h + gap_y
+
+            self._ribbon_inner.pack_propagate(False)
+            self._ribbon_inner.config(height=max(64, cur_y + 1))
+            self._ribbon_placed = True
+        except Exception:
+            pass
 
     def _build_ui(self):
         # 1. ВКЛАДКИ ПРОЕКТОВ И ПЕРЕКЛЮЧАТЕЛЬ РЕЖИМОВ (СВЕРХУ КАК В FORK)
@@ -3233,102 +3672,134 @@ class AIBridgeApp(tk.Tk):
         self.tabs_container = tk.Frame(top_frame, bg="#16171a")
         self.tabs_container.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6, pady=4)
 
-        tk.Button(
-            top_frame, text="➕ Открыть проект", bg="#2b2e36", fg="#e6edf3",
-            activebackground="#3a3f4a", relief=tk.FLAT, font=("Segoe UI", 9, "bold"),
-            padx=12, pady=4, command=self.add_project_dialog, cursor="hand2"
-        ).pack(side=tk.RIGHT, padx=(4, 8), pady=4)
+        self.top_dropdown_menu = tk.Menu(self, tearoff=0, bg="#252730", fg="#e6edf3", activebackground="#0e639c", activeforeground="#ffffff", font=("Segoe UI", 9))
+        self.top_dropdown_menu.add_command(label="➕ Открыть проект (папку)...", command=self.add_project_dialog)
+        self.top_dropdown_menu.add_command(
+            label="⬇️ Клонировать проект с Git (URL)...",
+            command=lambda: getattr(self, "open_git_clone_dialog", self.add_project_dialog)(),
+        )
+        self.top_dropdown_menu.add_separator()
+        self.top_dropdown_menu.add_command(label="➡️ К реализации (F12)", command=self.goto_definition_at_cursor)
+        self.top_dropdown_menu.add_command(label="◀ Назад по коду (Alt+←)", command=self.navigate_back)
+        self.top_dropdown_menu.add_separator()
+        self.top_dropdown_menu.add_command(label="📜 Лог правок (в окне)", command=self.open_changes_log_here)
+        self.top_dropdown_menu.add_command(label="↗️ Открыть лог в Windows", command=self.open_changes_log_external)
+        self.top_dropdown_menu.add_command(label="↩️ Undo (отменить правку)", command=self.undo_last_apply)
+        self.top_dropdown_menu.add_separator()
+        self.top_dropdown_menu.add_command(label="🐙 Настройки GitHub / Git", command=self.open_github_settings_dialog)
+        self.top_dropdown_menu.add_command(label="🌐 Скрипт авто-моста (Tampermonkey)", command=self.show_and_copy_browser_script)
+        self.top_dropdown_menu.add_command(label="📖 Показать шпаргалку ИИ", command=self.show_cheatsheet_in_editor)
+        self.top_dropdown_menu.add_command(label="🔄 Обновить файлы проекта", command=self.reload_project)
+        self.top_dropdown_menu.add_separator()
+        self.top_dropdown_menu.add_command(label="🔤 Шрифт крупнее (Ctrl+)", command=lambda: self._change_font_size(1))
+        self.top_dropdown_menu.add_command(label="🔤 Шрифт мельче (Ctrl-)", command=lambda: self._change_font_size(-1))
+
+        def _open_top_menu():
+            bx = self.top_menu_btn.winfo_rootx()
+            by = self.top_menu_btn.winfo_rooty() + self.top_menu_btn.winfo_height()
+            self.top_dropdown_menu.post(bx, by)
+
+        self.top_menu_btn = tk.Button(
+            top_frame, text="☰ Меню ▾", bg="#2b2e36", fg="#e6edf3",
+            activebackground="#3a3f4a", activeforeground="#ffffff",
+            relief=tk.FLAT, font=("Segoe UI", 9, "bold"),
+            padx=10, pady=4, command=_open_top_menu, cursor="hand2"
+        )
+        self.top_menu_btn.pack(side=tk.RIGHT, padx=(4, 8), pady=4)
 
         mode_sw = tk.Frame(top_frame, bg="#22252c", highlightbackground="#343844", highlightthickness=1)
-        mode_sw.pack(side=tk.RIGHT, padx=6, pady=4)
+        mode_sw.pack(side=tk.RIGHT, padx=4, pady=4)
         self.mode_code_btn = tk.Button(
             mode_sw, text="💻 Код", bg="#0e639c", fg="#ffffff", activebackground="#1177bb",
-            relief=tk.FLAT, font=("Segoe UI", 9, "bold"), padx=11, pady=3,
+            relief=tk.FLAT, font=("Segoe UI", 9, "bold"), padx=10, pady=3,
             command=self.show_code_view, cursor="hand2"
         )
         self.mode_code_btn.pack(side=tk.LEFT)
         self.mode_git_btn = tk.Button(
             mode_sw, text="🌿 Git / Ветки", bg="#22252c", fg="#b0b8c4", activebackground="#343946",
-            relief=tk.FLAT, font=("Segoe UI", 9, "bold"), padx=11, pady=3,
+            relief=tk.FLAT, font=("Segoe UI", 9, "bold"), padx=10, pady=3,
             command=self.show_git_fork_view, cursor="hand2"
         )
         self.mode_git_btn.pack(side=tk.LEFT)
 
-        # 2. ЛЕНТА КОМАНД ПО БЛОКАМ (В СТИЛЕ MICROSOFT WORD RIBBON)
+        # 2. КОНТЕКСТНАЯ ЛЕНТА КОМАНД ПО РЕЖИМАМ (КОД / GIT) С АВТО-ПЕРЕНОСОМ
         toolbar = tk.Frame(self, bg="#1c1e23")
         self.toolbar = toolbar
         toolbar.pack(side=tk.TOP, fill=tk.X)
 
-        ribbon_inner = tk.Frame(toolbar, bg="#1c1e23", padx=8, pady=5)
+        ribbon_inner = tk.Frame(toolbar, bg="#1c1e23", padx=8, pady=4)
+        self._ribbon_inner = ribbon_inner
         ribbon_inner.pack(side=tk.TOP, fill=tk.X)
         tk.Frame(toolbar, bg="#30343e", height=1).pack(side=tk.BOTTOM, fill=tk.X)
 
+        self._ribbon_cards = []
+        self._ribbon_reflow_id = None
+
+        def _schedule_ribbon_reflow(e=None):
+            if self._ribbon_reflow_id:
+                try:
+                    self.after_cancel(self._ribbon_reflow_id)
+                except Exception:
+                    pass
+            self._ribbon_reflow_id = self.after(60, self._reflow_ribbon)
+
+        toolbar.bind("<Configure>", _schedule_ribbon_reflow)
+
         card_bg = "#24272e"
         btn_sec = {"bg": "#30343e", "fg": "#e6edf3", "activebackground": "#3e4350", "activeforeground": "#ffffff"}
-        bs = {"relief": tk.FLAT, "font": ("Segoe UI", 8, "bold"), "padx": 8, "pady": 4, "cursor": "hand2"}
+        bs = {"relief": tk.FLAT, "font": ("Segoe UI", 8, "bold"), "padx": 7, "pady": 3, "cursor": "hand2"}
         cb_st = {
             "bg": card_bg, "selectcolor": "#16181d", "activebackground": card_bg,
             "activeforeground": "#ffffff", "font": ("Segoe UI", 8, "bold"), "cursor": "hand2",
         }
 
-        def make_ribbon_group(title: str, accent: str):
+        def make_ribbon_group(title: str, accent: str, mode: str = "code"):
             card = tk.Frame(ribbon_inner, bg=card_bg, highlightbackground="#333742", highlightthickness=1)
-            card.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 7))
+            self._ribbon_cards.append((card, mode))
             tk.Frame(card, bg=accent, height=2).pack(side=tk.TOP, fill=tk.X)
-            body = tk.Frame(card, bg=card_bg, padx=6, pady=4)
+            body = tk.Frame(card, bg=card_bg, padx=5, pady=3)
             body.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
             r1 = tk.Frame(body, bg=card_bg)
             r1.pack(side=tk.TOP, fill=tk.X, pady=(0, 3))
             r2 = tk.Frame(body, bg=card_bg)
             r2.pack(side=tk.TOP, fill=tk.X)
-            tk.Label(card, text=title, bg="#1f2228", fg="#8b949e", font=("Segoe UI", 7, "bold"), pady=2).pack(side=tk.BOTTOM, fill=tk.X)
+            tk.Label(card, text=title, bg="#1f2228", fg="#8b949e", font=("Segoe UI", 7, "bold"), pady=1).pack(side=tk.BOTTOM, fill=tk.X)
             return r1, r2
 
-        # Блок 1: ИИ-МОСТ
-        g1_r1, g1_r2 = make_ribbon_group("ИИ-МОСТ", "#1f8ad6")
+        # Блок 1 (режим Код): ИИ-МОСТ
+        g1_r1, g1_r2 = make_ribbon_group("ИИ-МОСТ", "#1f8ad6", mode="code")
         tk.Button(g1_r1, text="⚡ Применить", bg="#0e639c", fg="white", activebackground="#1479bd", command=self.apply_from_clipboard, **bs).pack(side=tk.LEFT, padx=(0, 4))
         tk.Button(g1_r1, text="📥 Копировать файлы из ответа", bg="#0f7474", fg="white", activebackground="#159191", command=self.collect_requested_files_from_clipboard, **bs).pack(side=tk.LEFT, padx=(0, 4))
         tk.Button(g1_r1, text="🌐 Скрипт", command=self.show_and_copy_browser_script, **btn_sec, **bs).pack(side=tk.RIGHT)
         tk.Checkbutton(g1_r2, text="Авто-применение", variable=self.auto_apply_var, fg="#4ec9b0", **cb_st).pack(side=tk.LEFT, padx=(0, 6))
         tk.Button(g1_r2, text="🔧 Копировать методы из ответа", bg="#1f6a8a", fg="white", activebackground="#2784ab", command=self.collect_requested_methods_from_clipboard, **bs).pack(side=tk.LEFT, fill=tk.X, expand=True)
 
-        # Блок 2: КОПИРОВАНИЕ ДЛЯ ИИ
-        g2_r1, g2_r2 = make_ribbon_group("КОПИРОВАНИЕ ДЛЯ ИИ", "#2ea043")
+        # Блок 2 (режим Код): КОПИРОВАНИЕ ДЛЯ ИИ
+        g2_r1, g2_r2 = make_ribbon_group("КОПИРОВАНИЕ ДЛЯ ИИ", "#2ea043", mode="code")
         tk.Button(g2_r1, text="📋 Весь проект", bg="#238636", fg="white", activebackground="#2ea043", command=self.copy_project_with_prompt, **bs).pack(side=tk.LEFT, padx=(0, 4))
         tk.Button(g2_r1, text="📄 Файл / класс", command=self.copy_selected_item, **btn_sec, **bs).pack(side=tk.LEFT)
         tk.Button(g2_r2, text="📖 Шпаргалка", command=self.copy_cheatsheet_only, **btn_sec, **bs).pack(side=tk.LEFT, padx=(0, 4))
         tk.Button(g2_r2, text="📝 С коммитом", bg="#433866", fg="#ffffff", activebackground="#554780", command=self.copy_commit_cheatsheet_only, **bs).pack(side=tk.LEFT)
 
-        # Блок 3: GIT И GITHUB (FORK)
-        g3_r1, g3_r2 = make_ribbon_group("GIT И GITHUB (FORK)", "#8957e5")
-        self.ribbon_git_view_btn = tk.Button(g3_r1, text="🌿 Ветки и Граф", bg="#4f3d8a", fg="white", activebackground="#634dab", command=self.toggle_git_fork_view, **bs)
-        self.ribbon_git_view_btn.pack(side=tk.LEFT, padx=(0, 4))
-        self.git_pull_btn = tk.Button(g3_r1, text="⬇️ Pull", bg="#2b5b84", fg="#ffffff", activebackground="#3773a6", command=self._on_git_pull_button_click, **bs)
-        self.git_pull_btn.pack(side=tk.LEFT, padx=(0, 4))
-        tk.Button(g3_r1, text="🚀 Commit & Push", bg="#1f6f54", fg="#ffffff", activebackground="#29916e", command=self.open_manual_commit_dialog, **bs).pack(side=tk.LEFT)
-        tk.Checkbutton(g3_r2, text="Авто-Push", variable=self.auto_git_push_var, fg="#7ee787", **cb_st).pack(side=tk.LEFT, padx=(0, 4))
-        tk.Checkbutton(g3_r2, text="Авто-Pull", variable=self.auto_git_pull_var, fg="#9cdcfe", **cb_st).pack(side=tk.LEFT, padx=(0, 4))
-        tk.Checkbutton(g3_r2, text="🏷️ Авто-Tags", variable=self.auto_git_tags_var, fg="#f2cc60", **cb_st).pack(side=tk.LEFT, padx=(0, 6))
-        self.github_btn = tk.Button(g3_r2, text="🐙 GitHub", bg="#30343e", fg="#ffffff", activebackground="#3e4350", command=self.open_github_settings_dialog, **bs)
-        self.github_btn.pack(side=tk.RIGHT)
-
-        # Блок 4: СБОРКА И ЗАПУСК
-        g4_r1, g4_r2 = make_ribbon_group("СБОРКА И ЗАПУСК", "#d29922")
+        # Блок 3 (режим Код): СБОРКА И ЗАПУСК
+        g4_r1, g4_r2 = make_ribbon_group("СБОРКА И ЗАПУСК", "#d29922", mode="code")
         tk.Button(g4_r1, text="🔨 Сборка", bg="#5c5218", fg="#fff3b0", activebackground="#756820", command=self.build_project, **bs).pack(side=tk.LEFT, padx=(0, 4))
         tk.Button(g4_r1, text="▶️ Запуск", bg="#1e6f3d", fg="#ffffff", activebackground="#278f4f", command=self.run_project, **bs).pack(side=tk.LEFT, padx=(0, 4))
         tk.Button(g4_r1, text="⏹ Стоп", bg="#8c2323", fg="#ffffff", activebackground="#b02c2c", command=self.stop_project, **bs).pack(side=tk.LEFT)
         tk.Button(g4_r2, text="🔄 Обновить файлы", command=self.reload_project, **btn_sec, **bs).pack(side=tk.LEFT, fill=tk.X, expand=True)
 
-        # Блок 5: ИСТОРИЯ И ОТКАТ
-        g5_r1, g5_r2 = make_ribbon_group("ИСТОРИЯ", "#8b949e")
-        tk.Button(g5_r1, text="📜 Лог правок", bg="#6b4616", fg="white", activebackground="#85581c", command=self.open_changes_log_here, **bs).pack(side=tk.LEFT, padx=(0, 4))
-        tk.Button(g5_r1, text="↩️ Undo", bg="#6e3630", fg="#ffcccc", activebackground="#8a443c", command=self.undo_last_apply, **bs).pack(side=tk.LEFT)
-        tk.Button(g5_r2, text="↗️ Открыть в Windows", command=self.open_changes_log_external, **btn_sec, **bs).pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-        # Блок 6: НАВИГАЦИЯ ПО КОДУ
-        g6_r1, g6_r2 = make_ribbon_group("НАВИГАЦИЯ", "#569cd6")
-        tk.Button(g6_r1, text="➡️ К реализации (F12)", bg="#0e639c", fg="#ffffff", activebackground="#1479bd", command=self.goto_definition_at_cursor, **bs).pack(side=tk.LEFT, fill=tk.X, expand=True)
-        tk.Button(g6_r2, text="◀ Назад (Alt+←)", command=self.navigate_back, **btn_sec, **bs).pack(side=tk.LEFT, fill=tk.X, expand=True)
+        # Блок 4 (режим Git / Ветки): GIT И GITHUB (FORK)
+        g3_r1, g3_r2 = make_ribbon_group("GIT И GITHUB (FORK)", "#8957e5", mode="git")
+        self.ribbon_git_view_btn = tk.Button(g3_r1, text="💻 Вернуться к коду", bg="#4f3d8a", fg="white", activebackground="#634dab", command=self.toggle_git_fork_view, **bs)
+        self.ribbon_git_view_btn.pack(side=tk.LEFT, padx=(0, 4))
+        self.git_pull_btn = tk.Button(g3_r1, text="⬇️ Pull", bg="#2b5b84", fg="#ffffff", activebackground="#3773a6", command=self._on_git_pull_button_click, **bs)
+        self.git_pull_btn.pack(side=tk.LEFT, padx=(0, 4))
+        tk.Button(g3_r1, text="🚀 Commit & Push", bg="#1f6f54", fg="#ffffff", activebackground="#29916e", command=self.open_manual_commit_dialog, **bs).pack(side=tk.LEFT, padx=(0, 4))
+        tk.Button(g3_r1, text="⬇️ Clone", bg="#68217a", fg="#ffffff", activebackground="#823099", command=self.open_git_clone_dialog, **bs).pack(side=tk.LEFT)
+        tk.Checkbutton(g3_r2, text="Авто-Pull", variable=self.auto_git_pull_var, fg="#9cdcfe", **cb_st).pack(side=tk.LEFT, padx=(0, 4))
+        tk.Checkbutton(g3_r2, text="🏷️ Авто-Tags", variable=self.auto_git_tags_var, fg="#f2cc60", **cb_st).pack(side=tk.LEFT, padx=(0, 6))
+        self.github_btn = tk.Button(g3_r2, text="🐙 GitHub", bg="#30343e", fg="#ffffff", activebackground="#3e4350", command=self.open_github_settings_dialog, **bs)
+        self.github_btn.pack(side=tk.RIGHT)
 
         # 2.5 ПАНЕЛЬ EF CORE МИГРАЦИЙ (видна только для C# проектов с DbContext)
         self.ef_bar = tk.Frame(self, bg="#1d242d", pady=5, padx=10)
@@ -3353,17 +3824,12 @@ class AIBridgeApp(tk.Tk):
         main_paned.pack(fill=tk.BOTH, expand=True)
         main_paned.bind("<ButtonRelease-1>", lambda e: self.after(60, self._on_sash_dragged))
 
-        # --- КОЛОНКА 1 (СЛЕВА): СВЕРХУ АВТО-ШАГИ, СНИЗУ АККУМУЛЯТОР ПУШЕЙ ---
+        # --- КОЛОНКА 1 (СЛЕВА): АВТО-ШАГИ НА ВСЮ ВЫСОТУ + СЧЁТЧИК ПУШЕЙ СНИЗУ ---
         left_frame = tk.Frame(main_paned, bg="#1f1f22")
         main_paned.add(left_frame, minsize=210, width=310, stretch="never")
 
-        self.left_paned = tk.PanedWindow(left_frame, orient=tk.VERTICAL, bg="#1e1e1e", sashwidth=5, bd=0)
-        self.left_paned.pack(fill=tk.BOTH, expand=True)
-        self.left_paned.bind("<ButtonRelease-1>", lambda e: self.after(60, self._on_sash_dragged))
-
-        # Верх левой колонки: Авто-шаги (Autopilot)
-        steps_pane = tk.Frame(self.left_paned, bg="#1b1c20")
-        self.left_paned.add(steps_pane, minsize=150, height=380, stretch="always")
+        steps_pane = tk.Frame(left_frame, bg="#1b1c20")
+        steps_pane.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
 
         st_hdr = tk.Frame(steps_pane, bg="#252730")
         st_hdr.pack(side=tk.TOP, fill=tk.X)
@@ -3433,49 +3899,19 @@ class AIBridgeApp(tk.Tk):
         self.steps_menu.add_command(label="⬇️ Опустить ниже", command=lambda: self._move_step(1))
         self.steps_menu.add_command(label="🗑 Удалить шаг", command=self._delete_step)
 
-        # Низ левой колонки: Аккумулятор пушей (копим коммиты и отправляем одной пачкой)
-        push_pane = tk.Frame(self.left_paned, bg="#191c1f")
-        self.left_paned.add(push_pane, minsize=150, height=280, stretch="never")
-
-        pq_hdr = tk.Frame(push_pane, bg="#1f2a26")
-        pq_hdr.pack(side=tk.TOP, fill=tk.X)
-        self.push_queue_title_lbl = tk.Label(
-            pq_hdr, text="📦 ПУШИ В ОЧЕРЕДИ (0)", bg="#1f2a26", fg="#7ee787",
-            font=("Segoe UI", 8, "bold"), anchor="w", padx=8, pady=5
+        # Компактная строка внизу левой колонки: только счётчик накопленных пушей (без кнопки)
+        tk.Frame(left_frame, bg="#30343e", height=1).pack(side=tk.BOTTOM, fill=tk.X)
+        pq_mini_bar = tk.Frame(left_frame, bg="#1b2421", padx=8, pady=5)
+        pq_mini_bar.pack(side=tk.BOTTOM, fill=tk.X)
+        self.code_push_counter_lbl = tk.Label(
+            pq_mini_bar,
+            text="📦 Накоплено пушей: 0",
+            bg="#1b2421",
+            fg="#7ee787",
+            font=("Segoe UI", 8, "bold"),
+            anchor="w",
         )
-        self.push_queue_title_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-        pq_bar = tk.Frame(push_pane, bg="#1c2024", padx=4, pady=4)
-        pq_bar.pack(side=tk.TOP, fill=tk.X)
-        pq_bs = {"relief": tk.FLAT, "font": ("Segoe UI", 8, "bold"), "padx": 6, "pady": 3, "cursor": "hand2"}
-        self.push_batch_btn = tk.Button(
-            pq_bar, text="🚀 Закоммитить и запушить", bg="#1f6f54", fg="white",
-            activebackground="#29916e", command=self.commit_and_push_accumulated, **pq_bs
-        )
-        self.push_batch_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3))
-        tk.Button(pq_bar, text="➕", bg="#30343e", fg="#e6edf3", activebackground="#3e4350", command=self._add_pending_push_dialog, **pq_bs).pack(side=tk.LEFT, padx=(0, 3))
-        tk.Button(pq_bar, text="🗑", bg="#30343e", fg="#ffaaaa", activebackground="#4b2929", command=self._clear_pending_pushes_dialog, **pq_bs).pack(side=tk.LEFT)
-
-        pq_scroll = ttk.Scrollbar(push_pane)
-        pq_scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        self.push_queue_tree = ttk.Treeview(push_pane, yscrollcommand=pq_scroll.set, show="tree")
-        self.push_queue_tree.pack(fill=tk.BOTH, expand=True)
-        pq_scroll.config(command=self.push_queue_tree.yview)
-
-        self.push_queue_tree.tag_configure("pq_item", foreground="#e6edf3", font=("Segoe UI", 8, "bold"))
-        self.push_queue_tree.tag_configure("pq_desc", foreground="#9aa5b1", font=("Segoe UI", 8))
-
-        self.push_queue_tree.bind("<<TreeviewSelect>>", self._on_pending_push_select)
-        self.push_queue_tree.bind("<Double-1>", self._on_pending_push_double_click)
-        self.push_queue_tree.bind("<Button-3>", self._on_pending_push_right_click)
-
-        self.push_queue_menu = tk.Menu(self, tearoff=0, bg="#2d2d30", fg="white", activebackground="#0e639c")
-        self.push_queue_menu.add_command(label="🚀 Закоммитить и запушить всё пачкой", command=self.commit_and_push_accumulated)
-        self.push_queue_menu.add_command(label="👁 Показать итоговый коммит", command=self._show_pending_pushes_preview_in_editor)
-        self.push_queue_menu.add_separator()
-        self.push_queue_menu.add_command(label="✏️ Редактировать запись", command=self._on_pending_push_double_click)
-        self.push_queue_menu.add_command(label="🗑 Удалить выбранную запись", command=self._delete_selected_pending_push)
-        self.push_queue_menu.add_command(label="🧹 Очистить всю очередь", command=self._clear_pending_pushes_dialog)
+        self.code_push_counter_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         # --- КОЛОНКА 2 (ЦЕНТР): РЕДАКТОР КОДА С ПОДСВЕТКОЙ VS + НИЖНИЙ ЛОГ ---
         center_paned = tk.PanedWindow(main_paned, orient=tk.VERTICAL, bg="#1e1e1e", sashwidth=5, bd=0)
@@ -3510,7 +3946,7 @@ class AIBridgeApp(tk.Tk):
         ed_scroll_x = ttk.Scrollbar(editor_frame, orient=tk.HORIZONTAL)
         ed_scroll_x.pack(side=tk.BOTTOM, fill=tk.X)
 
-        self.editor = tk.Text(editor_frame, bg="#1e1e1e", fg="#dcdcdc", insertbackground="white", font=("Consolas", 10), relief=tk.FLAT, padx=10, pady=8, yscrollcommand=self._on_editor_yscroll, xscrollcommand=ed_scroll_x.set, wrap=tk.NONE)
+        self.editor = tk.Text(editor_frame, bg="#1e1e1e", fg="#dcdcdc", insertbackground="white", font=("Consolas", 11), relief=tk.FLAT, padx=10, pady=8, yscrollcommand=self._on_editor_yscroll, xscrollcommand=ed_scroll_x.set, wrap=tk.WORD)
         self.editor.pack(fill=tk.BOTH, expand=True)
         ed_scroll_y.config(command=self.editor.yview)
         ed_scroll_x.config(command=self.editor.xview)
@@ -3543,16 +3979,25 @@ class AIBridgeApp(tk.Tk):
         self.editor.tag_configure("syn_str", foreground="#d69d85")      # Оранжевые строки "..."
         self.editor.tag_configure("syn_comment", foreground="#57a64a")  # Зеленые комментарии // и #
         self.editor.tag_configure("search_hit", background="#7a5b14", foreground="#ffffff")
-        self.editor.tag_configure("step_ed_done_hdr", foreground="#7ee787", background="#163022", font=("Consolas", 10, "bold"))
-        self.editor.tag_configure("step_ed_done_body", foreground="#c9f2d0", background="#13261c", font=("Consolas", 9))
-        self.editor.tag_configure("step_ed_run_hdr", foreground="#ffd166", background="#3d3210", font=("Consolas", 10, "bold"))
-        self.editor.tag_configure("step_ed_run_body", foreground="#fff1c2", background="#2d250d", font=("Consolas", 9))
-        self.editor.tag_configure("step_ed_phase", foreground="#ffd166", background="#2d250d", font=("Consolas", 9, "bold"))
-        self.editor.tag_configure("step_ed_err_hdr", foreground="#ff7b72", background="#451c1f", font=("Consolas", 10, "bold"))
-        self.editor.tag_configure("step_ed_err_body", foreground="#ffd0cc", background="#301517", font=("Consolas", 9))
-        self.editor.tag_configure("step_ed_pend_hdr", foreground="#9cdcfe", background="#252529", font=("Consolas", 10, "bold"))
-        self.editor.tag_configure("step_ed_pend_body", foreground="#b8b8b8", font=("Consolas", 9))
-        self.editor.tag_configure("step_ed_meta", foreground="#8b949e", font=("Consolas", 8))
+        self.editor.tag_configure("step_ed_done_hdr", foreground="#7ee787", background="#153524", font=("Segoe UI", 10, "bold"))
+        self.editor.tag_configure("step_ed_done_body", foreground="#e6f7ea", background="#12261c", font=("Segoe UI", 10))
+        self.editor.tag_configure("step_ed_run_hdr", foreground="#ffe066", background="#453710", font=("Segoe UI", 10, "bold"))
+        self.editor.tag_configure("step_ed_run_body", foreground="#fff7d6", background="#2d240c", font=("Segoe UI", 10))
+        self.editor.tag_configure("step_ed_phase", foreground="#ffcf56", background="#2d240c", font=("Segoe UI", 9, "bold"))
+        self.editor.tag_configure("step_ed_err_hdr", foreground="#ff857d", background="#4d1d21", font=("Segoe UI", 10, "bold"))
+        self.editor.tag_configure("step_ed_err_body", foreground="#ffd6d2", background="#331619", font=("Segoe UI", 10))
+        self.editor.tag_configure("step_ed_pend_hdr", foreground="#9cdcfe", background="#262933", font=("Segoe UI", 10, "bold"))
+        self.editor.tag_configure("step_ed_pend_body", foreground="#d8dee9", background="#1f2128", font=("Segoe UI", 10))
+        self.editor.tag_configure("step_ed_meta", foreground="#94a3b8", font=("Consolas", 9))
+        self.editor.tag_configure("step_ed_lbl_task", foreground="#6ec1ff", font=("Segoe UI", 9, "bold"))
+        self.editor.tag_configure("step_ed_lbl_meth", foreground="#d8a0df", font=("Segoe UI", 9, "bold"))
+        self.editor.tag_configure("step_ed_lbl_file", foreground="#4ec9b0", font=("Segoe UI", 9, "bold"))
+        self.editor.tag_configure("step_ed_lbl_err", foreground="#ff6b6b", background="#331619", font=("Segoe UI", 9, "bold"))
+        self.editor.tag_configure("step_ed_file_val", foreground="#7ee787", font=("Consolas", 9, "bold"))
+        self.editor.tag_configure("step_ed_cls_val", foreground="#4ec9b0", font=("Consolas", 9, "bold"))
+        self.editor.tag_configure("step_ed_meth_val", foreground="#dcdcaa", font=("Consolas", 9, "bold"))
+        self.editor.tag_configure("step_ed_sep", foreground="#6e7681", font=("Consolas", 9))
+        self.editor.tag_configure("step_ed_div", foreground="#303644", font=("Consolas", 8))
 
         # Нижняя область: слева Лог/Консоль, справа Ошибки проекта (как в Visual Studio)
         bottom_paned = tk.PanedWindow(center_paned, orient=tk.HORIZONTAL, bg="#1e1e1e", sashwidth=5, bd=0)
@@ -3589,13 +4034,13 @@ class AIBridgeApp(tk.Tk):
 
         err_top = tk.Frame(err_frame, bg="#3a1d1d")
         err_top.pack(side=tk.TOP, fill=tk.X)
-        self.err_title_lbl = tk.Label(err_top, text="🔴 ОШИБКИ ПРОЕКТА (0)", bg="#3a1d1d", fg="#ffb3a7",
+        self.err_title_lbl = tk.Label(err_top, text="🔴 ОШИБКИ (0)", bg="#3a1d1d", fg="#ffb3a7",
                                       font=("Segoe UI", 9, "bold"), padx=8, pady=4)
         self.err_title_lbl.pack(side=tk.LEFT)
         tk.Button(err_top, text="🧹", bg="#4f2929", fg="#ffcccc", relief=tk.FLAT, font=("Segoe UI", 8), padx=6, pady=2,
                   command=self.clear_errors, cursor="hand2").pack(side=tk.RIGHT, padx=(2, 4), pady=2)
-        tk.Button(err_top, text="📋 Копировать все ошибки (для ИИ)", bg="#9c2b2b", fg="white",
-                  activebackground="#bd3535", relief=tk.FLAT, font=("Segoe UI", 8, "bold"), padx=8, pady=2,
+        tk.Button(err_top, text="📋 Для ИИ", bg="#9c2b2b", fg="white",
+                  activebackground="#bd3535", relief=tk.FLAT, font=("Segoe UI", 8, "bold"), padx=7, pady=2,
                   command=self.copy_all_errors_for_ai, cursor="hand2").pack(side=tk.RIGHT, padx=4, pady=2)
 
         err_scroll = ttk.Scrollbar(err_frame)
@@ -3637,9 +4082,9 @@ class AIBridgeApp(tk.Tk):
         opt_frame.pack(side=tk.TOP, fill=tk.X)
         cb_st_r = {"bg": "#252526", "selectcolor": "#1e1e1e", "activebackground": "#252526", "font": ("Segoe UI", 8, "bold"), "cursor": "hand2"}
 
-        tk.Checkbutton(opt_frame, text="Aa Регистр", variable=self.search_case_var, fg="#9cdcfe", activeforeground="#ffffff", command=self.on_search_options_changed, **cb_st_r).pack(side=tk.LEFT, padx=(0, 4))
-        tk.Checkbutton(opt_frame, text="Слово целиком", variable=self.search_whole_var, fg="#dcdcaa", activeforeground="#ffffff", command=self.on_search_options_changed, **cb_st_r).pack(side=tk.LEFT, padx=4)
-        tk.Checkbutton(opt_frame, text="✨ Умный поиск", variable=self.smart_search_var, fg="#4ec9b0", activeforeground="#7ee787", **cb_st_r).pack(side=tk.LEFT, padx=4)
+        tk.Checkbutton(opt_frame, text="Aa", variable=self.search_case_var, fg="#9cdcfe", activeforeground="#ffffff", command=self.on_search_options_changed, **cb_st_r).pack(side=tk.LEFT, padx=(0, 4))
+        tk.Checkbutton(opt_frame, text="Целиком", variable=self.search_whole_var, fg="#dcdcaa", activeforeground="#ffffff", command=self.on_search_options_changed, **cb_st_r).pack(side=tk.LEFT, padx=4)
+        tk.Checkbutton(opt_frame, text="✨ Умный", variable=self.smart_search_var, fg="#4ec9b0", activeforeground="#7ee787", **cb_st_r).pack(side=tk.LEFT, padx=4)
 
         self.search_count_lbl = tk.Label(search_pane, text="Введите слово или 2x клик по слову в коде", bg="#252526", fg="#999999", font=("Segoe UI", 8), anchor="w", padx=10)
         self.search_count_lbl.pack(side=tk.TOP, fill=tk.X, pady=(2, 4))
@@ -3694,8 +4139,10 @@ class AIBridgeApp(tk.Tk):
 
         # Статус-бар
         self.status_var = tk.StringVar(value="Готов к работе! Вводите слово в поиске справа, чтобы найти нужные классы.")
-        tk.Label(self, textvariable=self.status_var, bg="#007acc", fg="white", font=("Segoe UI", 9), anchor="w", padx=10, pady=3).pack(side=tk.BOTTOM, fill=tk.X)
+        self.status_lbl = tk.Label(self, textvariable=self.status_var, bg="#007acc", fg="white", font=("Segoe UI", 10), anchor="w", padx=10, pady=3)
+        self.status_lbl.pack(side=tk.BOTTOM, fill=tk.X)
 
+        self.after(60, lambda: self._reflow_ribbon(force=True))
         self.show_cheatsheet_in_editor()
 
     # ================= КЭШ И ПЕРЕЗАГРУЗКА ПРОЕКТА =================
@@ -4080,6 +4527,7 @@ class AIBridgeApp(tk.Tk):
         self.current_file = rel_path
         self.current_line = target_line
 
+        self.editor.config(wrap=tk.NONE)
         self.editor.delete("1.0", tk.END)
         if rel_path in self.file_diffs and self.file_diffs[rel_path]:
             self.view_mode_lbl.config(text=f"⚡ Diff + Код: {rel_path} (стр. {target_line})")
@@ -4412,6 +4860,9 @@ class AIBridgeApp(tk.Tk):
                         v_mode = d.get("step_verify_mode", "Сборка + запуск")
                         if v_mode in ("Сборка + запуск", "Только сборка", "Без проверки"):
                             self.step_verify_mode_var.set(v_mode)
+                        saved_fs = d.get("ui_font_size", 11)
+                        if isinstance(saved_fs, (int, float)):
+                            self.ui_font_size_var.set(max(8, min(18, int(saved_fs))))
                         self.search_case_var.set(d.get("search_case", False))
                         self.search_whole_var.set(d.get("search_whole", False))
                         self.smart_search_var.set(d.get("smart_search", True))
@@ -4424,9 +4875,10 @@ class AIBridgeApp(tk.Tk):
                             "geometry": d.get("geometry"),
                             "zoomed": d.get("zoomed", False),
                             "left_width": d.get("left_width", 300),
-                            "right_width": d.get("right_width", 320),
+                            "right_width": d.get("right_width", 310),
                             "log_height": d.get("log_height", 210),
-                            "steps_height": d.get("steps_height", 260),
+                            "push_queue_height": d.get("push_queue_height", d.get("steps_height", 260)),
+                            "tree_height": d.get("tree_height", 360),
                         }
                 except Exception:
                     pass
@@ -4439,6 +4891,7 @@ class AIBridgeApp(tk.Tk):
             self.active_project = self.projects[0]
 
         self._load_project_git_prefs(self.active_project, legacy_push, legacy_pull, legacy_tags)
+        self._apply_font_scale()
 
         if self._saved_layout.get("geometry"):
             try:
@@ -4457,13 +4910,20 @@ class AIBridgeApp(tk.Tk):
         self._refresh_pending_pushes_tree()
         self.after(120, self._restore_sashes)
         self.after(400, self._restore_sashes)
+        self.after(200, lambda: self._reflow_ribbon(force=True))
 
     def _on_window_configure(self, event):
-        if event.widget is not self or not self._layout_restored:
+        if event.widget is not self:
             return
         if self._resize_after_id:
             self.after_cancel(self._resize_after_id)
-        self._resize_after_id = self.after(90, self._restore_sashes)
+
+        def _after_resize():
+            self._reflow_ribbon()
+            if self._layout_restored:
+                self._restore_sashes()
+
+        self._resize_after_id = self.after(80, _after_resize)
 
     def _on_sash_dragged(self):
         """Запоминаем ширину/высоту панелей ТОЛЬКО когда пользователь сам двигает разделитель."""
@@ -4478,10 +4938,16 @@ class AIBridgeApp(tk.Tk):
             self._saved_layout["left_width"] = max(200, s0)
             self._saved_layout["right_width"] = max(180, total_w - s1)
             self._saved_layout["log_height"] = max(110, total_h - sc)
-            left_h = self.left_paned.winfo_height()
-            if left_h > 260:
-                sl = self.left_paned.sash_coord(0)[1]
-                self._saved_layout["steps_height"] = max(140, left_h - sl)
+            if hasattr(self, "left_paned"):
+                left_h = self.left_paned.winfo_height()
+                if left_h > 260:
+                    sl = self.left_paned.sash_coord(0)[1]
+                    self._saved_layout["push_queue_height"] = max(140, left_h - sl)
+            if hasattr(self, "right_paned"):
+                right_h = self.right_paned.winfo_height()
+                if right_h > 260:
+                    sr = self.right_paned.sash_coord(0)[1]
+                    self._saved_layout["tree_height"] = max(150, right_h - sr)
             self._save_config()
         except Exception:
             pass
@@ -4493,17 +4959,30 @@ class AIBridgeApp(tk.Tk):
         try:
             total_w = self.main_paned.winfo_width()
             total_h = self.center_paned.winfo_height()
-            if total_w > 500 and total_h > 300:
-                lw = max(200, min(int(self._saved_layout.get("left_width") or 300), total_w - 420))
-                rw = max(180, min(int(self._saved_layout.get("right_width") or 320), total_w - lw - 240))
+            if total_w > 500 and total_h > 260:
+                saved_lw = int(self._saved_layout.get("left_width") or 300)
+                saved_rw = int(self._saved_layout.get("right_width") or 310)
+                if total_w < 1150:
+                    max_side = max(210, int(total_w * 0.27))
+                    lw = max(210, min(saved_lw, max_side))
+                    rw = max(200, min(saved_rw, max_side))
+                else:
+                    lw = max(210, min(saved_lw, total_w - 460))
+                    rw = max(200, min(saved_rw, total_w - lw - 280))
                 lh = max(110, min(int(self._saved_layout.get("log_height") or 210), total_h - 180))
                 self.main_paned.sash_place(0, lw, 0)
                 self.main_paned.sash_place(1, total_w - rw, 0)
                 self.center_paned.sash_place(0, 0, total_h - lh)
-                left_h = self.left_paned.winfo_height()
-                if left_h > 280:
-                    sh = max(140, min(int(self._saved_layout.get("steps_height") or 260), left_h - 140))
-                    self.left_paned.sash_place(0, 0, left_h - sh)
+                if hasattr(self, "left_paned"):
+                    left_h = self.left_paned.winfo_height()
+                    if left_h > 260:
+                        pqh = max(140, min(int(self._saved_layout.get("push_queue_height") or 260), left_h - 150))
+                        self.left_paned.sash_place(0, 0, left_h - pqh)
+                if hasattr(self, "right_paned"):
+                    right_h = self.right_paned.winfo_height()
+                    if right_h > 260:
+                        th = max(150, min(int(self._saved_layout.get("tree_height") or 360), right_h - 160))
+                        self.right_paned.sash_place(0, 0, right_h - th)
                 self._layout_restored = True
         except Exception:
             pass
@@ -4533,6 +5012,7 @@ class AIBridgeApp(tk.Tk):
                 "project_pending_pushes": self._project_pending_pushes,
                 "project_total_time_sec": self._get_project_total_time_map(),
                 "step_verify_mode": self.step_verify_mode_var.get(),
+                "ui_font_size": int(self.ui_font_size_var.get()) if hasattr(self, "ui_font_size_var") else 11,
                 "search_case": self.search_case_var.get(),
                 "search_whole": self.search_whole_var.get(),
                 "smart_search": self.smart_search_var.get(),
@@ -4544,9 +5024,10 @@ class AIBridgeApp(tk.Tk):
                 "geometry": self._saved_layout.get("geometry"),
                 "zoomed": self._saved_layout.get("zoomed", False),
                 "left_width": self._saved_layout.get("left_width", 300),
-                "right_width": self._saved_layout.get("right_width", 320),
+                "right_width": self._saved_layout.get("right_width", 310),
                 "log_height": self._saved_layout.get("log_height", 210),
-                "steps_height": self._saved_layout.get("steps_height", 260),
+                "push_queue_height": self._saved_layout.get("push_queue_height", 260),
+                "tree_height": self._saved_layout.get("tree_height", 360),
             }
             with open(CONFIG_FILE, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
@@ -4554,6 +5035,65 @@ class AIBridgeApp(tk.Tk):
             pass
 
     def _on_close(self):
+        pending_total = 0
+        pending_projs = []
+        for pk, items in self._project_pending_pushes.items():
+            if items:
+                pending_total += len(items)
+                proj_name = os.path.basename(pk.rstrip("/\\"))
+                pending_projs.append(f"• {proj_name} ({len(items)} шт.)")
+
+        if pending_total > 0:
+            win = tk.Toplevel(self)
+            win.title("⚠️ Неотправленные изменения")
+            win.geometry("500x280")
+            win.configure(bg="#1e1e1e")
+            win.transient(self)
+            win.grab_set()
+
+            tk.Label(
+                win, text=f"В очереди осталось {pending_total} неотправленных пушей!",
+                bg="#1e1e1e", fg="#ffb86c", font=("Segoe UI", 10, "bold"), pady=10
+            ).pack(fill=tk.X)
+
+            txt = tk.Text(win, height=5, bg="#252526", fg="#dcdcdc", font=("Segoe UI", 9), relief=tk.FLAT, padx=10, pady=10)
+            txt.pack(fill=tk.BOTH, expand=True, padx=15)
+            txt.insert("1.0", "Проекты с ожидающими изменениями:\n" + "\n".join(pending_projs))
+            txt.config(state=tk.DISABLED)
+
+            btn_frame = tk.Frame(win, bg="#1e1e1e", pady=15)
+            btn_frame.pack(fill=tk.X)
+
+            def _push_and_close():
+                win.destroy()
+                self.status_var.set("⏳ Отправляю пуши перед закрытием...")
+                self.update_idletasks()
+                for pk, items in list(self._project_pending_pushes.items()):
+                    if items:
+                        if self._norm_proj_key(self.active_project) != pk:
+                            self.switch_project(pk)
+                        self.commit_and_push_accumulated(is_auto=True)
+                self.after(1500, self._wait_pushes_and_close)
+
+            def _close_without_push():
+                win.destroy()
+                self._force_close()
+
+            bs = {"relief": tk.FLAT, "font": ("Segoe UI", 9, "bold"), "padx": 10, "pady": 5, "cursor": "hand2"}
+            tk.Button(btn_frame, text="🚀 Запушить сейчас и закрыть", bg="#1f6f54", fg="white", command=_push_and_close, **bs).pack(side=tk.LEFT, padx=(15, 5))
+            tk.Button(btn_frame, text="🚪 Закрыть без пуша", bg="#6e3630", fg="white", command=_close_without_push, **bs).pack(side=tk.LEFT, padx=5)
+            tk.Button(btn_frame, text="Отмена", bg="#333337", fg="#cccccc", command=win.destroy, **bs).pack(side=tk.RIGHT, padx=(5, 15))
+            return
+
+        self._force_close()
+
+    def _wait_pushes_and_close(self):
+        if getattr(self, "_push_batch_busy", False):
+            self.after(1000, self._wait_pushes_and_close)
+        else:
+            self._force_close()
+
+    def _force_close(self):
         self.stop_autopilot(silent=True)
         self.stop_project(silent=True)
         self._save_config()
@@ -5030,6 +5570,109 @@ class AIBridgeApp(tk.Tk):
             if folder not in self.projects:
                 self.projects.append(folder)
             self.switch_project(folder)
+
+    def open_git_clone_dialog(self):
+        win = tk.Toplevel(self)
+        win.title("⬇️ Клонировать репозиторий (Git Clone)")
+        win.geometry("600x260")
+        win.configure(bg="#1e1e1e")
+        win.transient(self)
+        win.grab_set()
+
+        body = tk.Frame(win, bg="#1e1e1e", padx=14, pady=12)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        tk.Label(body, text="URL репозитория (HTTPS или SSH):", bg="#1e1e1e", fg="#dcdcdc", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill=tk.X)
+        url_var = tk.StringVar()
+        url_ent = tk.Entry(body, textvariable=url_var, bg="#2d2d30", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Consolas", 10))
+        url_ent.pack(fill=tk.X, ipady=4, pady=(4, 12))
+
+        clip = self.get_clipboard().strip()
+        if clip.startswith(("http://", "https://", "git@")) and (".git" in clip or "github.com" in clip):
+            url_var.set(clip)
+
+        tk.Label(body, text="Папка для сохранения (куда клонировать):", bg="#1e1e1e", fg="#dcdcdc", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill=tk.X)
+        dir_row = tk.Frame(body, bg="#1e1e1e")
+        dir_row.pack(fill=tk.X, pady=(4, 12))
+
+        def_dir = os.path.abspath(os.path.join(self.active_project or ".", ".."))
+        dir_var = tk.StringVar(value=def_dir)
+        dir_ent = tk.Entry(dir_row, textvariable=dir_var, bg="#2d2d30", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Consolas", 10))
+        dir_ent.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=4)
+
+        def _browse_dir():
+            d = filedialog.askdirectory(title="Выберите папку для клонирования", initialdir=dir_var.get())
+            if d:
+                dir_var.set(os.path.abspath(d))
+
+        tk.Button(dir_row, text="Обзор...", bg="#3a3d41", fg="white", relief=tk.FLAT, font=("Segoe UI", 9), padx=8, command=_browse_dir, cursor="hand2").pack(side=tk.LEFT, padx=(6, 0))
+
+        tk.Label(body, text="Имя папки проекта (оставьте пустым для авто-определения):", bg="#1e1e1e", fg="#dcdcdc", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill=tk.X)
+        name_var = tk.StringVar()
+        name_ent = tk.Entry(body, textvariable=name_var, bg="#2d2d30", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Consolas", 10))
+        name_ent.pack(fill=tk.X, ipady=4, pady=(4, 16))
+
+        def _on_url_change(*_):
+            u = url_var.get().strip()
+            if u and not name_var.get().strip():
+                base = u.rstrip("/").split("/")[-1]
+                if base.endswith(".git"):
+                    base = base[:-4]
+                if base:
+                    name_var.set(base)
+
+        url_var.trace_add("write", _on_url_change)
+        if url_var.get():
+            _on_url_change()
+
+        btn_row = tk.Frame(body, bg="#1e1e1e")
+        btn_row.pack(fill=tk.X)
+
+        def do_clone():
+            url = url_var.get().strip()
+            base_dir = dir_var.get().strip()
+            p_name = name_var.get().strip()
+            if not url or not base_dir:
+                messagebox.showwarning("Ошибка", "Укажите URL и папку для сохранения!", parent=win)
+                return
+            if not p_name:
+                p_name = url.rstrip("/").split("/")[-1]
+                if p_name.endswith(".git"):
+                    p_name = p_name[:-4]
+            if not p_name:
+                p_name = "cloned_repo"
+
+            target_path = os.path.join(base_dir, p_name)
+            if os.path.exists(target_path) and os.listdir(target_path):
+                messagebox.showerror("Ошибка", f"Папка уже существует и не пуста:\n{target_path}", parent=win)
+                return
+
+            win.destroy()
+            self.log_write(f"\n⬇️ [Git Clone] Клонирую {url} в {target_path}...\n", "log_head")
+            self.status_var.set(f"⏳ Клонирую репозиторий: {p_name}...")
+
+            def worker():
+                os.makedirs(base_dir, exist_ok=True)
+                rc, out = self._run_git(["clone", url, p_name], cwd=base_dir, use_auth=True, timeout=300)
+                if rc == 0:
+                    self.after(0, lambda: (
+                        self.log_write(f"✅ [Git Clone] Успешно клонировано в {target_path}!\n", "log_ok"),
+                        self.status_var.set(f"✅ Проект {p_name} успешно клонирован!"),
+                        self.projects.append(target_path) if target_path not in self.projects else None,
+                        self.switch_project(target_path)
+                    ))
+                else:
+                    self.after(0, lambda: (
+                        self.log_write(f"❌ [Git Clone] Ошибка клонирования:\n{out.strip()}\n", "log_err"),
+                        self.status_var.set("🔴 Ошибка клонирования (см. лог).")
+                    ))
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        bs_d = {"relief": tk.FLAT, "font": ("Segoe UI", 9, "bold"), "padx": 12, "pady": 6, "cursor": "hand2"}
+        tk.Button(btn_row, text="⬇️ Клонировать", bg="#1f6f54", fg="white", activebackground="#29916e", command=do_clone, **bs_d).pack(side=tk.LEFT)
+        tk.Button(btn_row, text="Отмена", bg="#333337", fg="#cccccc", activebackground="#44444a", command=win.destroy, **bs_d).pack(side=tk.RIGHT)
+        url_ent.focus_set()
 
     def close_project_tab(self, proj_path):
         if proj_path in self.projects and len(self.projects) > 1:
@@ -6509,6 +7152,8 @@ class AIBridgeApp(tk.Tk):
                 bg="#1d5c46" if connected else "#3a3d41",
                 activebackground="#26785c" if connected else "#4b4e52",
             )
+            if self.active_view_mode == "git":
+                self.after(20, lambda: self._reflow_ribbon(force=True))
 
     def _refresh_github_status_async(self):
         def worker():
@@ -6965,29 +7610,38 @@ class AIBridgeApp(tk.Tk):
         return found
 
     def _update_git_pull_button_ui(self, conflicts: int = 0, behind: int = 0):
-        if not hasattr(self, "git_pull_btn") or not self.git_pull_btn.winfo_exists():
-            return
-        if conflicts > 0:
-            self.git_pull_btn.config(
-                text=f"⚠️ Конфликты ({conflicts})",
-                bg="#b02c2c",
-                fg="#ffffff",
-                activebackground="#d43838",
-            )
-        elif behind > 0:
-            self.git_pull_btn.config(
-                text=f"⬇️ Pull (↓{behind})",
-                bg="#b36b00",
-                fg="#ffffff",
-                activebackground="#d17f00",
-            )
-        else:
-            self.git_pull_btn.config(
-                text="⬇️ Pull",
-                bg="#2b5b84",
-                fg="#ffffff",
-                activebackground="#3773a6",
-            )
+        if hasattr(self, "git_pull_btn") and self.git_pull_btn.winfo_exists():
+            if conflicts > 0:
+                self.git_pull_btn.config(
+                    text=f"⚠️ Конфликты ({conflicts})",
+                    bg="#b02c2c",
+                    fg="#ffffff",
+                    activebackground="#d43838",
+                )
+            elif behind > 0:
+                self.git_pull_btn.config(
+                    text=f"⬇️ Pull (↓{behind})",
+                    bg="#b36b00",
+                    fg="#ffffff",
+                    activebackground="#d17f00",
+                )
+            else:
+                self.git_pull_btn.config(
+                    text="⬇️ Pull",
+                    bg="#2b5b84",
+                    fg="#ffffff",
+                    activebackground="#3773a6",
+                )
+            if self.active_view_mode == "git":
+                self.after(20, lambda: self._reflow_ribbon(force=True))
+
+        if hasattr(self, "mode_git_btn") and self.mode_git_btn.winfo_exists():
+            if conflicts > 0:
+                self.mode_git_btn.config(text=f"🌿 Git ⚠️{conflicts}")
+            elif behind > 0:
+                self.mode_git_btn.config(text=f"🌿 Git ↓{behind}")
+            else:
+                self.mode_git_btn.config(text="🌿 Git / Ветки")
 
     def _on_git_pull_button_click(self):
         if not self.active_project or not os.path.isdir(self.active_project):
@@ -8012,8 +8666,8 @@ class AIBridgeApp(tk.Tk):
 
     def open_github_settings_dialog(self):
         win = tk.Toplevel(self)
-        win.title("🐙 GitHub & Git — Вход и авто-пуш")
-        win.geometry("700x695")
+        win.title("🐙 GitHub & Git — Вход и настройки репозитория")
+        win.geometry("700x715")
         win.configure(bg="#1e1e1e")
         win.transient(self)
         win.grab_set()
@@ -8326,7 +8980,7 @@ class AIBridgeApp(tk.Tk):
 
         tk.Checkbutton(
             repo_box,
-            text="🐙 Автоматически отправлять накопленную пачку пушей одним коммитом после завершения всех Авто-шагов",
+            text="📝 Всегда просить у ИИ название и описание коммита (COMMIT_TITLE/DESC) для очереди пушей",
             variable=self.auto_git_push_var,
             bg="#252526",
             fg="#7ee787",
@@ -8335,6 +8989,15 @@ class AIBridgeApp(tk.Tk):
             font=("Segoe UI", 8, "bold"),
             cursor="hand2",
         ).pack(anchor="w", pady=(6, 0))
+
+        tk.Label(
+            repo_box,
+            text="ℹ️ Отправка на GitHub выполняется строго вручную по нажатию «🚀 Закоммитить и запушить».",
+            bg="#252526",
+            fg="#8b949e",
+            font=("Segoe UI", 8),
+            anchor="w",
+        ).pack(fill=tk.X, pady=(2, 2))
 
         tk.Checkbutton(
             repo_box,
@@ -8450,6 +9113,7 @@ class AIBridgeApp(tk.Tk):
         self.mode_code_btn.config(bg="#0e639c", fg="#ffffff")
         self.mode_git_btn.config(bg="#22252c", fg="#b0b8c4")
         self.ribbon_git_view_btn.config(bg="#4f3d8a", text="🌿 Ветки и Граф")
+        self._reflow_ribbon(force=True)
         self.after(40, self._restore_sashes)
 
     def show_git_fork_view(self):
@@ -8460,6 +9124,7 @@ class AIBridgeApp(tk.Tk):
             self.mode_code_btn.config(bg="#22252c", fg="#b0b8c4")
             self.mode_git_btn.config(bg="#4f3d8a", fg="#ffffff")
             self.ribbon_git_view_btn.config(bg="#684cb8", text="💻 Вернуться к коду")
+            self._reflow_ribbon(force=True)
         self.refresh_git_fork_view()
 
     def toggle_git_fork_view(self):
@@ -8506,9 +9171,16 @@ class AIBridgeApp(tk.Tk):
         git_paned = tk.PanedWindow(self.git_fork_frame, orient=tk.HORIZONTAL, bg="#191a1e", sashwidth=5, bd=0)
         git_paned.pack(fill=tk.BOTH, expand=True)
 
-        # --- КОЛОНКА 1 (СЛЕВА): LOCAL CHANGES / ALL COMMITS / BRANCHES / REMOTES / TAGS ---
-        sb_frame = tk.Frame(git_paned, bg="#1d1e22")
-        git_paned.add(sb_frame, minsize=180, width=230, stretch="never")
+        # --- КОЛОНКА 1 (СЛЕВА): СВЕРХУ НАВИГАЦИЯ GIT, СНИЗУ АККУМУЛЯТОР ПУШЕЙ ---
+        left_git_frame = tk.Frame(git_paned, bg="#1d1e22")
+        git_paned.add(left_git_frame, minsize=210, width=280, stretch="never")
+
+        self.git_left_paned = tk.PanedWindow(left_git_frame, orient=tk.VERTICAL, bg="#1e1e1e", sashwidth=5, bd=0)
+        self.git_left_paned.pack(fill=tk.BOTH, expand=True)
+
+        # Верх левой колонки Git: Навигация (Local Changes, Branches, Remotes, Tags)
+        sb_frame = tk.Frame(self.git_left_paned, bg="#1d1e22")
+        self.git_left_paned.add(sb_frame, minsize=150, height=380, stretch="always")
 
         sb_scroll = ttk.Scrollbar(sb_frame)
         sb_scroll.pack(side=tk.RIGHT, fill=tk.Y)
@@ -8527,6 +9199,50 @@ class AIBridgeApp(tk.Tk):
         self.git_sidebar_tree.bind("<<TreeviewSelect>>", self._on_git_sidebar_select)
         self.git_sidebar_tree.bind("<Double-1>", self._on_git_sidebar_double_click)
         self.git_sidebar_tree.bind("<Button-3>", self._on_git_sidebar_right_click)
+
+        # Низ левой колонки Git: Аккумулятор пушей (копим коммиты и отправляем одной пачкой)
+        push_pane = tk.Frame(self.git_left_paned, bg="#191c1f")
+        self.git_left_paned.add(push_pane, minsize=150, height=280, stretch="never")
+
+        pq_hdr = tk.Frame(push_pane, bg="#1f2a26")
+        pq_hdr.pack(side=tk.TOP, fill=tk.X)
+        self.push_queue_title_lbl = tk.Label(
+            pq_hdr, text="📦 ПУШИ В ОЧЕРЕДИ (0)", bg="#1f2a26", fg="#7ee787",
+            font=("Segoe UI", 8, "bold"), anchor="w", padx=8, pady=5
+        )
+        self.push_queue_title_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        pq_bar = tk.Frame(push_pane, bg="#1c2024", padx=4, pady=4)
+        pq_bar.pack(side=tk.TOP, fill=tk.X)
+        pq_bs = {"relief": tk.FLAT, "font": ("Segoe UI", 8, "bold"), "padx": 6, "pady": 3, "cursor": "hand2"}
+        self.push_batch_btn = tk.Button(
+            pq_bar, text="🚀 Закоммитить и запушить", bg="#1f6f54", fg="white",
+            activebackground="#29916e", command=self.commit_and_push_accumulated, **pq_bs
+        )
+        self.push_batch_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3))
+        tk.Button(pq_bar, text="➕", bg="#30343e", fg="#e6edf3", activebackground="#3e4350", command=self._add_pending_push_dialog, **pq_bs).pack(side=tk.LEFT, padx=(0, 3))
+        tk.Button(pq_bar, text="🗑", bg="#30343e", fg="#ffaaaa", activebackground="#4b2929", command=self._clear_pending_pushes_dialog, **pq_bs).pack(side=tk.LEFT)
+
+        pq_scroll = ttk.Scrollbar(push_pane)
+        pq_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.push_queue_tree = ttk.Treeview(push_pane, yscrollcommand=pq_scroll.set, show="tree")
+        self.push_queue_tree.pack(fill=tk.BOTH, expand=True)
+        pq_scroll.config(command=self.push_queue_tree.yview)
+
+        self.push_queue_tree.tag_configure("pq_item", foreground="#e6edf3", font=("Segoe UI", 8, "bold"))
+        self.push_queue_tree.tag_configure("pq_desc", foreground="#9aa5b1", font=("Segoe UI", 8))
+
+        self.push_queue_tree.bind("<<TreeviewSelect>>", self._on_pending_push_select)
+        self.push_queue_tree.bind("<Double-1>", self._on_pending_push_double_click)
+        self.push_queue_tree.bind("<Button-3>", self._on_pending_push_right_click)
+
+        self.push_queue_menu = tk.Menu(self, tearoff=0, bg="#2d2d30", fg="white", activebackground="#0e639c")
+        self.push_queue_menu.add_command(label="🚀 Закоммитить и запушить всё пачкой", command=self.commit_and_push_accumulated)
+        self.push_queue_menu.add_command(label="👁 Показать итоговый коммит", command=self._show_pending_pushes_preview_in_editor)
+        self.push_queue_menu.add_separator()
+        self.push_queue_menu.add_command(label="✏️ Редактировать запись", command=self._on_pending_push_double_click)
+        self.push_queue_menu.add_command(label="🗑 Удалить выбранную запись", command=self._delete_selected_pending_push)
+        self.push_queue_menu.add_command(label="🧹 Очистить всю очередь", command=self._clear_pending_pushes_dialog)
 
         # --- КОЛОНКА 2 (ЦЕНТР): ЦВЕТНОЙ ГРАФ КОММИТОВ НА CANVAS (КАК В FORK) ---
         graph_frame = tk.Frame(git_paned, bg="#1b1c20")
@@ -9714,6 +10430,19 @@ class AIBridgeApp(tk.Tk):
             self._processed_signatures.add(sig)
 
         self.reload_project()
+
+        # Защита от оборванного ответа ИИ: если количество маркеров SEARCH и REPLACE не совпадает — не применяем частично!
+        s_marks = re.findall(r'^[ \t]*<{5,12}[ \t]*SEARCH[ \t]*$', raw_clip, re.MULTILINE)
+        r_marks = re.findall(r'^[ \t]*>{5,12}[ \t]*REPLACE[ \t]*$', raw_clip, re.MULTILINE)
+        if s_marks and len(s_marks) != len(r_marks):
+            trunc_err = f"Ответ ИИ оборвался на середине (блоков SEARCH: {len(s_marks)}, REPLACE: {len(r_marks)}) — частичное применение отменено."
+            now_t = datetime.now().strftime("%H:%M:%S")
+            self.log_write(f"\n🕒 [{now_t}] ❌ {trunc_err}\n", "log_err")
+            self.status_var.set(f"❌ {trunc_err}")
+            res_trunc = {"applied": 0, "already": 0, "failed": 1, "errors": [trunc_err]}
+            if self._autopilot_running and self._autopilot_phase == "waiting_ai":
+                self._autopilot_handle_gen_error(trunc_err)
+            return res_trunc
 
         block_rx = re.compile(r'^<{5,12}\s*SEARCH[ \t]*\n(.*?)^={5,12}[ \t]*\n(.*?)^>{5,12}\s*REPLACE', re.DOTALL | re.MULTILINE)
         file_rx = re.compile(r'(?:FILE|#\s*===\s*FILE)\s*:\s*([^\n\r`*#]+)', re.IGNORECASE)
