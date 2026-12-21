@@ -1,4 +1,6 @@
+import inspect
 import io
+import json
 import os
 import sys
 import tempfile
@@ -147,6 +149,9 @@ def make_test_app(active_project="C:/proj/TestApp", files_cache=None, struct_cac
     app._project_pending_pushes = {}
     app._project_plan_excluded = {}
     app._project_chat_urls = {}
+    app._project_chat_pinned = {}
+    app._project_chat_counters = {}
+    app._project_chat_titles = {}
     app._skeleton_cache = {}
     app._saved_contexts = {}
 
@@ -171,7 +176,12 @@ def make_test_app(active_project="C:/proj/TestApp", files_cache=None, struct_cac
     app._browser_preferred_tab_id = ""
     app._browser_preferred_tab_seen = 0.0
     app._browser_cmd_lock = threading.Lock()
+    app._browser_cmd_queue = []
+    app._browser_cmd_seq = 0
     app._browser_pending_cmd = None
+    app._browser_renamed_cache = {}
+    app._browser_new_chat_pending_title = ""
+    app._browser_new_chat_pending_proj_key = ""
     app._browser_current_url = ""
     app._browser_current_tokens = -1
     app._browser_tab_urls = {}
@@ -220,6 +230,9 @@ def make_test_app(active_project="C:/proj/TestApp", files_cache=None, struct_cac
     app.ai_tokens_lbl = DummyLabel()
     app.ai_token_warn_lbl = DummyLabel()
     app.open_chat_btn = DummyLabel()
+    app.pin_chat_btn = DummyLabel()
+    app.in_project_chat_lbl = DummyLabel()
+    app._pin_chat_ui_mode = None
     app.steps_title_lbl = DummyLabel()
     app.project_time_lbl = DummyLabel()
     app.code_push_counter_lbl = DummyLabel()
@@ -1167,7 +1180,9 @@ class TestBrowserUrlTokensAndLaunchItem6(unittest.TestCase):
         self.app._on_browser_telemetry("t1", perm_url, 1500)
         self.assertFalse(self.app._browser_new_chat_pending)
         self.assertEqual(self.app._get_active_project_chat_url(), perm_url)
-        self.assertIn("Новый диалог создан, URL сохранён", self.app.log_box.content)
+        self.assertIn("Новый диалог создан", self.app.log_box.content)
+        self.assertIn("URL сохранён", self.app.log_box.content)
+        self.assertIn("AppA #2", self.app.log_box.content)
 
     def test_find_browser_exe_and_is_process_running(self):
         with patch.object(main.os.path, "isfile", side_effect=lambda p: p.lower().endswith("chrome.exe")):
@@ -1519,6 +1534,393 @@ class TestRegressionsItem8(unittest.TestCase):
             self.assertIsNone(self.app._on_global_ctrl_key(SimpleNamespace(widget=fake_text, keycode=67, keysym="cyrillic_es", state=0x5)))
             self.assertIsNone(self.app._on_global_ctrl_key(SimpleNamespace(widget=fake_text, keycode=67, keysym="cyrillic_es", state=0x20004)))
             self.assertIsNone(self.app._on_global_ctrl_key(SimpleNamespace(widget=self.app.editor, keycode=67, keysym="cyrillic_es", state=0x4)))
+
+
+class TestProjectChatPinSwitchRenameItem9(unittest.TestCase):
+    def setUp(self):
+        self.app = make_test_app(active_project="C:/proj/AppA")
+        self.app.after = MagicMock(return_value="after_id")
+
+    def test_ensure_browser_cmd_queue_no_recursion_and_fifo_ack(self):
+        del self.app._browser_cmd_queue
+        del self.app._browser_cmd_seq
+        del self.app._browser_pending_cmd
+        self.app._ensure_browser_cmd_queue()
+        self.assertEqual(self.app._browser_cmd_queue, [])
+        self.assertIsNone(self.app._browser_pending_cmd)
+        self.assertEqual(self.app._browser_cmd_seq, 0)
+
+        id1 = self.app._enqueue_browser_command("switch_chat", url="https://aistudio.google.com/prompts/chatOne123")
+        id2 = self.app._enqueue_browser_command(
+            "rename_chat",
+            url="https://aistudio.google.com/prompts/chatOne123",
+            title="AppA #1",
+        )
+        self.assertEqual(len(self.app._browser_cmd_queue), 2)
+        self.assertEqual(self.app._browser_pending_cmd["id"], id1)
+
+        # Повторный switch_chat на тот же URL (даже с query) не дублируется
+        id1_dup = self.app._enqueue_browser_command(
+            "switch_chat",
+            url="https://aistudio.google.com/prompts/chatOne123?foo=bar",
+            target_tab="tab_x",
+        )
+        self.assertEqual(id1_dup, id1)
+        self.assertEqual(len(self.app._browser_cmd_queue), 2)
+        self.assertEqual(self.app._browser_cmd_queue[0]["target_tab"], "tab_x")
+
+        # Подтверждение первой команды продвигает вторую в _browser_pending_cmd
+        with self.app._browser_cmd_lock:
+            cleared = self.app._ack_browser_cmd_locked(id1)
+        self.assertEqual(cleared["id"], id1)
+        self.assertEqual(self.app._browser_pending_cmd["id"], id2)
+        self.assertEqual(self.app._browser_pending_cmd["type"], "rename_chat")
+
+        # Команда new_chat очищает устаревшие switch_chat
+        self.app._enqueue_browser_command("switch_chat", url="https://aistudio.google.com/prompts/chatTwo456")
+        self.app._enqueue_browser_command("new_chat", url="https://aistudio.google.com/prompts/new_chat", title="AppA #2")
+        self.assertFalse(any(c["type"] == "switch_chat" for c in self.app._browser_cmd_queue))
+
+    def test_pin_chat_button_switches_to_label_and_updates_on_telemetry_and_reset(self):
+        pinned_url = "https://aistudio.google.com/prompts/pinnedChat11"
+        other_url = "https://aistudio.google.com/prompts/otherChat222"
+        self.app._reflow_ribbon = MagicMock()
+        self.app._ribbon_placed = True
+
+        # 1. Нет открытого постоянного чата -> кнопка отключена, надпись скрыта
+        self.app._refresh_project_chat_ui()
+        self.assertTrue(self.app.pin_chat_btn.winfo_ismapped())
+        self.assertFalse(self.app.in_project_chat_lbl.winfo_ismapped())
+        self.assertEqual(self.app.pin_chat_btn.cget("state"), main.tk.DISABLED)
+        self.assertEqual(self.app.open_chat_btn.cget("text"), "🔗 Чат")
+
+        # 2. Открыт временный new_chat -> закрепить нельзя
+        self.app._browser_current_url = "https://aistudio.google.com/prompts/new_chat"
+        self.assertFalse(self.app.pin_current_project_chat())
+        self.assertFalse(self.app._is_project_chat_pinned())
+
+        # 3. Открыт постоянный незакреплённый чат -> кнопка активна
+        self.app._browser_current_url = pinned_url
+        self.app._record_project_chat_url(pinned_url, force=False)
+        self.app._refresh_project_chat_ui()
+        self.assertTrue(self.app.pin_chat_btn.winfo_ismapped())
+        self.assertFalse(self.app.in_project_chat_lbl.winfo_ismapped())
+        self.assertEqual(self.app.pin_chat_btn.cget("state"), main.tk.NORMAL)
+        self.assertIn("Зафиксировать чат", self.app.pin_chat_btn.cget("text"))
+        self.assertEqual(self.app.open_chat_btn.cget("text"), "🔗 Чат ✓")
+
+        # 4. Закрепляем чат -> кнопка сменяется обычной надписью «Вы находитесь в чате проекта»
+        self.assertTrue(self.app.pin_current_project_chat())
+        self.assertTrue(self.app._is_project_chat_pinned())
+        self.assertFalse(self.app.pin_chat_btn.winfo_ismapped())
+        self.assertTrue(self.app.in_project_chat_lbl.winfo_ismapped())
+        self.assertEqual(self.app.in_project_chat_lbl.cget("text"), "Вы находитесь в чате проекта")
+        self.assertEqual(self.app.open_chat_btn.cget("text"), "🔗 Чат 📌")
+        self.app._reflow_ribbon.assert_called()
+        self.assertEqual(self.app._get_chat_title_for_url(pinned_url), "AppA #1")
+        self.assertTrue(any(c["type"] == "rename_chat" and c["title"] == "AppA #1" for c in self.app._browser_cmd_queue))
+
+        # 5. Тот же URL с query/fragment/trailing slash всё равно считается чатом проекта
+        self.app._browser_current_url = pinned_url + "/?project=1#top"
+        self.app._refresh_project_chat_ui()
+        self.assertTrue(self.app.in_project_chat_lbl.winfo_ismapped())
+        self.assertFalse(self.app.pin_chat_btn.winfo_ismapped())
+
+        # 6. Телеметрия с другим чатом -> возвращается активная кнопка закрепления
+        self.app._on_browser_telemetry("t1", other_url, 500)
+        self.assertFalse(self.app.in_project_chat_lbl.winfo_ismapped())
+        self.assertTrue(self.app.pin_chat_btn.winfo_ismapped())
+        self.assertEqual(self.app.pin_chat_btn.cget("state"), main.tk.NORMAL)
+
+        # 7. Возврат телеметрии на закреплённый URL -> снова надпись
+        self.app._on_browser_telemetry("t1", pinned_url, 600)
+        self.assertTrue(self.app.in_project_chat_lbl.winfo_ismapped())
+        self.assertFalse(self.app.pin_chat_btn.winfo_ismapped())
+
+        # 8. Открепление оставляет URL, но возвращает кнопку
+        self.app.unpin_project_chat()
+        self.assertFalse(self.app._is_project_chat_pinned())
+        self.assertEqual(self.app._get_active_project_chat_url(), pinned_url)
+        self.assertTrue(self.app.pin_chat_btn.winfo_ismapped())
+        self.assertFalse(self.app.in_project_chat_lbl.winfo_ismapped())
+
+        # 9. Сброс удаляет закрепление и URL, сохраняя счётчик нумерации
+        self.app.pin_current_project_chat()
+        self.app._clear_project_chat_url()
+        self.assertFalse(self.app._is_project_chat_pinned())
+        self.assertEqual(self.app._get_active_project_chat_url(), "")
+        self.assertEqual(self.app._get_project_chat_counter(), 1)
+        self.assertTrue(self.app.pin_chat_btn.winfo_ismapped())
+        self.assertFalse(self.app.in_project_chat_lbl.winfo_ismapped())
+
+    def test_pinned_chat_protection_and_no_cross_project_rename(self):
+        pinned_url = "https://aistudio.google.com/prompts/pinnedMain01"
+        other_url = "https://aistudio.google.com/prompts/foreignChat2"
+        new_url = "https://aistudio.google.com/prompts/brandNewCh03"
+
+        self.app._browser_current_url = pinned_url
+        self.assertTrue(self.app.pin_current_project_chat())
+        self.app._browser_cmd_queue.clear()
+        self.app._browser_pending_cmd = None
+
+        # Защита от перезаписи даже при force=True
+        self.assertFalse(self.app._record_project_chat_url(other_url, force=False))
+        self.assertFalse(self.app._record_project_chat_url(other_url, force=True))
+        self.assertEqual(self.app._get_active_project_chat_url(), pinned_url)
+
+        # Телеметрия с чужим чатом не перезаписывает URL и не ставит rename_chat
+        self.app._on_browser_telemetry("t2", other_url, 1200)
+        self.assertEqual(self.app._get_active_project_chat_url(), pinned_url)
+        self.assertEqual(self.app._browser_cmd_queue, [])
+
+        # Создание нового диалога не перезаписывает закреплённый чат, но нумерует и переименовывает новый чат
+        self.app.request_browser_new_chat()
+        self.app._on_browser_new_chat_url(new_url, is_final=True, tokens=100)
+        self.assertEqual(self.app._get_active_project_chat_url(), pinned_url)
+        self.assertTrue(self.app._is_project_chat_pinned())
+        self.assertEqual(self.app._get_chat_title_for_url(new_url), "AppA #2")
+        self.assertTrue(
+            any(c["type"] == "rename_chat" and c["url"] == new_url and c["title"] == "AppA #2" for c in self.app._browser_cmd_queue)
+        )
+
+        # Явный override_pinned=True позволяет заменить закреплённый чат с сохранением флага pin
+        self.assertTrue(self.app._record_project_chat_url(other_url, force=True, override_pinned=True))
+        self.assertEqual(self.app._get_active_project_chat_url(), other_url)
+        self.assertTrue(self.app._is_project_chat_pinned())
+
+    def test_switch_project_updates_pin_ui_and_chat_isolation(self):
+        pinned_a = "https://aistudio.google.com/prompts/projAPinned1"
+        self.app.projects = ["C:/proj/AppA", "C:/proj/AppB"]
+        self.app._browser_current_url = pinned_a
+        self.app.pin_current_project_chat()
+        self.app._load_project_git_prefs = MagicMock()
+        self.app._update_git_pull_button_ui = MagicMock()
+        self.app._render_project_tabs = MagicMock()
+        self.app._refresh_pending_pushes_tree = MagicMock()
+        self.app.active_view_mode = "code"
+
+        self.app.switch_project("C:/proj/AppB")
+        self.assertFalse(self.app.in_project_chat_lbl.winfo_ismapped())
+        self.assertTrue(self.app.pin_chat_btn.winfo_ismapped())
+        self.assertEqual(self.app.open_chat_btn.cget("text"), "🔗 Чат")
+
+        self.app.switch_project("C:/proj/AppA")
+        self.assertTrue(self.app.in_project_chat_lbl.winfo_ismapped())
+        self.assertFalse(self.app.pin_chat_btn.winfo_ismapped())
+        self.assertIn("Чат закреплён", self.app.status_var.get())
+
+    def test_chat_title_numbering_dedup_and_no_double_increment(self):
+        # Временный URL new_chat не сохраняется в карту названий
+        n1, t1 = self.app._allocate_next_project_chat_title("https://aistudio.google.com/prompts/new_chat")
+        self.assertEqual((n1, t1), (1, "AppA #1"))
+        self.assertEqual(self.app._get_chat_title_for_url("https://aistudio.google.com/prompts/new_chat"), "")
+
+        u1 = "https://aistudio.google.com/prompts/chatAlpha111"
+        self.assertEqual(self.app._assign_project_chat_title(u1, title="AppA #1"), "AppA #1")
+        self.assertEqual(self.app._get_chat_title_for_url(u1 + "?x=1"), "AppA #1")
+        # Повторное выделение для уже названного URL не увеличивает счётчик
+        self.assertEqual(self.app._allocate_next_project_chat_title(u1), (1, "AppA #1"))
+        self.assertEqual(self.app._get_project_chat_counter(), 1)
+
+        # Явное присвоение большего номера сдвигает счётчик
+        u5 = "https://aistudio.google.com/prompts/chatFifth555"
+        self.assertEqual(self.app._assign_project_chat_title(u5, title="AppA #5"), "AppA #5")
+        self.assertEqual(self.app._get_project_chat_counter(), 5)
+        self.assertEqual(self.app._allocate_next_project_chat_title(""), (6, "AppA #6"))
+
+        # Изоляция счётчика между проектами
+        self.app.active_project = "C:/proj/AppB"
+        self.assertEqual(self.app._allocate_next_project_chat_title(""), (1, "AppB #1"))
+
+        # Двойной вызов request_browser_new_chat на одном проекте переиспользует pending title
+        self.app._browser_current_url = "https://aistudio.google.com/prompts/new_chat"
+        self.app.request_browser_new_chat()
+        first_pending = self.app._browser_new_chat_pending_title
+        cnt_after_first = self.app._get_project_chat_counter()
+        self.app.request_browser_new_chat()
+        self.assertEqual(self.app._browser_new_chat_pending_title, first_pending)
+        self.assertEqual(self.app._get_project_chat_counter(), cnt_after_first)
+
+        # Дедупликация request_browser_rename_chat и _enqueue_browser_command для rename_chat
+        self.app.active_project = "C:/proj/AppA"
+        cid1 = self.app.request_browser_rename_chat(u1, title="AppA #1")
+        self.assertTrue(cid1)
+        self.assertEqual(self.app.request_browser_rename_chat(u1, title="AppA #1", force=False), "")
+        cid2 = self.app.request_browser_rename_chat(u1, title="AppA #1", force=True)
+        self.assertEqual(cid2, cid1)
+
+    def test_pick_browser_cmd_locked_routing_and_expiration(self):
+        u_a = "https://aistudio.google.com/prompts/chatForRen11"
+        u_b = "https://aistudio.google.com/prompts/chatTarget22"
+        now = main.time.time()
+
+        id_ren = self.app._enqueue_browser_command("rename_chat", url=u_a, title="AppA #1")
+        id_sw = self.app._enqueue_browser_command("switch_chat", url=u_b, target_tab="tab_b")
+
+        with self.app._browser_cmd_lock:
+            picked, has_nav = self.app._pick_browser_cmd_locked("tab_other", "https://aistudio.google.com/prompts/other99999", True, True, now)
+        self.assertTrue(has_nav)
+        # rename_chat для другого URL не блокирует switch_chat
+        self.assertEqual(picked["id"], id_sw)
+
+        # Устаревший rename_chat (> 120с) удаляется
+        self.app._cancel_pending_switch_commands()
+        self.app._browser_cmd_queue[0]["created_at"] = now - 200.0
+        with self.app._browser_cmd_lock:
+            picked_exp, has_nav_exp = self.app._pick_browser_cmd_locked("tab_a", u_a, True, True, now)
+        self.assertIsNone(picked_exp)
+        self.assertFalse(has_nav_exp)
+        self.assertEqual(self.app._browser_cmd_queue, [])
+
+        # Актуальный rename_chat выдаётся только вкладке с совпадающим URL
+        id_ren2 = self.app._enqueue_browser_command("rename_chat", url=u_a, title="AppA #2")
+        with self.app._browser_cmd_lock:
+            self.assertIsNone(self.app._pick_browser_cmd_locked("tab_other", u_b, True, True, now)[0])
+            picked_ok = self.app._pick_browser_cmd_locked("tab_a", u_a + "?q=1", True, True, now)[0]
+        self.assertEqual(picked_ok["id"], id_ren2)
+        self.assertNotEqual(id_ren, id_ren2)
+
+    def test_save_and_load_config_round_trip_for_chat_pin_and_titles(self):
+        with tempfile.TemporaryDirectory() as proj_a, tempfile.TemporaryDirectory() as proj_b, tempfile.TemporaryDirectory() as cfg_dir:
+            cfg_path = os.path.join(cfg_dir, "cfg.json")
+            url_a = "https://aistudio.google.com/prompts/persistChatA"
+            self.app.projects = [proj_a, proj_b]
+            self.app.active_project = proj_a
+            self.app._project_chat_urls = {self.app._norm_proj_key(proj_a): url_a}
+            self.app._project_chat_pinned = {
+                self.app._norm_proj_key(proj_a): True,
+                self.app._norm_proj_key(proj_b): True,  # orphan без URL должен отсеяться при загрузке
+            }
+            self.app._project_chat_counters = {self.app._norm_proj_key(proj_a): 4}
+            self.app._project_chat_titles = {
+                self.app._norm_proj_key(proj_a): {url_a + "?foo=1": "ProjA #4"},
+            }
+            self.app._suppress_pref_save = False
+
+            with patch.object(main, "CONFIG_FILE", cfg_path):
+                main.AIBridgeApp._save_config(self.app)
+                with open(cfg_path, "r", encoding="utf-8") as f:
+                    saved = json.load(f)
+                self.assertIn("project_chat_pinned", saved)
+                self.assertIn("project_chat_counters", saved)
+                self.assertIn("project_chat_titles", saved)
+
+                app2 = make_test_app(active_project=proj_a)
+                app2._apply_font_scale = MagicMock()
+                app2._render_project_tabs = MagicMock()
+                app2._refresh_pending_pushes_tree = MagicMock()
+                app2._load_project_git_prefs = MagicMock()
+                app2.geometry = MagicMock()
+                app2.state = MagicMock()
+                main.AIBridgeApp._load_config(app2)
+
+            key_a = app2._norm_proj_key(proj_a)
+            key_b = app2._norm_proj_key(proj_b)
+            self.assertEqual(app2._project_chat_urls[key_a], url_a)
+            self.assertTrue(app2._project_chat_pinned.get(key_a))
+            self.assertNotIn(key_b, app2._project_chat_pinned)
+            self.assertEqual(app2._project_chat_counters[key_a], 4)
+            self.assertEqual(app2._get_chat_title_for_url(url_a, proj_a), "ProjA #4")
+
+    def test_switch_to_project_chat_online_offline_and_fallback(self):
+        saved_url = "https://aistudio.google.com/prompts/projectChatX"
+        self.app._record_project_chat_url(saved_url, force=True)
+
+        # Уже на нужном URL -> команда не ставится
+        self.app._browser_last_ping = main.time.time()
+        self.app._browser_current_url = saved_url + "?a=1"
+        self.assertTrue(self.app.switch_to_project_chat(saved_url))
+        self.assertEqual(self.app._browser_cmd_queue, [])
+
+        # Онлайн на другом URL -> ставится switch_chat с target_tab и fallback-таймером
+        self.app._browser_current_url = "https://aistudio.google.com/prompts/otherChat999"
+        self.app._browser_tab_urls = {"tab_target": saved_url}
+        self.assertTrue(self.app.switch_to_project_chat(saved_url, reason="тест", open_fallback=True))
+        self.assertEqual(self.app._browser_pending_cmd["type"], "switch_chat")
+        self.assertEqual(self.app._browser_pending_cmd["target_tab"], "tab_target")
+        self.assertEqual(self.app._browser_preferred_tab_id, "tab_target")
+        self.app.after.assert_called()
+
+        # Fallback не срабатывает, если прошло < 2.0с
+        cmd_id = self.app._browser_pending_cmd["id"]
+        with patch.object(self.app, "_open_url_in_selected_browser", return_value=True) as open_mock:
+            self.app._fallback_open_chat_if_switch_unacked(cmd_id, saved_url)
+            open_mock.assert_not_called()
+
+        # Fallback срабатывает, если команда зависла > 2.0с
+        self.app._browser_cmd_queue[0]["created_at"] = main.time.time() - 5.0
+        with patch.object(self.app, "_open_url_in_selected_browser", return_value=True) as open_mock:
+            self.app._fallback_open_chat_if_switch_unacked(cmd_id, saved_url)
+            open_mock.assert_called_once_with(saved_url, check_running=False)
+        self.assertEqual(self.app._browser_cmd_queue, [])
+
+        # Офлайн: open_fallback=False не открывает браузер, open_fallback=True открывает
+        self.app._browser_last_ping = 0.0
+        with patch.object(self.app, "_open_url_in_selected_browser", return_value=True) as open_mock:
+            self.assertFalse(self.app.switch_to_project_chat(saved_url, open_fallback=False))
+            open_mock.assert_not_called()
+            self.assertTrue(self.app.switch_to_project_chat(saved_url, open_fallback=True))
+            open_mock.assert_called_once_with(saved_url, check_running=False)
+
+    def test_autopilot_enqueue_prompt_and_open_project_chat_url_auto_switch(self):
+        saved_url = "https://aistudio.google.com/prompts/projectPlan1"
+        self.app._record_project_chat_url(saved_url, force=True)
+        self.app._browser_last_ping = main.time.time()
+        self.app._browser_current_url = "https://aistudio.google.com/prompts/wrongChat000"
+
+        # Обычная постановка промпта автопилота ставит switch_chat и target_url
+        self.app._autopilot_enqueue_prompt("step prompt", expect_reply=True)
+        self.assertEqual(self.app._autopilot_pending_prompt["target_url"], saved_url)
+        self.assertEqual(self.app._browser_pending_cmd["type"], "switch_chat")
+        self.assertEqual(self.app._browser_pending_cmd["url"], saved_url)
+
+        # Когда ожидается новый диалог (_browser_new_chat_pending), автопереключение не возвращает на старый чат
+        self.app._browser_cmd_queue.clear()
+        self.app._browser_pending_cmd = None
+        self.app._browser_new_chat_pending = True
+        self.app._autopilot_enqueue_prompt("new chat prompt", expect_reply=True)
+        self.assertEqual(self.app._autopilot_pending_prompt["target_url"], "")
+        self.assertEqual(self.app._browser_cmd_queue, [])
+
+        # Явный target_url="" не переключает чат
+        self.app._browser_new_chat_pending = False
+        self.app._autopilot_enqueue_prompt("plain prompt", expect_reply=False, target_url="")
+        self.assertEqual(self.app._autopilot_pending_prompt["target_url"], "")
+        self.assertEqual(self.app._browser_cmd_queue, [])
+
+        # Кнопка «Чат» онлайн переключает через мост и сбрасывает ожидание нового диалога
+        self.app._browser_new_chat_pending = True
+        with patch.object(self.app, "_open_url_in_selected_browser") as open_mock:
+            self.app.open_project_chat_url()
+            self.assertFalse(self.app._browser_new_chat_pending)
+            self.assertEqual(self.app._browser_pending_cmd["type"], "switch_chat")
+            open_mock.assert_not_called()
+
+        # В copy_plan_prompt подключено автопереключение при открытии и отправке
+        plan_src = inspect.getsource(main.AIBridgeApp.copy_plan_prompt)
+        self.assertIn("switch_to_project_chat(saved_plan_chat", plan_src)
+        self.assertIn("open_fallback=False", plan_src)
+        self.assertIn("target_url=(saved_chat_url if allow_auto_switch else \"\")", plan_src)
+        self.assertIn("self.switch_to_project_chat(saved_chat_url, reason=\"для отправки плана\", open_fallback=True)", plan_src)
+
+    def test_browser_js_script_switch_and_rename_commands_v49(self):
+        js = main.BROWSER_JS_SCRIPT
+        self.assertIn("@version      4.9", js)
+        self.assertIn("Bridge v4.9", js)
+        self.assertIn("function normalizeChatUrl(url)", js)
+        self.assertIn("function isSameChatUrl(a, b)", js)
+        self.assertIn("const renamedTitlesByUrl = {};", js)
+        self.assertIn("function findTitleInput()", js)
+        self.assertIn("function findTitleEditTrigger()", js)
+        self.assertIn("function commitTitleInput(inputEl, desiredTitle)", js)
+        self.assertIn("function renameChatWithRetry(desiredTitle, targetUrl, attempt = 1)", js)
+        self.assertIn("function navigateAfterAck(targetUrl)", js)
+        self.assertIn('cmdType === "switch_chat" || cmdType === "open_url"', js)
+        self.assertIn('cmdType === "rename_chat"', js)
+        self.assertIn("title: String(cmd.title || \"\").trim()", js)
+        self.assertIn("renameChatWithRetry(rec.title, curUrl, 1)", js)
+        self.assertIn("if (targetUrl && !isSameChatUrl(prevUrl, targetUrl))", js)
+        self.assertIn("v4.9", main.BROWSER_JS_GUIDE)
 
 
 if __name__ == "__main__":

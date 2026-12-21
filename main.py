@@ -30,8 +30,8 @@ MAX_FILE_SIZE = 2_000_000  # Не читаем огромные минифици
 BROWSER_JS_SCRIPT = r"""// ==UserScript==
 // @name         AI Studio -> AutoReplacer Bridge
 // @namespace    http://tampermonkey.net/
-// @version      4.8
-// @description  Двусторонний авто-мост + Автопилот + URL/токены/новый диалог + детекция ошибок Google AI Studio
+// @version      4.9
+// @description  Двусторонний авто-мост + Автопилот + URL/токены/переключение/автоимена чатов + детекция ошибок Google AI Studio
 // @match        https://aistudio.google.com/*
 // @noframes
 // @grant        GM_xmlhttpRequest
@@ -72,6 +72,7 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
     let lastHandledCmdId = "";
     let lastKnownUrl = "";
     let lastTokenCount = -1;
+    const renamedTitlesByUrl = {};
     let idleTimer = null;
     let injectBusy = false;
     let awaitingAutopilotReply = false;
@@ -105,14 +106,14 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
             nextBg = "#1f6f54";
         } else if (online) {
             if (lastTokenCount >= TOKEN_WARN_LIMIT) {
-                nextTxt = `🟠 Bridge v4.8 • ${Math.round(lastTokenCount / 1000)}k!`;
+                nextTxt = `🟠 Bridge v4.9 • ${Math.round(lastTokenCount / 1000)}k!`;
                 nextBg = "#8a4b0e";
             } else if (lastTokenCount > 0) {
                 const tokShort = lastTokenCount >= 1000 ? (Math.round(lastTokenCount / 1000) + "k") : String(lastTokenCount);
-                nextTxt = `🟢 Bridge v4.8 • ${tokShort}`;
+                nextTxt = `🟢 Bridge v4.9 • ${tokShort}`;
                 nextBg = "#184d2c";
             } else {
-                nextTxt = "🟢 Bridge v4.8";
+                nextTxt = "🟢 Bridge v4.9";
                 nextBg = "#184d2c";
             }
         } else {
@@ -134,8 +135,193 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
         }
     }
 
+    function normalizeChatUrl(url) {
+        return String(url || "").trim().split("#")[0].split("?")[0].replace(/\/+$/, "");
+    }
+
+    function isSameChatUrl(a, b) {
+        const na = normalizeChatUrl(a);
+        const nb = normalizeChatUrl(b);
+        return Boolean(na && nb && na === nb);
+    }
+
     function isPermanentChatUrl(url) {
         return /\/prompts\/(?!new_chat(?:[/?#]|$))[A-Za-z0-9_-]{6,}/i.test(String(url || ""));
+    }
+
+    function isForbiddenTitleInput(el) {
+        if (!el || !el.isConnected || el.disabled || el.readOnly) return true;
+        if (el.closest('#ai-bridge-wrap, .ai-bridge-toast, ms-chat-turn, ms-prompt-input-wrapper, ms-system-instructions, ms-autosize-textarea, nav')) return true;
+        const meta = (
+            (el.getAttribute("aria-label") || "") + " " +
+            (el.getAttribute("placeholder") || "") + " " +
+            (el.getAttribute("name") || "")
+        ).toLowerCase();
+        if (
+            meta.includes("search") || meta.includes("поиск") || meta.includes("filter") ||
+            meta.includes("system") || meta.includes("temperature") || meta.includes("top_") ||
+            meta.includes("top p") || meta.includes("max output") || meta.includes("api key") ||
+            meta.includes("type something") || meta.includes("enter a prompt")
+        ) {
+            return true;
+        }
+        return false;
+    }
+
+    function findTitleInput() {
+        const sels = [
+            'ms-prompt-title input',
+            'ms-editable-title input',
+            '[data-test-id*="title" i] input',
+            'ms-chunk-editor header input[type="text"]',
+            'ms-chunk-editor header input:not([type])',
+            'ms-toolbar input[type="text"]',
+            'header input[type="text"]',
+            'input[aria-label*="prompt title" i]',
+            'input[aria-label*="title" i]',
+            'input[aria-label*="rename" i]',
+            'input[aria-label*="назван" i]',
+            'input[aria-label*="переименов" i]',
+            'input[placeholder*="untitled" i]',
+            'input[placeholder*="title" i]',
+            'input[placeholder*="назван" i]'
+        ];
+        for (const sel of sels) {
+            const els = Array.from(document.querySelectorAll(sel));
+            for (const el of els) {
+                if (isForbiddenTitleInput(el)) continue;
+                const cs = window.getComputedStyle(el);
+                if (!cs || cs.display === "none" || cs.visibility === "hidden") continue;
+                const r = el.getBoundingClientRect();
+                if (r.width > 30 && r.height > 10 && r.top >= 0 && r.top <= 200) return el;
+            }
+        }
+        return null;
+    }
+
+    function findTitleEditTrigger() {
+        const btnSels = [
+            'button[aria-label*="Edit title" i]',
+            'button[aria-label*="Edit prompt title" i]',
+            'button[aria-label*="Rename prompt" i]',
+            'button[aria-label*="Rename" i]',
+            'button[aria-label*="Редактировать назван" i]',
+            'button[aria-label*="Переименов" i]',
+            'ms-prompt-title button',
+            'ms-editable-title button',
+            '[data-test-id*="prompt-title" i] button',
+            '[data-test-id*="title" i] button'
+        ];
+        for (const sel of btnSels) {
+            const els = Array.from(document.querySelectorAll(sel));
+            for (const b of els) {
+                if (!b.isConnected || b.disabled || b.closest('#ai-bridge-wrap, .ai-bridge-toast, ms-chat-turn, ms-system-instructions, ms-prompt-input-wrapper')) continue;
+                const cs = window.getComputedStyle(b);
+                if (!cs || cs.display === "none" || cs.visibility === "hidden") continue;
+                const r = b.getBoundingClientRect();
+                if (r.width > 0 && r.height > 0 && r.top >= 0 && r.top <= 180) return b;
+            }
+        }
+        const headingSels = [
+            'ms-prompt-title',
+            'ms-editable-title',
+            '[data-test-id*="prompt-title" i]',
+            'ms-chunk-editor header [class*="title" i]',
+            'ms-toolbar [class*="title" i]',
+            'ms-chunk-editor header h1',
+            'ms-chunk-editor header h2',
+            'header h1',
+            'header h2'
+        ];
+        for (const sel of headingSels) {
+            const els = Array.from(document.querySelectorAll(sel));
+            for (const el of els) {
+                if (!el.isConnected || el.closest('#ai-bridge-wrap, .ai-bridge-toast, ms-chat-turn, ms-system-instructions, ms-prompt-input-wrapper, nav')) continue;
+                const cs = window.getComputedStyle(el);
+                if (!cs || cs.display === "none" || cs.visibility === "hidden") continue;
+                const r = el.getBoundingClientRect();
+                const txt = (el.innerText || el.textContent || "").trim();
+                if (txt && txt.length <= 120 && r.width > 20 && r.height > 10 && r.top >= 0 && r.top <= 160) return el;
+            }
+        }
+        return null;
+    }
+
+    function commitTitleInput(inputEl, desiredTitle) {
+        if (!inputEl) return false;
+        const curVal = String(inputEl.value || "").trim();
+        if (curVal !== desiredTitle) {
+            inputEl.focus();
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+            if (setter) setter.call(inputEl, desiredTitle);
+            else inputEl.value = desiredTitle;
+            try {
+                inputEl.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: desiredTitle }));
+            } catch (e) {
+                inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+            }
+            inputEl.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        const host = inputEl.closest('ms-prompt-title, ms-editable-title, form, header, ms-toolbar') || inputEl.parentElement;
+        if (host) {
+            const saveBtn = Array.from(host.querySelectorAll('button')).find(b => {
+                if (!b.isConnected || b.disabled) return false;
+                const lbl = ((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")).toLowerCase();
+                return lbl.includes("save") || lbl.includes("confirm") || lbl.includes("сохран") || lbl.includes("done") || lbl.includes("check");
+            });
+            if (saveBtn) saveBtn.click();
+        }
+        inputEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+        inputEl.dispatchEvent(new KeyboardEvent("keypress", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+        inputEl.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+        try { inputEl.blur(); } catch (e) {}
+        return true;
+    }
+
+    function renameChatWithRetry(desiredTitle, targetUrl, attempt = 1) {
+        const cleanTitle = String(desiredTitle || "").trim();
+        const normTarget = normalizeChatUrl(targetUrl || getChatUrl());
+        if (!cleanTitle || !normTarget) return;
+        if (renamedTitlesByUrl[normTarget] === cleanTitle) return;
+
+        const curUrl = getChatUrl();
+        if (!isSameChatUrl(curUrl, normTarget) || !isPermanentChatUrl(curUrl)) return;
+
+        function finishRenamed() {
+            renamedTitlesByUrl[normTarget] = cleanTitle;
+            try {
+                if (!document.title || !document.title.includes(cleanTitle)) {
+                    document.title = `${cleanTitle} | Google AI Studio`;
+                }
+            } catch (e) {}
+            showToast(`🏷️ Чат назван: ${cleanTitle}`, "#1f6f54");
+        }
+
+        const directInput = findTitleInput();
+        if (directInput) {
+            if (commitTitleInput(directInput, cleanTitle)) {
+                finishRenamed();
+                return;
+            }
+        }
+
+        const trigger = findTitleEditTrigger();
+        if (trigger) {
+            trigger.click();
+            setTimeout(() => {
+                const revealed = findTitleInput();
+                if (revealed && commitTitleInput(revealed, cleanTitle)) {
+                    finishRenamed();
+                } else if (attempt < 6) {
+                    setTimeout(() => renameChatWithRetry(cleanTitle, normTarget, attempt + 1), 850);
+                }
+            }, 220);
+            return;
+        }
+
+        if (attempt < 6) {
+            setTimeout(() => renameChatWithRetry(cleanTitle, normTarget, attempt + 1), 900);
+        }
     }
 
     function parseTokenNumber(raw) {
@@ -256,6 +442,9 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
                 tokens: curTokens,
                 is_final: true
             });
+            if (rec.title) {
+                setTimeout(() => renameChatWithRetry(rec.title, curUrl, 1), 1100);
+            }
             showToast("🆕 URL нового диалога записан в AI Bridge!", "#1f6f54");
             return;
         }
@@ -275,7 +464,29 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
     function handleBrowserCommand(cmd) {
         const cmdType = String(cmd.type || "").toLowerCase();
         const prevUrl = getChatUrl();
-        postJson("/ack_cmd", { id: cmd.id, tab: TAB_ID, url: prevUrl });
+
+        function navigateAfterAck(targetUrl) {
+            let navigated = false;
+            const go = () => {
+                if (navigated) return;
+                navigated = true;
+                window.location.href = targetUrl;
+            };
+            postJson("/ack_cmd", { id: cmd.id, tab: TAB_ID, url: prevUrl }, go, go);
+            setTimeout(go, 300);
+        }
+
+        if (cmdType === "rename_chat") {
+            const desiredTitle = String(cmd.title || "").trim();
+            const targetUrl = String(cmd.url || "").trim();
+            if (targetUrl && !isSameChatUrl(prevUrl, targetUrl)) {
+                return;
+            }
+            postJson("/ack_cmd", { id: cmd.id, tab: TAB_ID, url: prevUrl });
+            if (!desiredTitle || !isPermanentChatUrl(prevUrl)) return;
+            renameChatWithRetry(desiredTitle, targetUrl || prevUrl, 1);
+            return;
+        }
 
         if (cmdType === "new_chat") {
             const targetUrl = cmd.url || "https://aistudio.google.com/prompts/new_chat";
@@ -283,6 +494,7 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
                 sessionStorage.setItem(NEW_CHAT_KEY, JSON.stringify({
                     cmd_id: cmd.id,
                     prev_url: prevUrl,
+                    title: String(cmd.title || "").trim(),
                     ts: Date.now(),
                     last_sent: ""
                 }));
@@ -292,21 +504,40 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
             showToast("🆕 Создаю новый диалог в AI Studio...", "#0e639c");
             const newBtn = findNewChatButton();
             if (newBtn) {
+                postJson("/ack_cmd", { id: cmd.id, tab: TAB_ID, url: prevUrl });
                 newBtn.click();
                 setTimeout(() => {
                     syncNewChatUrlIfNeeded(getChatUrl(), readHeaderTokenCount());
                 }, 600);
             } else {
-                window.location.href = targetUrl;
+                navigateAfterAck(targetUrl);
             }
             return;
         }
 
-        if (cmdType === "open_url" && cmd.url) {
-            if (getChatUrl() !== cmd.url) {
-                window.location.href = cmd.url;
+        if ((cmdType === "switch_chat" || cmdType === "open_url") && cmd.url) {
+            const targetUrl = String(cmd.url || "").trim();
+            if (isSameChatUrl(prevUrl, targetUrl)) {
+                postJson("/ack_cmd", { id: cmd.id, tab: TAB_ID, url: prevUrl });
+                try { window.focus(); } catch (e) {}
+                postJson("/tab_state", {
+                    tab: TAB_ID,
+                    url: prevUrl,
+                    tokens: readHeaderTokenCount(),
+                    vis: document.visibilityState === "visible" ? 1 : 0,
+                    has_input: findPromptInput() ? 1 : 0
+                });
+                showToast("🔀 Активен чат проекта!", "#1f6f54");
+                return;
             }
+            lastSentSig = "";
+            awaitingAutopilotReply = false;
+            showToast("🔀 Переключаюсь на чат проекта...", "#0e639c");
+            navigateAfterAck(targetUrl);
+            return;
         }
+
+        postJson("/ack_cmd", { id: cmd.id, tab: TAB_ID, url: prevUrl });
     }
 
     function isElementUsable(el) {
@@ -1014,22 +1245,22 @@ document.body.appendChild(wrap);
     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
     setInterval(checkStableTurnAndPoll, 1000);
     checkStableTurnAndPoll();
-    showToast("🟢 Авто-мост + Автопилот AI Bridge v4.8 активен!");
+    showToast("🟢 Авто-мост + Автопилот AI Bridge v4.9 активен!");
 })();"""
 
 BROWSER_JS_GUIDE = f"""===========================================================================
-🌐 ИНСТРУКЦИЯ: КАК ПОДКЛЮЧИТЬ ДВУСТОРОННИЙ АВТО-МОСТ + АВТОПИЛОТ (v4.8)
+🌐 ИНСТРУКЦИЯ: КАК ПОДКЛЮЧИТЬ ДВУСТОРОННИЙ АВТО-МОСТ + АВТОПИЛОТ (v4.9)
 ===========================================================================
-✅ САМ JS-СКРИПТ v4.8 УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
+✅ САМ JS-СКРИПТ v4.9 УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
 
 Этот скрипт двусторонне соединяет Google AI Studio с программой через
 локальный порт http://127.0.0.1:17321:
 • Автоматически пересылает ответы ИИ (SEARCH/REPLACE, PLAN_STEPS, NEED_METHODS/FILES) в программу.
 • Передаёт URL диалога, считывает счётчик токенов сверху AI Studio (предупреждение > 700k)
-  и выполняет команду создания нового диалога с автозаписью нового URL в программу!
+  и выполняет команды создания нового диалога, переключения на чат проекта и автопереименования чатов с номером!
 • Отслеживает ошибки и обрывы генерации AI Studio (Model isn't available / незакрытые блоки),
   НЕ применяет оборванный код и автоматически ждёт и повторяет шаг (до 3 раз)!
-• Показывает живой индикатор связи «🟢 Bridge v4.8» в правом нижнем углу AI Studio.
+• Показывает живой индикатор связи «🟢 Bridge v4.9» в правом нижнем углу AI Studio.
 =======
         ✅ САМ JS-СКРИПТ v4.7 УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
 
@@ -1684,6 +1915,12 @@ class AIBridgeApp(tk.Tk):
         self._browser_new_chat_pending = False
         self._browser_token_warn_url = ""
         self._project_chat_urls = {}
+        self._project_chat_pinned = {}
+        self._project_chat_counters = {}
+        self._project_chat_titles = {}
+        self._project_total_time_sec = {}
+        self._project_chat_tokens = {}
+        self._project_total_tokens = {}
         self.selected_browser_var = tk.StringVar(value="Авто (по умолчанию)")
         self.auto_launch_browser_var = tk.BooleanVar(value=True)
         self._browser_auto_launched = False
@@ -1795,41 +2032,318 @@ class AIBridgeApp(tk.Tk):
     def _is_permanent_aistudio_chat_url(self, url: str) -> bool:
         return bool(re.search(r'/prompts/(?!new_chat(?:[/?#]|$))[A-Za-z0-9_-]{6,}', str(url or ""), re.IGNORECASE))
 
-    def _enqueue_browser_command(self, cmd_type: str, url: str = "") -> str:
+    def _ensure_browser_cmd_queue(self):
         if not hasattr(self, "_browser_cmd_lock"):
             self._browser_cmd_lock = threading.Lock()
-        cmd_id = f"cmd_{int(time.time() * 1000)}_{cmd_type}"
+        if not hasattr(self, "_browser_cmd_queue") or not isinstance(self._browser_cmd_queue, list):
+            self._browser_cmd_queue = []
+        if not hasattr(self, "_browser_pending_cmd"):
+            self._browser_pending_cmd = None
+        if not hasattr(self, "_browser_cmd_seq"):
+            self._browser_cmd_seq = 0
+
+    def _get_head_browser_cmd_locked(self) -> dict | None:
+        q = getattr(self, "_browser_cmd_queue", None)
+        if isinstance(q, list) and q:
+            self._browser_pending_cmd = q[0]
+            return q[0]
+        return getattr(self, "_browser_pending_cmd", None)
+
+    def _ack_browser_cmd_locked(self, ack_id: str = "") -> dict | None:
+        q = getattr(self, "_browser_cmd_queue", None)
+        if isinstance(q, list) and q:
+            idx = 0 if not ack_id else -1
+            if ack_id:
+                for i, item in enumerate(q):
+                    if item.get("id") == ack_id:
+                        idx = i
+                        break
+            if idx >= 0:
+                cleared = q.pop(idx)
+                self._browser_pending_cmd = q[0] if q else None
+                return cleared
+        c = getattr(self, "_browser_pending_cmd", None)
+        if c and (not ack_id or c.get("id") == ack_id):
+            self._browser_pending_cmd = None
+            return c
+        return None
+
+    def _cancel_pending_switch_commands(self):
+        self._ensure_browser_cmd_queue()
         with self._browser_cmd_lock:
-            self._browser_pending_cmd = {
+            self._browser_cmd_queue = [
+                c for c in self._browser_cmd_queue if c.get("type") != "switch_chat"
+            ]
+            if self._browser_cmd_queue:
+                self._browser_pending_cmd = self._browser_cmd_queue[0]
+            elif isinstance(self._browser_pending_cmd, dict) and self._browser_pending_cmd.get("type") == "switch_chat":
+                self._browser_pending_cmd = None
+
+    def _find_browser_tab_for_url(self, target_url: str) -> str:
+        norm_target = (
+            self._normalize_chat_url(target_url)
+            if hasattr(self, "_normalize_chat_url")
+            else str(target_url or "").strip().rstrip("/")
+        )
+        if not norm_target:
+            return ""
+        tabs = getattr(self, "_browser_tab_urls", None)
+        if not isinstance(tabs, dict):
+            return ""
+        for tid, turl in list(tabs.items()):
+            if tid and self._is_chat_url_match(turl, norm_target):
+                return str(tid)
+        return ""
+
+    def _enqueue_browser_command(
+        self,
+        cmd_type: str,
+        url: str = "",
+        title: str = "",
+        target_tab: str = "",
+        extra: dict | None = None,
+    ) -> str:
+        self._ensure_browser_cmd_queue()
+        with self._browser_cmd_lock:
+            if cmd_type == "switch_chat":
+                norm_new = (
+                    self._normalize_chat_url(url)
+                    if hasattr(self, "_normalize_chat_url")
+                    else str(url or "").strip()
+                )
+                for existing in self._browser_cmd_queue:
+                    if existing.get("type") == "switch_chat":
+                        norm_ex = (
+                            self._normalize_chat_url(existing.get("url", ""))
+                            if hasattr(self, "_normalize_chat_url")
+                            else str(existing.get("url", "")).strip()
+                        )
+                        if norm_ex == norm_new:
+                            if target_tab:
+                                existing["target_tab"] = str(target_tab).strip()
+                            self._browser_pending_cmd = self._browser_cmd_queue[0]
+                            return str(existing["id"])
+            elif cmd_type == "rename_chat":
+                norm_new = (
+                    self._normalize_chat_url(url)
+                    if hasattr(self, "_normalize_chat_url")
+                    else str(url or "").strip()
+                )
+                clean_title = str(title or "").strip()
+                for existing in self._browser_cmd_queue:
+                    if existing.get("type") == "rename_chat":
+                        norm_ex = (
+                            self._normalize_chat_url(existing.get("url", ""))
+                            if hasattr(self, "_normalize_chat_url")
+                            else str(existing.get("url", "")).strip()
+                        )
+                        if norm_ex == norm_new:
+                            if clean_title:
+                                existing["title"] = clean_title
+                            if target_tab:
+                                existing["target_tab"] = str(target_tab).strip()
+                            existing["created_at"] = time.time()
+                            existing["dispatched"] = False
+                            existing["dispatched_at"] = 0.0
+                            self._browser_pending_cmd = self._browser_cmd_queue[0]
+                            return str(existing["id"])
+            elif cmd_type == "new_chat":
+                self._browser_cmd_queue = [
+                    c for c in self._browser_cmd_queue if c.get("type") != "switch_chat"
+                ]
+
+            self._browser_cmd_seq += 1
+            cmd_id = f"cmd_{int(time.time() * 1000)}_{self._browser_cmd_seq}_{cmd_type}"
+            cmd = {
                 "id": cmd_id,
                 "type": cmd_type,
                 "url": url,
+                "title": str(title or "").strip(),
+                "target_tab": str(target_tab or "").strip(),
+                "created_at": time.time(),
                 "dispatched": False,
                 "dispatched_at": 0.0,
             }
+            if isinstance(extra, dict):
+                for k, v in extra.items():
+                    if k not in ("id", "type", "dispatched", "dispatched_at"):
+                        cmd[k] = v
+            self._browser_cmd_queue.append(cmd)
+            self._browser_pending_cmd = self._browser_cmd_queue[0]
         return cmd_id
+
+    def _fallback_open_chat_if_switch_unacked(self, cmd_id: str, url: str):
+        cur_url = str(getattr(self, "_browser_current_url", "") or "").strip()
+        self._ensure_browser_cmd_queue()
+        if cur_url and self._is_chat_url_match(cur_url, url):
+            with self._browser_cmd_lock:
+                self._ack_browser_cmd_locked(cmd_id)
+            return
+        stale_cmd = None
+        now_ts = time.time()
+        with self._browser_cmd_lock:
+            for item in self._browser_cmd_queue:
+                if item.get("id") == cmd_id and item.get("type") == "switch_chat":
+                    if now_ts - float(item.get("created_at", now_ts)) < 2.0:
+                        return
+                    stale_cmd = item
+                    break
+            if stale_cmd:
+                self._ack_browser_cmd_locked(cmd_id)
+        if stale_cmd and self._open_url_in_selected_browser(url, check_running=False):
+            self.log_write(
+                f"🌐 [AI Studio] Мост не подтвердил переключение — открыл чат проекта в браузере: {url}\n",
+                "log_reason",
+            )
+
+    def switch_to_project_chat(self, url: str = "", reason: str = "", open_fallback: bool = True) -> bool:
+        target_url = (url or "").strip() or (
+            self._get_active_project_chat_url() if hasattr(self, "_get_active_project_chat_url") else ""
+        )
+        if not target_url or not target_url.startswith("https://aistudio.google.com/"):
+            return False
+        cur_url = str(getattr(self, "_browser_current_url", "") or "").strip()
+        if cur_url and self._is_chat_url_match(cur_url, target_url):
+            return True
+        self._ensure_browser_cmd_queue()
+        r_note = f" ({reason})" if reason else ""
+        bridge_online = (time.time() - getattr(self, "_browser_last_ping", 0.0)) < 6.0
+        if bridge_online:
+            target_tab = self._find_browser_tab_for_url(target_url)
+            cmd_id = self._enqueue_browser_command("switch_chat", url=target_url, target_tab=target_tab)
+            if target_tab:
+                self._browser_preferred_tab_id = target_tab
+                self._browser_preferred_tab_seen = time.time()
+            self.log_write(f"🔀 [AI Studio] Переключаю на чат проекта{r_note}: {target_url}\n", "log_info")
+            if open_fallback and hasattr(self, "after"):
+                try:
+                    self.after(2500, lambda cid=cmd_id, u=target_url: self._fallback_open_chat_if_switch_unacked(cid, u))
+                except Exception:
+                    pass
+            return True
+        if open_fallback:
+            opened = self._open_url_in_selected_browser(target_url, check_running=False)
+            if opened:
+                self.log_write(
+                    f"🌐 [AI Studio] Мост не подключён — открыл чат проекта{r_note}: {target_url}\n",
+                    "log_reason",
+                )
+            return opened
+        return False
+
+    def _pick_browser_cmd_locked(
+        self,
+        tab_id: str,
+        cur_url: str,
+        tab_allowed: bool,
+        is_vis: bool,
+        now_ts: float,
+    ) -> tuple[dict | None, bool]:
+        q = getattr(self, "_browser_cmd_queue", None)
+        if not isinstance(q, list):
+            c = getattr(self, "_browser_pending_cmd", None)
+            if not c:
+                return None, False
+            candidates = [c]
+        else:
+            kept = [
+                item
+                for item in q
+                if not (
+                    item.get("type") == "rename_chat"
+                    and (now_ts - float(item.get("created_at", now_ts))) > 120.0
+                )
+            ]
+            if len(kept) != len(q):
+                q[:] = kept
+            self._browser_pending_cmd = q[0] if q else None
+            candidates = q
+
+        has_nav_inflight = any(
+            item.get("type") in ("new_chat", "switch_chat") for item in candidates
+        )
+        for item in candidates:
+            c_type = item.get("type", "new_chat")
+            if c_type == "rename_chat" and has_nav_inflight:
+                continue
+            c_url = str(item.get("url") or "").strip()
+            c_target_tab = str(item.get("target_tab") or "").strip()
+            if c_type == "rename_chat" and c_url:
+                cmd_tab_ok = bool(cur_url) and self._is_chat_url_match(cur_url, c_url)
+            else:
+                cmd_tab_ok = (
+                    tab_allowed
+                    or is_vis
+                    or (c_type == "switch_chat" and bool(c_target_tab) and tab_id == c_target_tab)
+                )
+            if cmd_tab_ok and (not item.get("dispatched") or (now_ts - float(item.get("dispatched_at", 0.0)) > 8.0)):
+                return item, has_nav_inflight
+        return None, has_nav_inflight
+
+    def request_browser_rename_chat(self, url: str = "", title: str = "", force: bool = False) -> str:
+        target_url = (
+            (url or "").strip()
+            or str(getattr(self, "_browser_current_url", "") or "").strip()
+            or self._get_active_project_chat_url()
+        )
+        if not self._is_permanent_aistudio_chat_url(target_url):
+            return ""
+        clean_title = self._assign_project_chat_title(target_url, title=title, save=True)
+        if not clean_title:
+            return ""
+        if not hasattr(self, "_browser_renamed_cache") or not isinstance(self._browser_renamed_cache, dict):
+            self._browser_renamed_cache = {}
+        proj_key = self._norm_proj_key(self.active_project)
+        norm_url = self._normalize_chat_url(target_url)
+        cache_key = (proj_key, norm_url)
+        if not force and self._browser_renamed_cache.get(cache_key) == clean_title:
+            return ""
+        self._browser_renamed_cache[cache_key] = clean_title
+        target_tab = self._find_browser_tab_for_url(target_url)
+        return self._enqueue_browser_command("rename_chat", url=target_url, title=clean_title, target_tab=target_tab)
 
     def request_browser_new_chat(self, url: str = "https://aistudio.google.com/prompts/new_chat") -> str:
         self._browser_new_chat_pending = True
         self._browser_new_chat_prev_url = getattr(self, "_browser_current_url", "")
         self._browser_last_logged_new_chat_url = ""
-        return self._enqueue_browser_command("new_chat", url=url)
+        proj_key = self._norm_proj_key(self.active_project)
+        prev_pk = getattr(self, "_browser_new_chat_pending_proj_key", "")
+        prev_title = str(getattr(self, "_browser_new_chat_pending_title", "") or "").strip()
+        if prev_title and prev_pk == proj_key and not self._is_permanent_aistudio_chat_url(getattr(self, "_browser_current_url", "")):
+            next_title = prev_title
+        else:
+            _, next_title = self._allocate_next_project_chat_title(url="", save=True)
+        self._browser_new_chat_pending_proj_key = proj_key
+        self._browser_new_chat_pending_title = next_title
+        return self._enqueue_browser_command("new_chat", url=url, title=next_title)
 
-    def _record_project_chat_url(self, url: str, force: bool = False) -> bool:
+    def _record_project_chat_url(
+        self,
+        url: str,
+        force: bool = False,
+        override_pinned: bool = False,
+        title: str = "",
+    ) -> bool:
         clean_url = (url or "").strip()
         if not clean_url.startswith("https://aistudio.google.com/"):
             return False
         key = self._norm_proj_key(self.active_project)
         if not key:
             return False
-        if not hasattr(self, "_project_chat_urls") or not isinstance(self._project_chat_urls, dict):
-            self._project_chat_urls = {}
-        old_url = self._project_chat_urls.get(key, "")
+        self._ensure_project_chat_state()
+        old_url = str(self._project_chat_urls.get(key) or "").strip()
+        is_pinned = bool(self._project_chat_pinned.get(key, False) and old_url)
+        if is_pinned and not override_pinned:
+            return False
         if not force and old_url:
             return False
         if old_url == clean_url:
             return False
         self._project_chat_urls[key] = clean_url
+        if is_pinned and override_pinned:
+            self._project_chat_pinned[key] = True
+        if self._is_permanent_aistudio_chat_url(clean_url):
+            self._assign_project_chat_title(clean_url, title=title, save=False)
         self._save_config()
         return True
 
@@ -1849,12 +2363,21 @@ class AIBridgeApp(tk.Tk):
             elif url_changed:
                 self._browser_current_tokens = -1
 
+            recorded = False
             if getattr(self, "_browser_new_chat_pending", False):
                 prev_nc = getattr(self, "_browser_new_chat_prev_url", "")
                 if self._is_permanent_aistudio_chat_url(clean_url) and clean_url != prev_nc:
                     self._on_browser_new_chat_url(clean_url, is_final=True, tokens=tokens, tab_id=tab_id)
             elif self._is_permanent_aistudio_chat_url(clean_url):
-                self._record_project_chat_url(clean_url, force=False)
+                recorded = self._record_project_chat_url(clean_url, force=False)
+                if recorded:
+                    rec_title = self._get_chat_title_for_url(clean_url)
+                    if rec_title:
+                        self.request_browser_rename_chat(clean_url, title=rec_title)
+            if tokens > 0 and self._is_permanent_aistudio_chat_url(clean_url):
+                self._record_project_chat_tokens(clean_url, tokens, save=True)
+            if url_changed or recorded:
+                self._refresh_project_chat_ui()
 
         cur_tok = getattr(self, "_browser_current_tokens", -1)
         cur_u = getattr(self, "_browser_current_url", clean_url)
@@ -1882,28 +2405,52 @@ class AIBridgeApp(tk.Tk):
         elif is_final or "/prompts/new_chat" in clean_url.lower():
             self._browser_current_tokens = 0
         self._browser_token_warn_url = ""
-        self._record_project_chat_url(clean_url, force=True)
 
-        if is_final or self._is_permanent_aistudio_chat_url(clean_url):
+        is_perm = self._is_permanent_aistudio_chat_url(clean_url)
+        assigned_title = ""
+        saved_url = False
+        if is_perm:
+            proj_key = self._norm_proj_key(self.active_project)
+            pending_pk = getattr(self, "_browser_new_chat_pending_proj_key", "")
+            pending_title = str(getattr(self, "_browser_new_chat_pending_title", "") or "").strip()
+            if pending_pk and pending_pk != proj_key:
+                pending_title = ""
+            self._browser_new_chat_pending_title = ""
+            self._browser_new_chat_pending_proj_key = ""
+            assigned_title = self._assign_project_chat_title(clean_url, title=pending_title, save=False)
+            if tokens > 0:
+                self._record_project_chat_tokens(clean_url, tokens, proj_path=self.active_project, save=False)
+            saved_url = self._record_project_chat_url(clean_url, force=True, title=assigned_title)
+            if not saved_url:
+                self._save_config()
+            if assigned_title:
+                self.request_browser_rename_chat(clean_url, title=assigned_title)
+        else:
+            self._record_project_chat_url(clean_url, force=True)
+
+        if is_final or is_perm:
             self._browser_new_chat_pending = False
             if getattr(self, "_browser_last_logged_new_chat_url", "") != clean_url:
                 self._browser_last_logged_new_chat_url = clean_url
-                self.log_write(f"🆕 [AI Studio] Новый диалог создан, URL сохранён: {clean_url}\n", "log_ok")
-                self.status_var.set(f"🆕 Новый диалог записан для проекта: {clean_url}")
+                t_note = f" «{assigned_title}»" if assigned_title else ""
+                if is_perm and not saved_url and self._is_project_chat_pinned():
+                    self.log_write(f"🆕 [AI Studio] Новый диалог создан{t_note} (закреплённый чат проекта сохранён): {clean_url}\n", "log_ok")
+                    self.status_var.set(f"🆕 Новый диалог{t_note} назван (чат проекта остался закреплён).")
+                else:
+                    self.log_write(f"🆕 [AI Studio] Новый диалог создан{t_note}, URL сохранён: {clean_url}\n", "log_ok")
+                    self.status_var.set(f"🆕 Новый диалог{t_note} записан для проекта: {clean_url}")
         else:
             self._browser_new_chat_pending = True
             if getattr(self, "_browser_last_logged_new_chat_url", "") != clean_url:
                 self._browser_last_logged_new_chat_url = clean_url
                 self.log_write(f"🆕 [AI Studio] Открыт новый диалог ({clean_url}) — постоянный URL запишется после первого сообщения.\n", "log_info")
                 self.status_var.set("🆕 Открыт новый диалог AI Studio — жду постоянный URL...")
+        self._refresh_project_chat_ui()
 
     def _start_browser_bridge_server(self):
         """Двусторонний локальный HTTP-мост (127.0.0.1:17321) для авто-применения и Автопилота."""
         app_ref = self
-        if not hasattr(self, "_browser_cmd_lock"):
-            self._browser_cmd_lock = threading.Lock()
-        if not hasattr(self, "_browser_pending_cmd"):
-            self._browser_pending_cmd = None
+        self._ensure_browser_cmd_queue()
         if not hasattr(self, "_browser_current_url"):
             self._browser_current_url = ""
         if not hasattr(self, "_browser_current_tokens"):
@@ -1977,27 +2524,46 @@ class AIBridgeApp(tk.Tk):
                             lambda t=tab_id, u=cur_url, tk_n=tokens_val, v=is_vis, hi=has_input: app_ref._on_browser_telemetry(t, u, tk_n, v, hi),
                         )
 
+                    has_nav_cmd_inflight = False
                     payload = {"id": "", "text": "", "expect_reply": True, "cmd": None}
                     with app_ref._browser_cmd_lock:
-                        c = app_ref._browser_pending_cmd
-                        if c and (tab_allowed or is_vis) and (not c.get("dispatched") or (now_ts - c.get("dispatched_at", 0.0) > 8.0)):
+                        c, has_nav_cmd_inflight = app_ref._pick_browser_cmd_locked(
+                            tab_id, cur_url, tab_allowed, is_vis, now_ts
+                        )
+                        if c:
+                            c_type = c.get("type", "new_chat")
+                            c_target_tab = str(c.get("target_tab") or "").strip()
                             c["dispatched"] = True
                             c["dispatched_at"] = now_ts
+                            if c_type == "switch_chat" and c_target_tab and tab_id == c_target_tab:
+                                app_ref._browser_preferred_tab_id = tab_id
+                                app_ref._browser_preferred_tab_seen = now_ts
                             payload["cmd"] = {
                                 "id": c["id"],
-                                "type": c.get("type", "new_chat"),
-                                "url": c.get("url", "https://aistudio.google.com/prompts/new_chat"),
+                                "type": c_type,
+                                "url": c.get("url", "https://aistudio.google.com/prompts/new_chat" if c_type == "new_chat" else ""),
+                                "title": c.get("title", ""),
+                                "target_tab": c_target_tab,
                             }
 
-                    if not payload["cmd"] and not is_busy and has_input and tab_allowed:
+                    if not payload["cmd"] and not has_nav_cmd_inflight and not is_busy and has_input:
                         with app_ref._autopilot_prompt_lock:
                             p = app_ref._autopilot_pending_prompt
-                            if p and (not p.get("dispatched") or (now_ts - p.get("dispatched_at", 0.0) > 10.0)):
-                                p["dispatched"] = True
-                                p["dispatched_at"] = now_ts
-                                payload["id"] = p["id"]
-                                payload["text"] = p["text"]
-                                payload["expect_reply"] = p.get("expect_reply", True)
+                            if p:
+                                p_target_url = str(p.get("target_url") or "").strip()
+                                prompt_url_ok = (not p_target_url) or (
+                                    bool(cur_url) and app_ref._is_chat_url_match(cur_url, p_target_url)
+                                )
+                                prompt_tab_ok = tab_allowed or (bool(p_target_url) and prompt_url_ok)
+                                if prompt_tab_ok and prompt_url_ok and (not p.get("dispatched") or (now_ts - p.get("dispatched_at", 0.0) > 10.0)):
+                                    if p_target_url and tab_id:
+                                        app_ref._browser_preferred_tab_id = tab_id
+                                        app_ref._browser_preferred_tab_seen = now_ts
+                                    p["dispatched"] = True
+                                    p["dispatched_at"] = now_ts
+                                    payload["id"] = p["id"]
+                                    payload["text"] = p["text"]
+                                    payload["expect_reply"] = p.get("expect_reply", True)
 
                     self._send_cors(200)
                     self.wfile.write(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
@@ -2022,14 +2588,18 @@ class AIBridgeApp(tk.Tk):
                         ack_id = data.get("id", "")
                     except Exception:
                         data, ack_id = {}, ""
-                    cleared_cmd = None
                     with app_ref._browser_cmd_lock:
-                        c = app_ref._browser_pending_cmd
-                        if c and (not ack_id or c.get("id") == ack_id):
-                            cleared_cmd = c
-                            app_ref._browser_pending_cmd = None
-                    if cleared_cmd and cleared_cmd.get("type") == "new_chat":
-                        app_ref.after(10, lambda: app_ref.log_write("🆕 [AI Studio] Команда создания нового диалога отправлена в браузер...\n", "log_info"))
+                        cleared_cmd = app_ref._ack_browser_cmd_locked(ack_id)
+                    if cleared_cmd:
+                        ctype = cleared_cmd.get("type", "")
+                        curl = cleared_cmd.get("url", "")
+                        if ctype == "new_chat":
+                            app_ref.after(10, lambda: app_ref.log_write("🆕 [AI Studio] Команда создания нового диалога отправлена в браузер...\n", "log_info"))
+                        elif ctype == "switch_chat":
+                            app_ref.after(10, lambda u=curl: app_ref.log_write(f"🔀 [AI Studio] Команда переключения на чат проекта подтверждена браузером: {u}\n", "log_info"))
+                        elif ctype == "rename_chat":
+                            ctitle = cleared_cmd.get("title", "")
+                            app_ref.after(10, lambda t=ctitle: app_ref.log_write(f"🏷️ [AI Studio] Команда переименования чата подтверждена: {t}\n", "log_info"))
                 elif self.path == "/tab_state":
                     self._send_cors(200)
                     self.wfile.write(b'{"status":"ok"}')
@@ -2545,32 +3115,292 @@ class AIBridgeApp(tk.Tk):
                 return p, proc_names
         return None, proc_names
 
+    def _ensure_project_chat_state(self):
+        if not hasattr(self, "_project_chat_urls") or not isinstance(self._project_chat_urls, dict):
+            self._project_chat_urls = {}
+        if not hasattr(self, "_project_chat_pinned") or not isinstance(self._project_chat_pinned, dict):
+            self._project_chat_pinned = {}
+        if not hasattr(self, "_project_chat_counters") or not isinstance(self._project_chat_counters, dict):
+            self._project_chat_counters = {}
+        if not hasattr(self, "_project_chat_titles") or not isinstance(self._project_chat_titles, dict):
+            self._project_chat_titles = {}
+
+    def _normalize_chat_url(self, url: str) -> str:
+        clean = str(url or "").strip()
+        if not clean:
+            return ""
+        return clean.split("#", 1)[0].split("?", 1)[0].rstrip("/")
+
+    def _is_chat_url_match(self, url_a: str, url_b: str) -> bool:
+        na = self._normalize_chat_url(url_a)
+        nb = self._normalize_chat_url(url_b)
+        return bool(na and nb and na == nb)
+
     def _get_active_project_chat_url(self) -> str:
+        self._ensure_project_chat_state()
         key = self._norm_proj_key(self.active_project)
-        if not key or not hasattr(self, "_project_chat_urls"):
+        if not key:
             return ""
         return str(self._project_chat_urls.get(key) or "").strip()
 
+    def _is_project_chat_pinned(self, proj_path: str | None = None) -> bool:
+        self._ensure_project_chat_state()
+        key = self._norm_proj_key(self.active_project if proj_path is None else proj_path)
+        if not key:
+            return False
+        return bool(
+            self._project_chat_pinned.get(key, False)
+            and str(self._project_chat_urls.get(key) or "").strip()
+        )
+
+    def _set_project_chat_pinned(
+        self,
+        pinned: bool,
+        url: str = "",
+        proj_path: str | None = None,
+        save: bool = True,
+    ) -> bool:
+        self._ensure_project_chat_state()
+        key = self._norm_proj_key(self.active_project if proj_path is None else proj_path)
+        if not key:
+            return False
+        if pinned:
+            clean_url = (url or "").strip() or str(self._project_chat_urls.get(key) or "").strip()
+            if not clean_url.startswith("https://aistudio.google.com/"):
+                return False
+            self._project_chat_urls[key] = clean_url
+            self._project_chat_pinned[key] = True
+            if save:
+                self._save_config()
+            return True
+        if key in self._project_chat_pinned:
+            self._project_chat_pinned.pop(key, None)
+            if save:
+                self._save_config()
+        return True
+
+    def _get_project_chat_counter(self, proj_path: str | None = None) -> int:
+        self._ensure_project_chat_state()
+        key = self._norm_proj_key(self.active_project if proj_path is None else proj_path)
+        if not key:
+            return 0
+        try:
+            return max(0, int(self._project_chat_counters.get(key, 0)))
+        except Exception:
+            return 0
+
+    def _get_project_chat_display_name(self, proj_path: str | None = None) -> str:
+        target = self.active_project if proj_path is None else proj_path
+        clean = str(target or "").strip().rstrip("/\\")
+        if not clean:
+            return "Project"
+        name = os.path.basename(clean)
+        return name.strip() or "Project"
+
+    def _format_numbered_chat_title(self, number: int, proj_path: str | None = None) -> str:
+        proj_name = self._get_project_chat_display_name(proj_path)
+        num = max(1, int(number))
+        return f"{proj_name} #{num}"
+
+    def _get_chat_title_for_url(self, url: str, proj_path: str | None = None) -> str:
+        self._ensure_project_chat_state()
+        key = self._norm_proj_key(self.active_project if proj_path is None else proj_path)
+        norm_url = self._normalize_chat_url(url)
+        if not key or not norm_url:
+            return ""
+        titles_map = self._project_chat_titles.get(key)
+        if not isinstance(titles_map, dict):
+            return ""
+        return str(titles_map.get(norm_url) or "").strip()
+
+    def _allocate_next_project_chat_title(
+        self,
+        url: str = "",
+        proj_path: str | None = None,
+        save: bool = True,
+    ) -> tuple[int, str]:
+        self._ensure_project_chat_state()
+        target_proj = self.active_project if proj_path is None else proj_path
+        key = self._norm_proj_key(target_proj)
+        if not key:
+            return (1, self._format_numbered_chat_title(1, target_proj))
+        norm_url = self._normalize_chat_url(url)
+        if norm_url:
+            existing = self._get_chat_title_for_url(norm_url, target_proj)
+            if existing:
+                m = re.search(r"#(\d+)", existing)
+                if m:
+                    num = max(1, int(m.group(1)))
+                    if num > self._get_project_chat_counter(target_proj):
+                        self._project_chat_counters[key] = num
+                        if save:
+                            self._save_config()
+                    return (num, existing)
+                return (max(1, self._get_project_chat_counter(target_proj)), existing)
+        next_num = self._get_project_chat_counter(target_proj) + 1
+        title = self._format_numbered_chat_title(next_num, target_proj)
+        self._project_chat_counters[key] = next_num
+        is_perm = (
+            self._is_permanent_aistudio_chat_url(norm_url)
+            if hasattr(self, "_is_permanent_aistudio_chat_url")
+            else (norm_url.startswith("https://aistudio.google.com/") and not norm_url.endswith("/new_chat"))
+        )
+        if norm_url and is_perm:
+            self._project_chat_titles.setdefault(key, {})[norm_url] = title
+        if save:
+            self._save_config()
+        return (next_num, title)
+
+    def _assign_project_chat_title(
+        self,
+        url: str,
+        title: str = "",
+        proj_path: str | None = None,
+        save: bool = True,
+    ) -> str:
+        self._ensure_project_chat_state()
+        target_proj = self.active_project if proj_path is None else proj_path
+        key = self._norm_proj_key(target_proj)
+        norm_url = self._normalize_chat_url(url)
+        if not key or not norm_url or not norm_url.startswith("https://aistudio.google.com/"):
+            return ""
+        is_perm = (
+            self._is_permanent_aistudio_chat_url(norm_url)
+            if hasattr(self, "_is_permanent_aistudio_chat_url")
+            else (not norm_url.endswith("/new_chat"))
+        )
+        if not is_perm:
+            return ""
+        clean_title = str(title or "").strip()
+        existing = self._get_chat_title_for_url(norm_url, target_proj)
+        if not clean_title:
+            if existing:
+                return existing
+            _, allocated = self._allocate_next_project_chat_title(url=norm_url, proj_path=target_proj, save=save)
+            return allocated
+        changed = False
+        if existing != clean_title:
+            self._project_chat_titles.setdefault(key, {})[norm_url] = clean_title
+            changed = True
+        m = re.search(r"#(\d+)", clean_title)
+        if m:
+            num = max(1, int(m.group(1)))
+            if num > self._get_project_chat_counter(target_proj):
+                self._project_chat_counters[key] = num
+                changed = True
+        if changed and save:
+            self._save_config()
+        return clean_title
+
     def _refresh_project_chat_ui(self):
-        if not hasattr(self, "open_chat_btn"):
-            return
         saved_url = self._get_active_project_chat_url()
-        if saved_url:
-            self.open_chat_btn.config(
-                text="🔗 Чат ✓",
-                bg="#1d4436",
-                fg="#7ee787",
-                activebackground="#265b48",
-                activeforeground="#ffffff",
-            )
-        else:
-            self.open_chat_btn.config(
-                text="🔗 Чат",
-                bg="#30343e",
-                fg="#e6edf3",
-                activebackground="#3e4350",
-                activeforeground="#ffffff",
-            )
+        is_pinned = self._is_project_chat_pinned()
+        cur_url = str(getattr(self, "_browser_current_url", "") or "").strip()
+        cur_is_perm = self._is_permanent_aistudio_chat_url(cur_url)
+        in_pinned_chat = bool(is_pinned and saved_url and self._is_chat_url_match(cur_url, saved_url))
+
+        if hasattr(self, "open_chat_btn"):
+            if saved_url and is_pinned:
+                self.open_chat_btn.config(
+                    text="🔗 Чат 📌",
+                    bg="#1d4436",
+                    fg="#7ee787",
+                    activebackground="#265b48",
+                    activeforeground="#ffffff",
+                )
+            elif saved_url:
+                self.open_chat_btn.config(
+                    text="🔗 Чат ✓",
+                    bg="#1d4436",
+                    fg="#7ee787",
+                    activebackground="#265b48",
+                    activeforeground="#ffffff",
+                )
+            else:
+                self.open_chat_btn.config(
+                    text="🔗 Чат",
+                    bg="#30343e",
+                    fg="#e6edf3",
+                    activebackground="#3e4350",
+                    activeforeground="#ffffff",
+                )
+
+        if hasattr(self, "pin_chat_btn") and hasattr(self, "in_project_chat_lbl"):
+            prev_mode = getattr(self, "_pin_chat_ui_mode", None)
+            if in_pinned_chat:
+                new_mode = "in_project_chat"
+                self.in_project_chat_lbl.config(
+                    text="Вы находитесь в чате проекта",
+                    fg="#7ee787",
+                )
+                if self.pin_chat_btn.winfo_ismapped():
+                    self.pin_chat_btn.pack_forget()
+                if not self.in_project_chat_lbl.winfo_ismapped():
+                    self.in_project_chat_lbl.pack(side=tk.LEFT)
+            else:
+                new_mode = "can_pin" if cur_is_perm else "pin_disabled"
+                if self.in_project_chat_lbl.winfo_ismapped():
+                    self.in_project_chat_lbl.pack_forget()
+                if cur_is_perm:
+                    self.pin_chat_btn.config(
+                        text="📌 Зафиксировать чат",
+                        state=tk.NORMAL,
+                        bg="#2d4c7c",
+                        fg="#ffffff",
+                        activebackground="#3b63a0",
+                        activeforeground="#ffffff",
+                        cursor="hand2",
+                    )
+                else:
+                    self.pin_chat_btn.config(
+                        text="📌 Зафиксировать чат",
+                        state=tk.DISABLED,
+                        bg="#2a2d35",
+                        fg="#7d8590",
+                        disabledforeground="#7d8590",
+                        activebackground="#2a2d35",
+                        activeforeground="#7d8590",
+                        cursor="",
+                    )
+                if not self.pin_chat_btn.winfo_ismapped():
+                    self.pin_chat_btn.pack(side=tk.LEFT)
+
+            self._pin_chat_ui_mode = new_mode
+            if prev_mode != new_mode and getattr(self, "_ribbon_placed", False) and hasattr(self, "_reflow_ribbon"):
+                self._reflow_ribbon(force=True)
+
+    def pin_current_project_chat(self) -> bool:
+        if not self.active_project:
+            if hasattr(self, "status_var"):
+                self.status_var.set("⚠️ Сначала выберите проект.")
+            return False
+        cur_url = str(getattr(self, "_browser_current_url", "") or "").strip()
+        if not self._is_permanent_aistudio_chat_url(cur_url):
+            msg = "⚠️ Откройте нужный постоянный чат в AI Studio (не new_chat), чтобы зафиксировать его за проектом."
+            self.log_write(f"{msg}\n", "log_err")
+            if hasattr(self, "status_var"):
+                self.status_var.set(msg)
+            return False
+        assigned_title = self._assign_project_chat_title(cur_url, save=False)
+        if not self._set_project_chat_pinned(True, url=cur_url, save=True):
+            return False
+        if assigned_title:
+            self.request_browser_rename_chat(cur_url, title=assigned_title, force=True)
+        self._refresh_project_chat_ui()
+        title_note = f" «{assigned_title}»" if assigned_title else ""
+        self.log_write(f"📌 [AI Studio] Чат зафиксирован за проектом{title_note}: {cur_url}\n", "log_ok")
+        if hasattr(self, "status_var"):
+            self.status_var.set(f"📌 Чат зафиксирован как чат проекта{title_note}.")
+        return True
+
+    def unpin_project_chat(self):
+        if not self.active_project or not self._is_project_chat_pinned():
+            return
+        self._set_project_chat_pinned(False, save=True)
+        self._refresh_project_chat_ui()
+        self.log_write("🔓 [AI Studio] Чат проекта откреплён (URL оставлен как текущий).\n", "log_info")
+        if hasattr(self, "status_var"):
+            self.status_var.set("🔓 Чат проекта откреплён.")
 
     def _open_url_in_selected_browser(self, url: str, check_running: bool = False) -> bool:
         target_url = (url or "").strip() or "https://aistudio.google.com/prompts/new_chat"
@@ -2610,8 +3440,17 @@ class AIBridgeApp(tk.Tk):
         threading.Thread(target=worker, daemon=True).start()
 
     def open_project_chat_url(self):
-        url = self._get_active_project_chat_url() or "https://aistudio.google.com/prompts/new_chat"
+        saved_url = self._get_active_project_chat_url()
+        url = saved_url or "https://aistudio.google.com/prompts/new_chat"
         b_label = self.selected_browser_var.get().strip() or "Авто (по умолчанию)"
+        cur_url = str(getattr(self, "_browser_current_url", "") or "").strip()
+        bridge_online = (time.time() - getattr(self, "_browser_last_ping", 0.0)) < 6.0
+        if saved_url:
+            self._browser_new_chat_pending = False
+        if saved_url and bridge_online and not (cur_url and self._is_chat_url_match(cur_url, saved_url)):
+            if self.switch_to_project_chat(saved_url, reason="по кнопке «Чат»", open_fallback=True):
+                self.status_var.set(f"🔀 Переключаю на чат проекта: {saved_url}")
+                return
         if self._open_url_in_selected_browser(url, check_running=False):
             self.log_write(f"🔗 [AI Studio] Открыт чат проекта ({b_label}): {url}\n", "log_info")
             self.status_var.set(f"🔗 Открыт чат проекта: {url}")
@@ -2619,41 +3458,75 @@ class AIBridgeApp(tk.Tk):
     def _on_open_chat_right_click(self, event):
         menu = tk.Menu(self, tearoff=0, bg="#2d2d30", fg="white", activebackground="#0e639c")
         saved_url = self._get_active_project_chat_url()
+        is_pinned = self._is_project_chat_pinned()
+        cur_url = str(getattr(self, "_browser_current_url", "") or "").strip()
+        cur_is_perm = self._is_permanent_aistudio_chat_url(cur_url)
+        in_pinned_chat = bool(is_pinned and saved_url and self._is_chat_url_match(cur_url, saved_url))
+
+        if cur_is_perm and not in_pinned_chat:
+            menu.add_command(
+                label="📌 Зафиксировать текущий чат за проектом",
+                command=self.pin_current_project_chat,
+            )
+            menu.add_separator()
         if saved_url:
             menu.add_command(
                 label="📋 Скопировать URL чата проекта",
                 command=lambda u=saved_url: (self.set_clipboard(u), self.status_var.set(f"📋 URL скопирован: {u}")),
             )
-            menu.add_command(
-                label="🗑️ Сбросить сохранённый URL проекта",
-                command=self._clear_project_chat_url,
-            )
+            if is_pinned:
+                menu.add_command(
+                    label="🔓 Открепить чат проекта",
+                    command=self.unpin_project_chat,
+                )
+                menu.add_command(
+                    label="🗑️ Сбросить закрепление и URL проекта",
+                    command=self._clear_project_chat_url,
+                )
+            else:
+                menu.add_command(
+                    label="🗑️ Сбросить сохранённый URL проекта",
+                    command=self._clear_project_chat_url,
+                )
             menu.add_separator()
         menu.add_command(label="🆕 Создать новый диалог", command=self.start_new_ai_dialog)
         menu.post(event.x_root, event.y_root)
 
     def _clear_project_chat_url(self):
+        self._ensure_project_chat_state()
         key = self._norm_proj_key(self.active_project)
-        if key and key in self._project_chat_urls:
+        if key and (key in self._project_chat_urls or key in self._project_chat_pinned):
+            was_pinned = bool(self._project_chat_pinned.pop(key, False))
             self._project_chat_urls.pop(key, None)
             self._save_config()
             self._refresh_project_chat_ui()
-            self.log_write("🗑️ [AI Studio] Сохранённый URL чата проекта сброшен.\n", "log_info")
-            self.status_var.set("🗑️ URL чата проекта сброшен.")
+            if was_pinned:
+                self.log_write("🗑️ [AI Studio] Закрепление и сохранённый URL чата проекта сброшены.\n", "log_info")
+                self.status_var.set("🗑️ Закрепление и URL чата проекта сброшены.")
+            else:
+                self.log_write("🗑️ [AI Studio] Сохранённый URL чата проекта сброшен.\n", "log_info")
+                self.status_var.set("🗑️ URL чата проекта сброшен.")
 
     def start_new_ai_dialog(self):
         new_url = "https://aistudio.google.com/prompts/new_chat"
         if (time.time() - self._browser_last_ping) < 6.0:
             self.request_browser_new_chat(new_url)
-            self.log_write("🆕 [AI Studio] Запрошено создание нового диалога — новый URL запишется автоматически.\n", "log_info")
-            self.status_var.set("🆕 Создаю новый диалог в AI Studio (URL запишется автоматически)...")
+            next_title = str(getattr(self, "_browser_new_chat_pending_title", "") or "").strip()
+            t_note = f" «{next_title}»" if next_title else ""
+            self.log_write(f"🆕 [AI Studio] Запрошено создание нового диалога{t_note} — URL и название запишутся автоматически.\n", "log_info")
+            self.status_var.set(f"🆕 Создаю новый диалог{t_note} в AI Studio...")
         else:
+            if hasattr(self, "_cancel_pending_switch_commands"):
+                self._cancel_pending_switch_commands()
+            _, next_title = self._allocate_next_project_chat_title(url="", save=True)
+            self._browser_new_chat_pending_proj_key = self._norm_proj_key(self.active_project)
+            self._browser_new_chat_pending_title = next_title
             self._browser_new_chat_pending = True
             self._browser_new_chat_prev_url = self._get_active_project_chat_url()
             self._browser_last_logged_new_chat_url = ""
             self._open_url_in_selected_browser(new_url, check_running=False)
-            self.log_write("🌐 [AI Studio] Мост не подключён — открыл новый диалог в браузере. URL запишется после подключения скрипта.\n", "log_reason")
-            self.status_var.set("🌐 Открыт новый диалог в браузере — жду подключения моста...")
+            self.log_write(f"🌐 [AI Studio] Мост не подключён — открыл новый диалог «{next_title}» в браузере. URL и имя запишутся после подключения скрипта.\n", "log_reason")
+            self.status_var.set(f"🌐 Открыт новый диалог «{next_title}» — жду подключения моста...")
 
     def _update_bridge_indicator_tick(self):
         try:
@@ -2723,6 +3596,124 @@ class AIBridgeApp(tk.Tk):
             self._project_total_time_sec = t_map
         return t_map
 
+    def _get_project_chat_tokens_map(self) -> dict[str, dict[str, int]]:
+        ct_map = getattr(self, "_project_chat_tokens", None)
+        if not isinstance(ct_map, dict):
+            ct_map = {}
+            self._project_chat_tokens = ct_map
+        return ct_map
+
+    def _get_project_total_tokens_map(self) -> dict[str, int]:
+        tt_map = getattr(self, "_project_total_tokens", None)
+        if not isinstance(tt_map, dict):
+            tt_map = {}
+            self._project_total_tokens = tt_map
+        return tt_map
+
+    def _get_project_total_tokens(self, proj_path: str | None = None) -> int:
+        target = self.active_project if proj_path is None else proj_path
+        key = self._norm_proj_key(target)
+        if not key:
+            return 0
+        tot_val = 0
+        try:
+            tot_val = max(0, int(self._get_project_total_tokens_map().get(key, 0) or 0))
+        except Exception:
+            tot_val = 0
+        chat_map = self._get_project_chat_tokens_map().get(key)
+        chat_sum = 0
+        if isinstance(chat_map, dict):
+            for v in chat_map.values():
+                if not isinstance(v, bool):
+                    try:
+                        chat_sum += max(0, int(v))
+                    except Exception:
+                        pass
+        return max(tot_val, chat_sum)
+
+    def _resolve_project_key_for_chat_url(self, url: str) -> str:
+        norm_url = self._normalize_chat_url(url) if hasattr(self, "_normalize_chat_url") else str(url or "").strip()
+        if not norm_url:
+            return ""
+        self._ensure_project_chat_state()
+        chat_tokens_map = self._get_project_chat_tokens_map()
+        active_key = self._norm_proj_key(self.active_project)
+
+        def _owns_url(pk: str) -> bool:
+            if not pk:
+                return False
+            saved_u = self._project_chat_urls.get(pk, "")
+            if saved_u and self._is_chat_url_match(saved_u, norm_url):
+                return True
+            t_map = self._project_chat_titles.get(pk)
+            if isinstance(t_map, dict) and norm_url in t_map:
+                return True
+            ct_map = chat_tokens_map.get(pk)
+            if isinstance(ct_map, dict) and norm_url in ct_map:
+                return True
+            return False
+
+        if _owns_url(active_key):
+            return active_key
+
+        all_keys = set(self._project_chat_urls.keys()) | set(self._project_chat_titles.keys()) | set(chat_tokens_map.keys())
+        for pk in sorted(all_keys):
+            if pk != active_key and _owns_url(pk):
+                return pk
+
+        if active_key and (not self._is_project_chat_pinned(self.active_project) or getattr(self, "_browser_new_chat_pending", False)):
+            return active_key
+        return ""
+
+    def _record_project_chat_tokens(
+        self,
+        url: str,
+        tokens: int,
+        proj_path: str | None = None,
+        proj_key: str = "",
+        save: bool = True,
+    ) -> int:
+        if isinstance(tokens, bool):
+            return 0
+        try:
+            tok_val = int(tokens)
+        except Exception:
+            return 0
+        if tok_val <= 0:
+            return 0
+        norm_url = self._normalize_chat_url(url) if hasattr(self, "_normalize_chat_url") else str(url or "").strip()
+        if not norm_url or not self._is_permanent_aistudio_chat_url(norm_url):
+            return 0
+        if proj_key:
+            key = proj_key
+        elif proj_path is not None:
+            key = self._norm_proj_key(proj_path)
+        else:
+            key = self._resolve_project_key_for_chat_url(norm_url)
+        if not key:
+            return 0
+        chat_map = self._get_project_chat_tokens_map().setdefault(key, {})
+        old_peak = 0
+        try:
+            old_peak = max(0, int(chat_map.get(norm_url, 0) or 0))
+        except Exception:
+            old_peak = 0
+        if tok_val <= old_peak:
+            return 0
+        delta = tok_val - old_peak
+        chat_map[norm_url] = tok_val
+        tot_map = self._get_project_total_tokens_map()
+        old_total = 0
+        try:
+            old_total = max(0, int(tot_map.get(key, 0) or 0))
+        except Exception:
+            old_total = 0
+        chat_sum = sum(max(0, int(v)) for v in chat_map.values() if not isinstance(v, bool))
+        tot_map[key] = max(old_total, chat_sum)
+        if save:
+            self._save_config()
+        return delta
+
     def _get_step_elapsed_sec(self, step: dict) -> float:
         base = float(step.get("elapsed_sec") or 0.0)
         if step.get("status") == "running":
@@ -2760,6 +3751,11 @@ class AIBridgeApp(tk.Tk):
         if proj_key:
             t_map = self._get_project_total_time_map()
             t_map[proj_key] = round(float(t_map.get(proj_key, 0.0)) + delta, 2)
+        cur_tok = getattr(self, "_browser_current_tokens", -1)
+        cur_url = str(getattr(self, "_browser_current_url", "") or "").strip()
+        if not isinstance(cur_tok, bool) and isinstance(cur_tok, int) and cur_tok > 0 and cur_url:
+            if self._is_permanent_aistudio_chat_url(cur_url):
+                self._record_project_chat_tokens(cur_url, cur_tok, save=False)
         return delta
 
     def _parse_step_num_tuple(self, num_str: str) -> tuple[int, ...]:
@@ -3931,14 +4927,26 @@ class AIBridgeApp(tk.Tk):
             sel_cnt = len(checked_files)
             self.set_clipboard(pr)
             close_cleanly(save=True)
+            saved_chat_url = self._get_active_project_chat_url()
+            allow_auto_switch = bool(saved_chat_url and not getattr(self, "_browser_new_chat_pending", False))
             if (time.time() - self._browser_last_ping) < 6.0:
-                self._autopilot_enqueue_prompt(pr, expect_reply=False)
+                self._autopilot_enqueue_prompt(
+                    pr,
+                    expect_reply=False,
+                    target_url=(saved_chat_url if allow_auto_switch else ""),
+                )
                 self.log_write(
                     f"\n📝 [АВТО-ШАГИ] Запрос плана отправлен в AI Studio ({sel_cnt}/{len(file_list)} ф., ~{self._format_tok(tok_est)} ток.).\n",
                     "log_info",
                 )
-                self.status_var.set(f"📝 Промпт плана (~{self._format_tok(tok_est)} ток.) отправлен в AI Studio — жду PLAN_STEPS!")
+                cur_u = str(getattr(self, "_browser_current_url", "") or "").strip()
+                if allow_auto_switch and not self._is_chat_url_match(cur_u, saved_chat_url):
+                    self.status_var.set(f"🔀 Переключаю на чат проекта и отправляю план (~{self._format_tok(tok_est)} ток.)...")
+                else:
+                    self.status_var.set(f"📝 Промпт плана (~{self._format_tok(tok_est)} ток.) отправлен в AI Studio — жду PLAN_STEPS!")
             else:
+                if allow_auto_switch:
+                    self.switch_to_project_chat(saved_chat_url, reason="для отправки плана", open_fallback=True)
                 self.log_write(
                     f"\n📋 [АВТО-ШАГИ] Промпт плана скопирован в буфер ({sel_cnt}/{len(file_list)} ф., ~{self._format_tok(tok_est)} ток.).\n",
                     "log_info",
@@ -3966,6 +4974,13 @@ class AIBridgeApp(tk.Tk):
         tk.Button(btn_row, text="Отмена", bg="#333337", fg="#cccccc", command=lambda: close_cleanly(save=True), **bs_d).pack(side=tk.RIGHT)
 
         populate_plan_tree()
+        saved_plan_chat = self._get_active_project_chat_url()
+        if (
+            saved_plan_chat
+            and not getattr(self, "_browser_new_chat_pending", False)
+            and (time.time() - getattr(self, "_browser_last_ping", 0.0)) < 6.0
+        ):
+            self.switch_to_project_chat(saved_plan_chat, reason="при открытии плана", open_fallback=False)
 
     def _render_autopilot_board_in_editor(
         self,
@@ -4580,11 +5595,23 @@ class AIBridgeApp(tk.Tk):
             if not is_auto:
                 messagebox.showerror("Ошибка Commit & Push", str(ex))
 
-    def _autopilot_enqueue_prompt(self, prompt_text: str, expect_reply: bool = True):
+    def _autopilot_enqueue_prompt(self, prompt_text: str, expect_reply: bool = True, target_url: str | None = None):
+        if target_url is None:
+            if getattr(self, "_browser_new_chat_pending", False):
+                resolved_url = ""
+            else:
+                resolved_url = self._get_active_project_chat_url() if hasattr(self, "_get_active_project_chat_url") else ""
+        else:
+            resolved_url = str(target_url or "").strip()
+        if resolved_url and hasattr(self, "_is_permanent_aistudio_chat_url") and not self._is_permanent_aistudio_chat_url(resolved_url):
+            resolved_url = ""
+        if resolved_url and hasattr(self, "switch_to_project_chat"):
+            self.switch_to_project_chat(resolved_url, reason="для отправки промпта", open_fallback=True)
         with self._autopilot_prompt_lock:
             self._autopilot_pending_prompt = {
                 "id": f"ap_{int(time.time() * 1000)}_{id(prompt_text) & 0xffff}",
                 "text": prompt_text,
+                "target_url": resolved_url,
                 "dispatched": False,
                 "dispatched_at": 0.0,
                 "expect_reply": expect_reply,
@@ -5731,6 +6758,32 @@ class AIBridgeApp(tk.Tk):
         self.browser_cb = ttk.Combobox(g5_r2, textvariable=self.selected_browser_var, values=b_labels, state="readonly", width=18, font=("Segoe UI", 9))
         self.browser_cb.pack(side=tk.LEFT, padx=(0, 6))
         tk.Checkbutton(g5_r2, text="Автозапуск", variable=self.auto_launch_browser_var, fg="#9cdcfe", **cb_st).pack(side=tk.LEFT)
+        self.pin_chat_slot = tk.Frame(g5_r2, bg=card_bg)
+        self.pin_chat_slot.pack(side=tk.LEFT, padx=(6, 0))
+        self.pin_chat_btn = tk.Button(
+            self.pin_chat_slot,
+            text="📌 Зафиксировать чат",
+            bg="#2a2d35",
+            fg="#7d8590",
+            activebackground="#3b63a0",
+            activeforeground="#ffffff",
+            disabledforeground="#7d8590",
+            command=self.pin_current_project_chat,
+            **bs,
+        )
+        self.pin_chat_btn.bind("<Button-3>", self._on_open_chat_right_click)
+        self.pin_chat_btn.pack(side=tk.LEFT)
+        self.in_project_chat_lbl = tk.Label(
+            self.pin_chat_slot,
+            text="Вы находитесь в чате проекта",
+            bg=card_bg,
+            fg="#7ee787",
+            font=("Segoe UI", 9, "bold"),
+            padx=6,
+            pady=3,
+        )
+        self.in_project_chat_lbl.bind("<Button-3>", self._on_open_chat_right_click)
+        self._pin_chat_ui_mode = None
 
         # Блок 4 (режим Git / Ветки): GIT И GITHUB (FORK)
         g3_r1, g3_r2 = make_ribbon_group("GIT И GITHUB (FORK)", "#8957e5", mode="git")
@@ -6162,14 +7215,17 @@ class AIBridgeApp(tk.Tk):
         self.files_cache.clear()
         self.struct_cache.clear()
         self._skeleton_cache.clear()
-        self._skeleton_cache.clear()
-        self._skeleton_cache.clear()
-        self._skeleton_cache.clear()
         if self.active_project and os.path.isdir(self.active_project):
+            self._sync_project_repo_stats(
+                self.active_project,
+                write_if_missing=False,
+                write_if_changed=True,
+                save_cfg=True,
+            )
             for root, dirs, files in os.walk(self.active_project):
                 dirs[:] = [d for d in dirs if d not in IGNORE_DIRS and not d.startswith('.')]
                 for file in sorted(files):
-                    if file in IGNORE_FILES or not file.lower().endswith(CODE_EXTS):
+                    if file in IGNORE_FILES or file == self.PROJECT_STATS_FILE or not file.lower().endswith(CODE_EXTS):
                         continue
                     abs_p = os.path.join(root, file)
                     try:
@@ -6189,6 +7245,10 @@ class AIBridgeApp(tk.Tk):
         self.refresh_tree()
         self.run_class_search()
         self._refresh_ef_contexts_bar()
+        if hasattr(self, "_update_step_time_headers"):
+            self._update_step_time_headers()
+        if hasattr(self, "_refresh_project_chat_ui"):
+            self._refresh_project_chat_ui()
 
     # ================= ПРАВАЯ ПАНЕЛЬ: ПОИСК ПО КЛАССАМ =================
     def schedule_class_search(self):
@@ -6982,6 +8042,39 @@ class AIBridgeApp(tk.Tk):
                                 for k, v in raw_chat_urls.items()
                                 if isinstance(v, str) and str(v).strip().startswith("http")
                             }
+                        raw_chat_pinned = d.get("project_chat_pinned", {})
+                        if isinstance(raw_chat_pinned, dict):
+                            self._project_chat_pinned = {}
+                            for k, v in raw_chat_pinned.items():
+                                pk = self._norm_proj_key(k)
+                                if bool(v) and pk in self._project_chat_urls:
+                                    self._project_chat_pinned[pk] = True
+                        raw_chat_counters = d.get("project_chat_counters", {})
+                        if isinstance(raw_chat_counters, dict):
+                            self._project_chat_counters = {}
+                            for k, v in raw_chat_counters.items():
+                                try:
+                                    num = int(v)
+                                    if num >= 0:
+                                        self._project_chat_counters[self._norm_proj_key(k)] = num
+                                except Exception:
+                                    pass
+                        raw_chat_titles = d.get("project_chat_titles", {})
+                        if isinstance(raw_chat_titles, dict):
+                            self._project_chat_titles = {}
+                            for k, v in raw_chat_titles.items():
+                                pk = self._norm_proj_key(k)
+                                if isinstance(v, dict):
+                                    cleaned_titles = {}
+                                    for u, t in v.items():
+                                        if not isinstance(u, str) or not isinstance(t, str):
+                                            continue
+                                        nu = self._normalize_chat_url(u)
+                                        ct = t.strip()
+                                        if nu.startswith("http") and ct:
+                                            cleaned_titles[nu] = ct
+                                    if cleaned_titles:
+                                        self._project_chat_titles[pk] = cleaned_titles
                         saved_browser = str(d.get("selected_browser", "Авто (по умолчанию)")).strip()
                         valid_browsers = {row[0] for row in self._get_browser_specs()}
                         self.selected_browser_var.set(saved_browser if saved_browser in valid_browsers else "Авто (по умолчанию)")
@@ -7055,13 +8148,72 @@ class AIBridgeApp(tk.Tk):
                                         "files": [str(x) for x in v.get("files", []) if x],
                                         "dirs": [str(x) for x in v.get("dirs", []) if x],
                                     }
+                        saved_cid = str(d.get("stats_client_id", "") or "").strip()
+                        if saved_cid:
+                            self._stats_client_id = saved_cid
+                        else:
+                            self._get_stats_client_id()
                         raw_times = d.get("project_total_time_sec", {})
                         if isinstance(raw_times, dict):
                             self._project_total_time_sec = {
                                 self._norm_proj_key(k): max(0.0, float(v))
                                 for k, v in raw_times.items()
-                                if isinstance(v, (int, float))
+                                if isinstance(v, (int, float)) and not isinstance(v, bool)
                             }
+                        raw_time_hosts = d.get("project_time_by_host", {})
+                        if isinstance(raw_time_hosts, dict):
+                            self._project_time_by_host = {}
+                            for k, v in raw_time_hosts.items():
+                                pk = self._norm_proj_key(k)
+                                if not pk or not isinstance(v, dict):
+                                    continue
+                                cleaned_hosts = {}
+                                for hid, sec_val in v.items():
+                                    if not isinstance(hid, str) or isinstance(sec_val, bool):
+                                        continue
+                                    chid = hid.strip()
+                                    if chid and isinstance(sec_val, (int, float)):
+                                        cleaned_hosts[chid] = round(max(0.0, float(sec_val)), 2)
+                                if cleaned_hosts:
+                                    self._project_time_by_host[pk] = cleaned_hosts
+                        raw_chat_tokens = d.get("project_chat_tokens", {})
+                        if isinstance(raw_chat_tokens, dict):
+                            self._project_chat_tokens = {}
+                            for k, v in raw_chat_tokens.items():
+                                pk = self._norm_proj_key(k)
+                                if not pk or not isinstance(v, dict):
+                                    continue
+                                cleaned_tok = {}
+                                for u, t_val in v.items():
+                                    if not isinstance(u, str) or isinstance(t_val, bool):
+                                        continue
+                                    nu = self._normalize_chat_url(u)
+                                    try:
+                                        tv = int(t_val)
+                                    except Exception:
+                                        continue
+                                    if nu.startswith("http") and tv > 0 and self._is_permanent_aistudio_chat_url(nu):
+                                        cleaned_tok[nu] = max(cleaned_tok.get(nu, 0), tv)
+                                if cleaned_tok:
+                                    self._project_chat_tokens[pk] = cleaned_tok
+                        raw_total_tokens = d.get("project_total_tokens", {})
+                        if isinstance(raw_total_tokens, dict):
+                            self._project_total_tokens = {}
+                            for k, v in raw_total_tokens.items():
+                                pk = self._norm_proj_key(k)
+                                if not pk or isinstance(v, bool):
+                                    continue
+                                try:
+                                    tv = int(v)
+                                    if tv >= 0:
+                                        self._project_total_tokens[pk] = tv
+                                except Exception:
+                                    pass
+                        for pk, cmap in self._get_project_chat_tokens_map().items():
+                            c_sum = sum(cmap.values())
+                            tot_map = self._get_project_total_tokens_map()
+                            if c_sum > int(tot_map.get(pk, 0) or 0):
+                                tot_map[pk] = c_sum
                         v_mode = d.get("step_verify_mode", "Сборка + запуск")
                         if v_mode in ("Сборка + запуск", "Только сборка", "Без проверки"):
                             self.step_verify_mode_var.set(v_mode)
@@ -7109,6 +8261,9 @@ class AIBridgeApp(tk.Tk):
             except Exception:
                 pass
 
+        for p in self.projects:
+            if p != self.active_project and os.path.isdir(p):
+                self._sync_project_repo_stats(p, write_if_missing=False, write_if_changed=False, save_cfg=False)
         self._render_project_tabs()
         self.reload_project()
         self._refresh_steps_tree()
@@ -7193,7 +8348,282 @@ class AIBridgeApp(tk.Tk):
         except Exception:
             pass
 
-    def _save_config(self):
+    PROJECT_STATS_FILE = ".ai_bridge_stats.json"
+
+    def _get_stats_client_id(self) -> str:
+        cid = str(getattr(self, "_stats_client_id", "") or "").strip()
+        if not cid:
+            cid = os.urandom(4).hex()
+            self._stats_client_id = cid
+        return cid
+
+    def _get_project_time_by_host_map(self) -> dict[str, dict[str, float]]:
+        h_map = getattr(self, "_project_time_by_host", None)
+        if not isinstance(h_map, dict):
+            h_map = {}
+            self._project_time_by_host = h_map
+        return h_map
+
+    def _get_project_stats_path(self, proj_path: str | None = None) -> str:
+        target = self.active_project if proj_path is None else proj_path
+        if not target:
+            return ""
+        return os.path.join(target, self.PROJECT_STATS_FILE)
+
+    def _sync_project_repo_stats(
+        self,
+        proj_path: str | None = None,
+        write_if_missing: bool = False,
+        write_if_changed: bool = True,
+        save_cfg: bool = True,
+    ) -> bool:
+        target_proj = self.active_project if proj_path is None else proj_path
+        if not target_proj or not os.path.isdir(target_proj):
+            return False
+        norm_proj = self._norm_proj_key(target_proj)
+        if not norm_proj:
+            return False
+
+        if not hasattr(self, "_stats_lock"):
+            self._stats_lock = threading.RLock()
+
+        with self._stats_lock:
+            self._ensure_project_chat_state()
+            stats_path = self._get_project_stats_path(target_proj)
+            file_existed = os.path.isfile(stats_path)
+            file_data: dict = {}
+            if file_existed:
+                try:
+                    with open(stats_path, "r", encoding="utf-8") as f:
+                        loaded = json.load(f)
+                    if not isinstance(loaded, dict):
+                        return False
+                    file_data = loaded
+                except Exception:
+                    return False
+
+            client_id = self._get_stats_client_id()
+            time_map = self._get_project_total_time_map()
+            by_host_map = self._get_project_time_by_host_map()
+            chat_tokens_map = self._get_project_chat_tokens_map()
+            total_tokens_map = self._get_project_total_tokens_map()
+
+            local_changed = False
+
+            # 1. Время по проекту с учётом работы на разных ПК (без двойного подсчёта и потери параллельных сессий)
+            local_by_host: dict[str, float] = {}
+            raw_lh = by_host_map.get(norm_proj)
+            if isinstance(raw_lh, dict):
+                for hid, sec in raw_lh.items():
+                    if isinstance(hid, str) and hid.strip() and isinstance(sec, (int, float)) and not isinstance(sec, bool):
+                        local_by_host[hid.strip()] = round(max(0.0, float(sec)), 2)
+
+            try:
+                raw_lt = time_map.get(norm_proj, 0.0)
+                local_total_t = round(max(0.0, float(raw_lt)), 2) if (isinstance(raw_lt, (int, float)) and not isinstance(raw_lt, bool)) else 0.0
+            except Exception:
+                local_total_t = 0.0
+
+            sum_lh = round(sum(local_by_host.values()), 2)
+            unattributed_local = round(max(0.0, local_total_t - sum_lh), 2)
+            if unattributed_local > 0.0:
+                local_by_host[client_id] = round(local_by_host.get(client_id, 0.0) + unattributed_local, 2)
+                by_host_map[norm_proj] = dict(local_by_host)
+
+            file_by_host: dict[str, float] = {}
+            raw_fh = file_data.get("time_by_host")
+            if isinstance(raw_fh, dict):
+                for hid, sec in raw_fh.items():
+                    if isinstance(hid, str) and hid.strip() and isinstance(sec, (int, float)) and not isinstance(sec, bool):
+                        file_by_host[hid.strip()] = round(max(0.0, float(sec)), 2)
+
+            raw_ft = file_data.get("total_time_sec", 0.0)
+            file_total_t = round(max(0.0, float(raw_ft)), 2) if (isinstance(raw_ft, (int, float)) and not isinstance(raw_ft, bool)) else 0.0
+            sum_fh = round(sum(file_by_host.values()), 2)
+            if file_total_t > sum_fh:
+                legacy_diff = round(file_total_t - sum_fh, 2)
+                file_by_host["_legacy"] = round(file_by_host.get("_legacy", 0.0) + legacy_diff, 2)
+
+            merged_by_host: dict[str, float] = {}
+            for hid in set(local_by_host.keys()) | set(file_by_host.keys()):
+                val = round(max(local_by_host.get(hid, 0.0), file_by_host.get(hid, 0.0)), 2)
+                if val > 0.0:
+                    merged_by_host[hid] = val
+
+            sum_mh = round(sum(merged_by_host.values()), 2)
+            merged_total_t = round(max(local_total_t, file_total_t, sum_mh), 2)
+            if merged_total_t != local_total_t:
+                time_map[norm_proj] = merged_total_t
+                local_changed = True
+            if merged_by_host != (by_host_map.get(norm_proj) or {}):
+                if merged_by_host:
+                    by_host_map[norm_proj] = dict(merged_by_host)
+                else:
+                    by_host_map.pop(norm_proj, None)
+                local_changed = True
+
+            # 2. Токены по каждому URL чата и общий счётчик токенов проекта
+            local_ct: dict[str, int] = {}
+            raw_lct = chat_tokens_map.get(norm_proj)
+            if isinstance(raw_lct, dict):
+                for u, tv in raw_lct.items():
+                    if isinstance(u, str) and not isinstance(tv, bool):
+                        nu = self._normalize_chat_url(u)
+                        try:
+                            iv = int(tv)
+                        except Exception:
+                            continue
+                        if nu.startswith("http") and iv > 0 and self._is_permanent_aistudio_chat_url(nu):
+                            local_ct[nu] = max(local_ct.get(nu, 0), iv)
+
+            file_ct: dict[str, int] = {}
+            raw_fct = file_data.get("chat_tokens")
+            if isinstance(raw_fct, dict):
+                for u, tv in raw_fct.items():
+                    if isinstance(u, str) and not isinstance(tv, bool):
+                        nu = self._normalize_chat_url(u)
+                        try:
+                            iv = int(tv)
+                        except Exception:
+                            continue
+                        if nu.startswith("http") and iv > 0 and self._is_permanent_aistudio_chat_url(nu):
+                            file_ct[nu] = max(file_ct.get(nu, 0), iv)
+
+            merged_ct: dict[str, int] = {}
+            for nu in sorted(set(local_ct.keys()) | set(file_ct.keys())):
+                mv = max(local_ct.get(nu, 0), file_ct.get(nu, 0))
+                if mv > 0:
+                    merged_ct[nu] = mv
+
+            local_tt = self._get_project_total_tokens(target_proj)
+            raw_ftt = file_data.get("total_tokens", 0)
+            file_tt = 0
+            if not isinstance(raw_ftt, bool):
+                try:
+                    file_tt = max(0, int(raw_ftt))
+                except Exception:
+                    file_tt = 0
+
+            merged_tt = max(local_tt, file_tt, sum(merged_ct.values()))
+            if merged_ct != local_ct:
+                if merged_ct:
+                    chat_tokens_map[norm_proj] = dict(merged_ct)
+                else:
+                    chat_tokens_map.pop(norm_proj, None)
+                local_changed = True
+            if merged_tt != local_tt:
+                total_tokens_map[norm_proj] = merged_tt
+                local_changed = True
+
+            # 3. Метаданные чатов (URL, закрепление, счётчик номеров и названия)
+            local_counter = self._get_project_chat_counter(target_proj)
+            raw_fc = file_data.get("chat_counter", 0)
+            file_counter = 0
+            if not isinstance(raw_fc, bool):
+                try:
+                    file_counter = max(0, int(raw_fc))
+                except Exception:
+                    file_counter = 0
+            merged_counter = max(local_counter, file_counter)
+            if merged_counter != local_counter:
+                self._project_chat_counters[norm_proj] = merged_counter
+                local_changed = True
+
+            local_titles: dict[str, str] = {}
+            raw_ltitles = self._project_chat_titles.get(norm_proj)
+            if isinstance(raw_ltitles, dict):
+                for u, t in raw_ltitles.items():
+                    if isinstance(u, str) and isinstance(t, str):
+                        nu = self._normalize_chat_url(u)
+                        ct = t.strip()
+                        if nu.startswith("http") and ct:
+                            local_titles[nu] = ct
+
+            file_titles: dict[str, str] = {}
+            raw_ftitles = file_data.get("chat_titles")
+            if isinstance(raw_ftitles, dict):
+                for u, t in raw_ftitles.items():
+                    if isinstance(u, str) and isinstance(t, str):
+                        nu = self._normalize_chat_url(u)
+                        ct = t.strip()
+                        if nu.startswith("http") and ct and self._is_permanent_aistudio_chat_url(nu):
+                            file_titles[nu] = ct
+
+            merged_titles = dict(file_titles)
+            merged_titles.update(local_titles)
+            if merged_titles != local_titles:
+                if merged_titles:
+                    self._project_chat_titles[norm_proj] = dict(merged_titles)
+                local_changed = True
+
+            local_url = str(self._project_chat_urls.get(norm_proj) or "").strip()
+            local_pinned = bool(self._project_chat_pinned.get(norm_proj, False) and local_url)
+            file_url = str(file_data.get("chat_url") or "").strip()
+            file_pinned = bool(file_data.get("chat_pinned", False) and file_url.startswith("https://aistudio.google.com/"))
+
+            merged_url, merged_pinned = local_url, local_pinned
+            if file_pinned and not local_pinned:
+                merged_url, merged_pinned = file_url, True
+            elif not local_url and file_url.startswith("https://aistudio.google.com/"):
+                merged_url, merged_pinned = file_url, file_pinned
+
+            if merged_url != local_url or merged_pinned != local_pinned:
+                if merged_url:
+                    self._project_chat_urls[norm_proj] = merged_url
+                if merged_pinned:
+                    self._project_chat_pinned[norm_proj] = True
+                local_changed = True
+
+            if local_changed and save_cfg and not getattr(self, "_suppress_pref_save", False):
+                self._save_config(sync_repo=False)
+
+            payload = {
+                "version": 1,
+                "project_name": self._get_project_chat_display_name(target_proj),
+                "total_time_sec": merged_total_t,
+                "time_by_host": merged_by_host,
+                "total_tokens": merged_tt,
+                "chat_tokens": merged_ct,
+                "chat_url": merged_url,
+                "chat_pinned": merged_pinned,
+                "chat_counter": merged_counter,
+                "chat_titles": merged_titles,
+            }
+            has_data = bool(
+                merged_total_t > 0
+                or merged_tt > 0
+                or merged_ct
+                or merged_url
+                or merged_pinned
+                or merged_counter > 0
+                or merged_titles
+            )
+            can_create = file_existed or write_if_missing or os.path.isdir(os.path.join(target_proj, ".git"))
+            if write_if_changed and has_data and can_create:
+                file_comparable = {
+                    "version": file_data.get("version", 1),
+                    "project_name": file_data.get("project_name", ""),
+                    "total_time_sec": file_total_t,
+                    "time_by_host": file_by_host,
+                    "total_tokens": file_tt,
+                    "chat_tokens": file_ct,
+                    "chat_url": file_url,
+                    "chat_pinned": file_pinned,
+                    "chat_counter": file_counter,
+                    "chat_titles": file_titles,
+                }
+                if (not file_existed) or (payload != file_comparable):
+                    disk_obj = dict(payload)
+                    disk_obj["updated_at"] = datetime.now().isoformat(timespec="seconds")
+                    try:
+                        with open(stats_path, "w", encoding="utf-8") as f:
+                            json.dump(disk_obj, f, ensure_ascii=False, indent=2)
+                    except Exception:
+                        pass
+
+            return local_changed
+
+    def _save_config(self, sync_repo: bool = True):
         try:
             if self._layout_restored and self.winfo_width() > 500:
                 is_zoomed = (self.state() == "zoomed")
@@ -7209,6 +8639,7 @@ class AIBridgeApp(tk.Tk):
             data = {
                 "projects": self.projects,
                 "active": self.active_project,
+                "stats_client_id": self._get_stats_client_id(),
                 "auto_apply": self.auto_apply_var.get(),
                 "auto_git_push": self.auto_git_push_var.get(),
                 "auto_git_pull": self.auto_git_pull_var.get(),
@@ -7227,6 +8658,9 @@ class AIBridgeApp(tk.Tk):
                 "project_plan_excluded": self._project_plan_excluded,
                 "apply_ctx_filter_to_all": self.apply_ctx_filter_to_all_var.get(),
                 "project_total_time_sec": self._get_project_total_time_map(),
+                "project_time_by_host": self._get_project_time_by_host_map(),
+                "project_chat_tokens": self._get_project_chat_tokens_map(),
+                "project_total_tokens": self._get_project_total_tokens_map(),
                 "step_verify_mode": self.step_verify_mode_var.get(),
                 "ui_font_size": int(self.ui_font_size_var.get()) if hasattr(self, "ui_font_size_var") else 11,
                 "search_case": self.search_case_var.get(),
@@ -7234,6 +8668,9 @@ class AIBridgeApp(tk.Tk):
                 "smart_search": self.smart_search_var.get(),
                 "selected_contexts": self._saved_contexts,
                 "project_chat_urls": self._project_chat_urls,
+                "project_chat_pinned": getattr(self, "_project_chat_pinned", {}),
+                "project_chat_counters": getattr(self, "_project_chat_counters", {}),
+                "project_chat_titles": getattr(self, "_project_chat_titles", {}),
                 "selected_browser": self.selected_browser_var.get(),
                 "auto_launch_browser": self.auto_launch_browser_var.get(),
                 "github_auth_mode": self.github_auth_mode,
@@ -7250,6 +8687,13 @@ class AIBridgeApp(tk.Tk):
             }
             with open(CONFIG_FILE, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
+            if sync_repo and self.active_project and os.path.isdir(self.active_project) and not getattr(self, "_suppress_pref_save", False):
+                self._sync_project_repo_stats(
+                    self.active_project,
+                    write_if_missing=False,
+                    write_if_changed=True,
+                    save_cfg=False,
+                )
         except Exception:
             pass
 
@@ -7315,7 +8759,19 @@ class AIBridgeApp(tk.Tk):
     def _force_close(self):
         self.stop_autopilot(silent=True)
         self.stop_project(silent=True)
-        self._save_config()
+        cur_tok = getattr(self, "_browser_current_tokens", -1)
+        cur_url = str(getattr(self, "_browser_current_url", "") or "").strip()
+        if not isinstance(cur_tok, bool) and isinstance(cur_tok, int) and cur_tok > 0 and cur_url:
+            if hasattr(self, "_is_permanent_aistudio_chat_url") and self._is_permanent_aistudio_chat_url(cur_url):
+                self._record_project_chat_tokens(cur_url, cur_tok, save=False)
+        self._save_config(sync_repo=False)
+        if self.active_project and os.path.isdir(self.active_project):
+            self._sync_project_repo_stats(
+                self.active_project,
+                write_if_missing=False,
+                write_if_changed=True,
+                save_cfg=False,
+            )
         self.destroy()
 
     # ================= СБОРКА, ЗАПУСК И ОШИБКИ ПРОЕКТА (C# .NET / PYTHON) =================
@@ -7977,8 +9433,11 @@ class AIBridgeApp(tk.Tk):
             self.reload_project()
 
     def switch_project(self, proj_path):
-        if self._autopilot_running and self._norm_proj_key(proj_path) != self._norm_proj_key(self.active_project):
+        prev_proj = self.active_project
+        if self._autopilot_running and self._norm_proj_key(proj_path) != self._norm_proj_key(prev_proj):
             self.stop_autopilot(silent=True)
+        if prev_proj and prev_proj != proj_path and os.path.isdir(prev_proj):
+            self._sync_project_repo_stats(prev_proj, write_if_missing=False, write_if_changed=True, save_cfg=False)
         self.active_project = proj_path
         self._load_project_git_prefs(proj_path)
         self.modified_methods.clear()
@@ -8000,7 +9459,13 @@ class AIBridgeApp(tk.Tk):
         if self.active_view_mode == "git":
             self.refresh_git_fork_view()
         saved_u = self._get_active_project_chat_url()
-        u_note = " | 🔗 Чат сохранён" if saved_u else ""
+        is_pinned = self._is_project_chat_pinned()
+        if saved_u and is_pinned:
+            u_note = " | 📌 Чат закреплён"
+        elif saved_u:
+            u_note = " | 🔗 Чат сохранён"
+        else:
+            u_note = ""
         self.status_var.set(f"Активный проект: {proj_path}{u_note}")
         if self.auto_git_pull_var.get():
             self.after(400, lambda: self._git_sync_pull_async(is_auto=True, silent_auth=True))
@@ -8314,7 +9779,10 @@ class AIBridgeApp(tk.Tk):
         if "" in excl_dirs:
             return []
         res = []
+        stats_name = getattr(self, "PROJECT_STATS_FILE", ".ai_bridge_stats.json")
         for rp in f_map.keys():
+            if rp == stats_name or rp.endswith("/" + stats_name):
+                continue
             if rp in excl_files:
                 continue
             parts = rp.split("/")
@@ -9854,6 +11322,7 @@ class AIBridgeApp(tk.Tk):
         clean_desc = (desc or "").strip()
         prefix = "🐙 [АВТО-PUSH]" if is_auto else "🚀 [GIT PUSH]"
 
+        self._sync_project_repo_stats(cwd, write_if_missing=True, write_if_changed=True, save_cfg=True)
         self.log_write(f"\n{prefix} Коммит: {clean_title}\n", "log_head")
         if clean_desc:
             self.log_write(f"   Описание: {clean_desc}\n", "log_reason")
@@ -10331,6 +11800,8 @@ class AIBridgeApp(tk.Tk):
                         tag_p = "⬇️ [АВТО-PULL]" if is_auto else "⬇️ [PULL]"
                         self.log_write(f"✅ {tag_p} {details}\n", "log_ok")
                         self.reload_project()
+                        self._refresh_steps_tree()
+                        self._refresh_project_chat_ui()
                         if self.active_view_mode == "git":
                             self.refresh_git_fork_view()
                         self.status_var.set(f"✅ {tag_p} {details}")
