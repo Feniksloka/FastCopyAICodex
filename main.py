@@ -29,7 +29,7 @@ MAX_FILE_SIZE = 2_000_000  # Не читаем огромные минифици
 BROWSER_JS_SCRIPT = r"""// ==UserScript==
 // @name         AI Studio -> AutoReplacer Bridge
 // @namespace    http://tampermonkey.net/
-// @version      4.4
+// @version      4.6
 // @description  Двусторонний авто-мост + Автопилот + детекция ошибок/обрыва генерации Google AI Studio
 // @match        https://aistudio.google.com/*
 // @noframes
@@ -98,7 +98,7 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
             nextTxt = extraText;
             nextBg = "#1f6f54";
         } else if (online) {
-            nextTxt = "🟢 Bridge v4.4";
+            nextTxt = "🟢 Bridge v4.6";
             nextBg = "#184d2c";
         } else {
             nextTxt = "🔴 Bridge offline";
@@ -238,9 +238,12 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
 
     function getNonThoughtVisibleText(turnEl) {
         if (!turnEl) return "";
-        const clone = turnEl.cloneNode(true);
-        clone.querySelectorAll("ms-thought-chunk, .thought-container, [class*='thought-panel']").forEach(el => el.remove());
-        return (clone.innerText || clone.textContent || "").replace(/\r\n/g, "\n");
+        const thoughts = Array.from(turnEl.querySelectorAll("ms-thought-chunk, .thought-container, [class*='thought-panel']"));
+        const origDisplays = thoughts.map(el => el.style.display);
+        thoughts.forEach(el => el.style.display = 'none');
+        const text = (turnEl.innerText || "").replace(/\r\n/g, "\n");
+        thoughts.forEach((el, i) => el.style.display = origDisplays[i]);
+        return text;
     }
 
     function isBlockCollapsed(blk) {
@@ -614,6 +617,7 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
             setPromptText(inputEl, promptText);
 
             function markDispatched(msg) {
+                lastSentSig = "";
                 awaitingAutopilotReply = Boolean(expectReply);
                 promptSentAt = Date.now();
                 lastObsStableAt = Date.now();
@@ -648,7 +652,7 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
         const gen = isModelStillGenerating();
         const hasInput = Boolean(findPromptInput());
 
-        if (!gen && !injectBusy && hasInput) {
+        if (!gen && !injectBusy) {
             if (awaitingAutopilotReply && (Date.now() - promptSentAt > 3000)) {
                 const gErr = detectGlobalErrorBanner();
                 if (gErr) {
@@ -733,22 +737,26 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
         idleTimer = setTimeout(() => pushToApp(false, false), 1400);
     });
     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    ✅ САМ JS-СКРИПТ v4.5 УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
+=======
     setInterval(checkStableTurnAndPoll, 1000);
     checkStableTurnAndPoll();
-    showToast("🟢 Авто-мост + Автопилот AI Bridge v4.4 активен!");
+    showToast("🟢 Авто-мост + Автопилот AI Bridge v4.6 активен!");
 })();"""
 
 BROWSER_JS_GUIDE = f"""===========================================================================
-🌐 ИНСТРУКЦИЯ: КАК ПОДКЛЮЧИТЬ ДВУСТОРОННИЙ АВТО-МОСТ + АВТОПИЛОТ (v4.4)
+🌐 ИНСТРУКЦИЯ: КАК ПОДКЛЮЧИТЬ ДВУСТОРОННИЙ АВТО-МОСТ + АВТОПИЛОТ (v4.6)
 ===========================================================================
-✅ САМ JS-СКРИПТ v4.4 УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
+✅ САМ JS-СКРИПТ v4.6 УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
+===========================================================================
+✅ САМ JS-СКРИПТ v4.5 УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
 
 Этот скрипт двусторонне соединяет Google AI Studio с программой через
 локальный порт http://127.0.0.1:17321:
 • Автоматически пересылает ответы ИИ (SEARCH/REPLACE, PLAN_STEPS, NEED_METHODS/FILES) в программу.
 • Отслеживает ошибки и обрывы генерации AI Studio (Model isn't available / незакрытые блоки),
   НЕ применяет оборванный код и автоматически ждёт и повторяет шаг (до 3 раз)!
-• Показывает живой индикатор связи «🟢 Bridge v4.4» в правом нижнем углу AI Studio.
+• Показывает живой индикатор связи «🟢 Bridge v4.5» в правом нижнем углу AI Studio.
 
 ---------------------------------------------------------------------------
 ВАРИАНТ 1 (ЛУЧШИЙ — НАСТРОИТЬ ОДИН РАЗ НАВСЕГДА ЧЕРЕЗ TAMPERMONKEY):
@@ -1400,6 +1408,7 @@ class AIBridgeApp(tk.Tk):
         self._git_search_var = tk.StringVar()
         self._git_search_after_id = None
         self._git_canvas_resize_id = None
+        self._test_var_1 = 1
 
         self._setup_styles()
         self._build_ui()
@@ -8149,76 +8158,75 @@ class AIBridgeApp(tk.Tk):
             return before, after
 
         def render_current_hunk():
-            st = files_state[cur_file_ref[0]]
-            hunks = st["hunks"]
-            if not hunks:
-                hunk_info_var.set("Маркеров конфликта (<<<<<<<) в файле не осталось — можно сохранить (git add)!")
-                hunk_state_var.set("✅ Чисто")
-                ours_txt.config(state=tk.NORMAL)
-                ours_txt.delete("1.0", tk.END)
-                ours_txt.insert("1.0", st["raw"][:8000])
-                ours_txt.config(state=tk.DISABLED)
-                theirs_txt.config(state=tk.NORMAL)
-                theirs_txt.delete("1.0", tk.END)
-                theirs_txt.insert("1.0", "(нет маркеров конфликта)")
-                theirs_txt.config(state=tk.DISABLED)
-                loading_result[0] = True
-                result_txt.delete("1.0", tk.END)
-                result_txt.insert("1.0", st["raw"])
-                result_txt.edit_modified(False)
-                loading_result[0] = False
-                return
+           st = files_state[cur_file_ref[0]]
+           hunks = st["hunks"]
+           if not hunks:
+               hunk_info_var.set("Маркеров конфликта (<<<<<<<) в файле не осталось — можно сохранить (git add)!")
+               hunk_state_var.set("✅ Чисто")
+               ours_txt.config(state=tk.NORMAL)
+               ours_txt.delete("1.0", tk.END)
+               ours_txt.insert("1.0", st["raw"][:8000])
+               ours_txt.config(state=tk.DISABLED)
+               theirs_txt.config(state=tk.NORMAL)
+               theirs_txt.delete("1.0", tk.END)
+               theirs_txt.insert("1.0", "(нет маркеров конфликта)")
+               theirs_txt.config(state=tk.DISABLED)
+               loading_result[0] = True
+               result_txt.delete("1.0", tk.END)
+               result_txt.insert("1.0", st["raw"])
+               result_txt.edit_modified(False)
+               loading_result[0] = False
+               return
 
-            idx = max(0, min(st["cur_hunk_idx"], len(hunks) - 1))
-            st["cur_hunk_idx"] = idx
-            h = hunks[idx]
-            hunk_info_var.set(f"Конфликт {idx + 1} из {len(hunks)}  (стр. ~{h['start_line']})")
-            choice_labels = {
-                None: "⏳ Не выбран — нажмите кнопку ниже",
-                "ours": "✅ Выбран: НАШ (Local)",
-                "theirs": "✅ Выбран: ИХ (Remote)",
-                "both_ot": "✅ Выбран: ОБА (Наш → Их)",
-                "both_to": "✅ Выбран: ОБА (Их → Наш)",
-                "manual": "✏️ Отредактировано вручную",
-            }
-            hunk_state_var.set(choice_labels.get(h["choice"], "✅ Выбран"))
-            ours_hdr.config(text=f"💻 НАШ КОД ({h['ours_label']})")
-            theirs_hdr.config(text=f"☁️ КОД С GITHUB ({h['theirs_label']})")
+           idx = max(0, min(st["cur_hunk_idx"], len(hunks) - 1))
+           st["cur_hunk_idx"] = idx
+           h = hunks[idx]
+           hunk_info_var.set(f"Конфликт {idx + 1} из {len(hunks)}  (стр. ~{h['start_line']})")
+           choice_labels = {
+               None: "⏳ Не выбран — нажмите кнопку ниже",
+               "ours": "✅ Выбран: НАШ (Local)",
+               "theirs": "✅ Выбран: ИХ (Remote)",
+               "both_ot": "✅ Выбран: ОБА (Наш → Их)",
+               "both_to": "✅ Выбран: ОБА (Их → Наш)",
+               "manual": "✏️ Отредактировано вручную",
+           }
+           hunk_state_var.set(choice_labels.get(h["choice"], "✅ Выбран"))
+           ours_hdr.config(text=f"💻 НАШ КОД ({h['ours_label']})")
+           theirs_hdr.config(text=f"☁️ КОД С GITHUB ({h['theirs_label']})")
 
-            ctx_b, ctx_a = get_context_around_hunk(st["segments"], h)
+           ctx_b, ctx_a = get_context_around_hunk(st["segments"], h)
 
-            ours_txt.config(state=tk.NORMAL)
-            ours_txt.delete("1.0", tk.END)
-            for l in ctx_b:
-                ours_txt.insert(tk.END, f"  {l}\n", "ctx")
-            if h["ours"]:
-                for l in h["ours"]:
-                    ours_txt.insert(tk.END, f"+ {l}\n", "blk")
-            else:
-                ours_txt.insert(tk.END, "(пусто — строки удалены локально)\n", "ctx")
-            for l in ctx_a:
-                ours_txt.insert(tk.END, f"  {l}\n", "ctx")
-            ours_txt.config(state=tk.DISABLED)
+           ours_txt.config(state=tk.NORMAL)
+           ours_txt.delete("1.0", tk.END)
+           if ctx_b:
+               ours_txt.insert(tk.END, "  " + "\n  ".join(ctx_b) + "\n", "ctx")
+           if h["ours"]:
+               ours_txt.insert(tk.END, "+ " + "\n+ ".join(h["ours"]) + "\n", "blk")
+           else:
+               ours_txt.insert(tk.END, "(пусто — строки удалены локально)\n", "ctx")
+           if ctx_a:
+               ours_txt.insert(tk.END, "  " + "\n  ".join(ctx_a) + "\n", "ctx")
+           ours_txt.config(state=tk.DISABLED)
 
-            theirs_txt.config(state=tk.NORMAL)
-            theirs_txt.delete("1.0", tk.END)
-            for l in ctx_b:
-                theirs_txt.insert(tk.END, f"  {l}\n", "ctx")
-            if h["theirs"]:
-                for l in h["theirs"]:
-                    theirs_txt.insert(tk.END, f"+ {l}\n", "blk")
-            else:
-                theirs_txt.insert(tk.END, "(пусто — строки удалены на GitHub)\n", "ctx")
-            for l in ctx_a:
-                theirs_txt.insert(tk.END, f"  {l}\n", "ctx")
-            theirs_txt.config(state=tk.DISABLED)
+           theirs_txt.config(state=tk.NORMAL)
+           theirs_txt.delete("1.0", tk.END)
+           if ctx_b:
+               theirs_txt.insert(tk.END, "  " + "\n  ".join(ctx_b) + "\n", "ctx")
+           if h["theirs"]:
+               theirs_txt.insert(tk.END, "+ " + "\n+ ".join(h["theirs"]) + "\n", "blk")
+           else:
+               theirs_txt.insert(tk.END, "(пусто — строки удалены на GitHub)\n", "ctx")
+           if ctx_a:
+               theirs_txt.insert(tk.END, "  " + "\n  ".join(ctx_a) + "\n", "ctx")
+           theirs_txt.config(state=tk.DISABLED)
+           win.update_idletasks()
 
-            loading_result[0] = True
-            result_txt.delete("1.0", tk.END)
-            if h["resolved_lines"] is not None:
-                result_txt.insert("1.0", "\n".join(h["resolved_lines"]))
-            result_txt.edit_modified(False)
-            loading_result[0] = False
+           loading_result[0] = True
+           result_txt.delete("1.0", tk.END)
+           if h["resolved_lines"] is not None:
+               result_txt.insert("1.0", "\n".join(h["resolved_lines"]))
+           result_txt.edit_modified(False)
+           loading_result[0] = False
 
         def render_current_file():
             st = files_state[cur_file_ref[0]]
@@ -8239,6 +8247,7 @@ class AIBridgeApp(tk.Tk):
                 dm_preview.delete("1.0", tk.END)
                 dm_preview.insert("1.0", st["raw"][:12000] if st["exists"] else "(файла сейчас нет на диске)")
                 dm_preview.config(state=tk.DISABLED)
+                win.update_idletasks()
             else:
                 if not hunk_nav.winfo_ismapped():
                     hunk_nav.pack(side=tk.TOP, fill=tk.X, before=content_holder)
@@ -8386,6 +8395,12 @@ class AIBridgeApp(tk.Tk):
             sel = file_tree.selection()
             if not sel:
                 return
+
+            # ИСПРАВЛЕНИЕ: Блокируем бесконечный цикл событий!
+            # Если кликнули (или программно выделили) уже открытый файл — ничего не делаем.
+            if sel[0] == cur_file_ref[0]:
+                return
+
             save_manual_edit_if_dirty()
             if sel[0] in files_state:
                 cur_file_ref[0] = sel[0]
@@ -10397,26 +10412,38 @@ class AIBridgeApp(tk.Tk):
         s_lines = [l.strip() for l in s_clean.split('\n') if l.strip()]
         first_line = s_lines[0] if s_lines else ""
 
+        best_err = ""
+
         for fname in ([hint] if (hint and hint in files_content) else list(files_content.keys())):
             f_lines = files_content[fname].split('\n')
             for ln, line in enumerate(f_lines, 1):
                 if first_line and first_line in line:
-                    # Ищем точную первую строчку, на которой блок SEARCH разошелся с файлом
                     f_idx = ln - 1
+                    match_failed = False
                     for s_i, s_ln in enumerate(s_lines):
                         while f_idx < len(f_lines) and not f_lines[f_idx].strip():
                             f_idx += 1
                         if f_idx >= len(f_lines):
-                            return f"1-я строка найдена в [{fname}] (стр. {ln}), но файл закончился раньше конца блока SEARCH." + debug_tail
+                            if not best_err:
+                                best_err = f"1-я строка найдена в [{fname}] (стр. {ln}), но файл закончился раньше конца блока SEARCH."
+                            match_failed = True
+                            break
                         if f_lines[f_idx].strip() != s_ln:
-                            return (
-                                f"1-я строка найдена в [{fname}] (стр. {ln}), но на стр. {f_idx + 1} код отличается!\n"
-                                f"      ❗ Искал строку #{s_i + 1}: «{s_ln[:85]}»\n"
-                                f"      ❗ А в файле (стр. {f_idx + 1}): «{f_lines[f_idx].strip()[:85]}»"
-                                + debug_tail
-                            )
+                            if not best_err:
+                                best_err = (
+                                    f"1-я строка найдена в [{fname}] (стр. {ln}), но на стр. {f_idx + 1} код отличается!\n"
+                                    f"      ❗ Искал строку #{s_i + 1}: «{s_ln[:85]}»\n"
+                                    f"      ❗ А в файле (стр. {f_idx + 1}): «{f_lines[f_idx].strip()[:85]}»"
+                                )
+                            match_failed = True
+                            break
                         f_idx += 1
-                    return f"1-я строка найдена в [{fname}] (стр. {ln}), но код внутри блока отличается от файла." + debug_tail
+
+                    if not match_failed:
+                        return f"Блок найден в [{fname}] (стр. {ln}), но не применился (возможно, из-за невидимых символов или он уже изменён)." + debug_tail
+
+        if best_err:
+            return best_err + debug_tail
 
         return f"Строка «{first_line[:60]}» не найдена ни в одном файле проекта." + debug_tail
 
@@ -10431,11 +10458,13 @@ class AIBridgeApp(tk.Tk):
 
         self.reload_project()
 
-        # Защита от оборванного ответа ИИ: если количество маркеров SEARCH и REPLACE не совпадает — не применяем частично!
-        s_marks = re.findall(r'^[ \t]*<{5,12}[ \t]*SEARCH[ \t]*$', raw_clip, re.MULTILINE)
-        r_marks = re.findall(r'^[ \t]*>{5,12}[ \t]*REPLACE[ \t]*$', raw_clip, re.MULTILINE)
-        if s_marks and len(s_marks) != len(r_marks):
-            trunc_err = f"Ответ ИИ оборвался на середине (блоков SEARCH: {len(s_marks)}, REPLACE: {len(r_marks)}) — частичное применение отменено."
+        # Защита от оборванного ответа ИИ: проверяем наличие разделителей =======
+        s_marks = re.findall(r'^[ \t]*<{5,12}(?:\s*SEARCH)?', raw_clip, re.MULTILINE | re.IGNORECASE)
+        m_marks = re.findall(r'^[ \t]*={5,12}', raw_clip, re.MULTILINE)
+        r_marks = re.findall(r'^[ \t]*>{5,12}(?:\s*REPLACE)?', raw_clip, re.MULTILINE | re.IGNORECASE)
+        
+        if s_marks and len(s_marks) > len(m_marks):
+            trunc_err = f"Ответ ИИ оборвался на середине (блоков SEARCH: {len(s_marks)}, =======: {len(m_marks)}) — частичное применение отменено."
             now_t = datetime.now().strftime("%H:%M:%S")
             self.log_write(f"\n🕒 [{now_t}] ❌ {trunc_err}\n", "log_err")
             self.status_var.set(f"❌ {trunc_err}")
@@ -10443,8 +10472,17 @@ class AIBridgeApp(tk.Tk):
             if self._autopilot_running and self._autopilot_phase == "waiting_ai":
                 self._autopilot_handle_gen_error(trunc_err)
             return res_trunc
+        elif s_marks and len(s_marks) > len(r_marks):
+            self.log_write(f"⚠️ ИИ пропустил маркеры REPLACE (SEARCH: {len(s_marks)}, REPLACE: {len(r_marks)}). Пытаюсь извлечь код...\n", "log_info")
 
-        block_rx = re.compile(r'^<{5,12}\s*SEARCH[ \t]*\n(.*?)^={5,12}[ \t]*\n(.*?)^>{5,12}\s*REPLACE', re.DOTALL | re.MULTILINE)
+        block_rx = re.compile(
+            r'^[ \t]*<{5,12}(?:\s*SEARCH)?[^\n]*\n'
+            r'(.*?)'
+            r'^[ \t]*={5,12}[^\n]*\n'
+            r'(.*?)'
+            r'(?:^[ \t]*>{5,12}(?:\s*REPLACE)?[^\n]*\n?|\n?[ \t]*```[ \t]*\n?(?=^[ \t]*<{5,12}|\Z)|(?=^[ \t]*<{5,12})|\Z)',
+            re.DOTALL | re.MULTILINE | re.IGNORECASE
+        )
         file_rx = re.compile(r'(?:FILE|#\s*===\s*FILE)\s*:\s*([^\n\r`*#]+)', re.IGNORECASE)
         ext_pat = "|".join(e.lstrip(".") for e in CODE_EXTS)
         bare_path_rx = re.compile(rf'([A-Za-z0-9_./\\-]+\.(?:{ext_pat}))\b', re.IGNORECASE)

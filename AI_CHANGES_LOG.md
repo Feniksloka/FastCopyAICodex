@@ -1,3 +1,291 @@
+## ⚡ Изменения от 2026-12-21 09:03:54
+**Коммит:** Сброс дубликатов в мосте v4.6 и независимое чтение ответов
+> Исправлена проблема, когда ИИ генерировал точно такой же ответ после ошибки, и мост отбрасывал его как дубликат (добавлен сброс lastSentSig при отправке промпта), а чтение ответов отвязано от обязательного нахождения поля ввода.
+**Файлы (1):** main.py | **Применено:** 5 | **Ошибок:** 1
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- // @version      4.5
+- // @description  Двусторонний авто-мост + Автопилот + детекция ошибок/обрыва генерации Google AI Studio
++ // @version      4.6
++ // @description  Двусторонний авто-мост + Автопилот + детекция ошибок/обрыва генерации Google AI Studio
+```
+
+```diff
+@@ Изменение #2 @@
+- } else if (online) {
+-             nextTxt = "🟢 Bridge v4.5";
+-             nextBg = "#184d2c";
+-         } else {
++ } else if (online) {
++             nextTxt = "🟢 Bridge v4.6";
++             nextBg = "#184d2c";
++         } else {
+```
+
+```diff
+@@ Изменение #3 @@
+- function markDispatched(msg) {
+-                 awaitingAutopilotReply = Boolean(expectReply);
+-                 promptSentAt = Date.now();
+-                 lastObsStableAt = Date.now();
+-                 injectBusy = false;
+-                 updateBadge(true);
+-                 postJson("/ack_prompt", { id: promptId, tab: TAB_ID });
+-                 showToast(msg, "#1f6f54");
+-             }
++ function markDispatched(msg) {
++                 lastSentSig = "";
++                 awaitingAutopilotReply = Boolean(expectReply);
++                 promptSentAt = Date.now();
++                 lastObsStableAt = Date.now();
++                 injectBusy = false;
++                 updateBadge(true);
++                 postJson("/ack_prompt", { id: promptId, tab: TAB_ID });
++                 showToast(msg, "#1f6f54");
++             }
+```
+
+```diff
+@@ Изменение #4 @@
+- function checkStableTurnAndPoll() {
+-         const gen = isModelStillGenerating();
+-         const hasInput = Boolean(findPromptInput());
+-         if (!gen && !injectBusy && hasInput) {
+-             if (awaitingAutopilotReply && (Date.now() - promptSentAt > 3000)) {
+-                 const gErr = detectGlobalErrorBanner();
++ function checkStableTurnAndPoll() {
++         const gen = isModelStillGenerating();
++         const hasInput = Boolean(findPromptInput());
++         if (!gen && !injectBusy) {
++             if (awaitingAutopilotReply && (Date.now() - promptSentAt > 3000)) {
++                 const gErr = detectGlobalErrorBanner();
+```
+
+```diff
+@@ Изменение #5 @@
+- setInterval(checkStableTurnAndPoll, 1000);
+-     checkStableTurnAndPoll();
+-     showToast("🟢 Авто-мост + Автопилот AI Bridge v4.5 активен!");
+- })();"""
+- BROWSER_JS_GUIDE = f"""===========================================================================
+- 🌐 ИНСТРУКЦИЯ: КАК ПОДКЛЮЧИТЬ ДВУСТОРОННИЙ АВТО-МОСТ + АВТОПИЛОТ (v4.5)
++ ✅ САМ JS-СКРИПТ v4.5 УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
++ =======
++     setInterval(checkStableTurnAndPoll, 1000);
++     checkStableTurnAndPoll();
++     showToast("🟢 Авто-мост + Автопилот AI Bridge v4.6 активен!");
++ })();"""
++ BROWSER_JS_GUIDE = f"""===========================================================================
++ 🌐 ИНСТРУКЦИЯ: КАК ПОДКЛЮЧИТЬ ДВУСТОРОННИЙ АВТО-МОСТ + АВТОПИЛОТ (v4.6)
++ ===========================================================================
++ ✅ САМ JS-СКРИПТ v4.6 УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
+```
+
+---
+
+## ⚡ Изменения от 2026-12-21 08:54:19
+**Коммит:** Шаг 1: Добавить тестовую переменную 1
+> Добавлена тестовая переменная self._test_var_1 в метод AIBridgeApp.__init__ (шаг 1 из 10).
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._git_search_var = tk.StringVar()
+-         self._git_search_after_id = None
+-         self._git_canvas_resize_id = None
+-         self._test_var_1 = 1
+-         self._setup_styles()
++ self._git_search_var = tk.StringVar()
++         self._git_search_after_id = None
++         self._git_canvas_resize_id = None
++         self._test_var_1 = 1
++         self._setup_styles()
+```
+
+---
+
+## ⚡ Изменения от 2026-12-21 08:45:57
+**Коммит:** Исправление потери переносов строк в скрипте Tampermonkey (v4.5)
+> Исправлена функция getNonThoughtVisibleText в браузерном скрипте: вместо cloneNode (который ломал переносы строк в Brave/Chrome) теперь используется временное скрытие блоков мыслей (display: none) в живом DOM, что гарантирует точное нахождение блоков SEARCH/REPLACE.
+**Файлы (1):** main.py | **Применено:** 5 | **Ошибок:** 1
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- // @version      4.4
+- // @description  Двусторонний авто-мост + Автопилот + детекция ошибок/обрыва генерации Google AI Studio
++ // @version      4.5
++ // @description  Двусторонний авто-мост + Автопилот + детекция ошибок/обрыва генерации Google AI Studio
+```
+
+```diff
+@@ Изменение #2 @@
+- } else if (online) {
+-             nextTxt = "🟢 Bridge v4.4";
+-             nextBg = "#184d2c";
+-         } else {
++ } else if (online) {
++             nextTxt = "🟢 Bridge v4.5";
++             nextBg = "#184d2c";
++         } else {
+```
+
+```diff
+@@ Изменение #3 @@
+- function getNonThoughtVisibleText(turnEl) {
+-         if (!turnEl) return "";
+-         const clone = turnEl.cloneNode(true);
+-         clone.querySelectorAll("ms-thought-chunk, .thought-container, [class*='thought-panel']").forEach(el => el.remove());
+-         return (clone.innerText || clone.textContent || "").replace(/\r\n/g, "\n");
+-     }
++ function getNonThoughtVisibleText(turnEl) {
++         if (!turnEl) return "";
++         const thoughts = Array.from(turnEl.querySelectorAll("ms-thought-chunk, .thought-container, [class*='thought-panel']"));
++         const origDisplays = thoughts.map(el => el.style.display);
++         thoughts.forEach(el => el.style.display = 'none');
++         const text = (turnEl.innerText || "").replace(/\r\n/g, "\n");
++         thoughts.forEach((el, i) => el.style.display = origDisplays[i]);
++         return text;
++     }
+```
+
+```diff
+@@ Изменение #4 @@
+- setInterval(checkStableTurnAndPoll, 1000);
+-     checkStableTurnAndPoll();
+-     showToast("🟢 Авто-мост + Автопилот AI Bridge v4.4 активен!");
+- })();"""
++ setInterval(checkStableTurnAndPoll, 1000);
++     checkStableTurnAndPoll();
++     showToast("🟢 Авто-мост + Автопилот AI Bridge v4.5 активен!");
++ })();"""
+```
+
+```diff
+@@ Изменение #5 @@
+- BROWSER_JS_GUIDE = f"""===========================================================================
+- 🌐 ИНСТРУКЦИЯ: КАК ПОДКЛЮЧИТЬ ДВУСТОРОННИЙ АВТО-МОСТ + АВТОПИЛОТ (v4.4)
++ ✅ САМ JS-СКРИПТ v4.4 УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
++ =======
++ BROWSER_JS_GUIDE = f"""===========================================================================
++ 🌐 ИНСТРУКЦИЯ: КАК ПОДКЛЮЧИТЬ ДВУСТОРОННИЙ АВТО-МОСТ + АВТОПИЛОТ (v4.5)
++ ===========================================================================
++ ✅ САМ JS-СКРИПТ v4.5 УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
+```
+
+---
+
+## ⚡ Изменения от 2026-12-21 08:41:27
+**Коммит:** Добавить тестовую переменную 1
+> Добавлена тестовая переменная self._test_var_1 в метод AIBridgeApp.__init__ (шаг 1 из 10).
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._git_search_var = tk.StringVar()
+-         self._git_search_after_id = None
+-         self._git_canvas_resize_id = None
+-         self._setup_styles()
++ self._git_search_var = tk.StringVar()
++         self._git_search_after_id = None
++         self._git_canvas_resize_id = None
++         self._test_var_1 = 1
++         self._setup_styles()
+```
+
+---
+
+## ⚡ Изменения от 2026-12-21 08:39:31
+**Коммит:** Умная обработка пропущенных маркеров REPLACE
+> Теперь система не блокирует применение кода, если ИИ забыл написать закрывающий маркер >>>>>>> REPLACE, но успешно написал ======= и сам код. Парсер автоматически извлекает код до следующего блока или конца ответа.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- # Защита от оборванного ответа ИИ: если количество маркеров SEARCH и REPLACE не совпадает — не применяем частично!
+-         s_marks = re.findall(r'^[ \t]*<{5,12}(?:\s*SEARCH)?', raw_clip, re.MULTILINE | re.IGNORECASE)
+-         r_marks = re.findall(r'^[ \t]*>{5,12}(?:\s*REPLACE)?', raw_clip, re.MULTILINE | re.IGNORECASE)
+-         if s_marks and len(s_marks) != len(r_marks):
+-             trunc_err = f"Ответ ИИ оборвался на середине (блоков SEARCH: {len(s_marks)}, REPLACE: {len(r_marks)}) — частичное применение отменено."
+-             now_t = datetime.now().strftime("%H:%M:%S")
+-             self.log_write(f"\n🕒 [{now_t}] ❌ {trunc_err}\n", "log_err")
+-             self.status_var.set(f"❌ {trunc_err}")
+-             res_trunc = {"applied": 0, "already": 0, "failed": 1, "errors": [trunc_err]}
+-             if self._autopilot_running and self._autopilot_phase == "waiting_ai":
+-                 self._autopilot_handle_gen_error(trunc_err)
+-             return res_trunc
+-         block_rx = re.compile(r'^<{5,12}(?:\s*SEARCH)?[^\n]*\n(.*?)^={5,12}[^\n]*\n(.*?)^>{5,12}(?:\s*REPLACE)?[^\n]*', re.DOTALL | re.MULTILINE | re.IGNORECASE)
++ # Защита от оборванного ответа ИИ: проверяем наличие разделителей =======
++         s_marks = re.findall(r'^[ \t]*<{5,12}(?:\s*SEARCH)?', raw_clip, re.MULTILINE | re.IGNORECASE)
++         m_marks = re.findall(r'^[ \t]*={5,12}', raw_clip, re.MULTILINE)
++         r_marks = re.findall(r'^[ \t]*>{5,12}(?:\s*REPLACE)?', raw_clip, re.MULTILINE | re.IGNORECASE)
++         
++         if s_marks and len(s_marks) > len(m_marks):
++             trunc_err = f"Ответ ИИ оборвался на середине (блоков SEARCH: {len(s_marks)}, =======: {len(m_marks)}) — частичное применение отменено."
++             now_t = datetime.now().strftime("%H:%M:%S")
++             self.log_write(f"\n🕒 [{now_t}] ❌ {trunc_err}\n", "log_err")
++             self.status_var.set(f"❌ {trunc_err}")
++             res_trunc = {"applied": 0, "already": 0, "failed": 1, "errors": [trunc_err]}
++             if self._autopilot_running and self._autopilot_phase == "waiting_ai":
++                 self._autopilot_handle_gen_error(trunc_err)
++             return res_trunc
++         elif s_marks and len(s_marks) > len(r_marks):
++             self.log_write(f"⚠️ ИИ пропустил маркеры REPLACE (SEARCH: {len(s_marks)}, REPLACE: {len(r_marks)}). Пытаюсь извлечь код...\n", "log_info")
++         block_rx = re.compile(
++             r'^[ \t]*<{5,12}(?:\s*SEARCH)?[^\n]*\n'
++             r'(.*?)'
++             r'^[ \t]*={5,12}[^\n]*\n'
++             r'(.*?)'
++             r'(?:^[ \t]*>{5,12}(?:\s*REPLACE)?[^\n]*\n?|\n?[ \t]*```[ \t]*\n?(?=^[ \t]*<{5,12}|\Z)|(?=^[ \t]*<{5,12})|\Z)',
++             re.DOTALL | re.MULTILINE | re.IGNORECASE
++         )
+```
+
+---
+
+## ⚡ Изменения от 2026-12-21 08:33:36
+**Коммит:** Смягчение регулярных выражений для блоков SEARCH/REPLACE
+> Регулярные выражения для поиска маркеров SEARCH и REPLACE сделаны более гибкими (регистронезависимыми, опциональные слова SEARCH/REPLACE, игнорирование лишнего текста в строке маркера), чтобы предотвратить ложные срабатывания обрыва генерации в некоторых браузерах или моделях ИИ.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- # Защита от оборванного ответа ИИ: если количество маркеров SEARCH и REPLACE не совпадает — не применяем частично!
+-         s_marks = re.findall(r'^[ \t]*<{5,12}[ \t]*SEARCH[ \t]*$', raw_clip, re.MULTILINE)
+-         r_marks = re.findall(r'^[ \t]*>{5,12}[ \t]*REPLACE[ \t]*$', raw_clip, re.MULTILINE)
+-         if s_marks and len(s_marks) != len(r_marks):
+-             trunc_err = f"Ответ ИИ оборвался на середине (блоков SEARCH: {len(s_marks)}, REPLACE: {len(r_marks)}) — частичное применение отменено."
+-             now_t = datetime.now().strftime("%H:%M:%S")
+-             self.log_write(f"\n🕒 [{now_t}] ❌ {trunc_err}\n", "log_err")
+-             self.status_var.set(f"❌ {trunc_err}")
+-             res_trunc = {"applied": 0, "already": 0, "failed": 1, "errors": [trunc_err]}
+-             if self._autopilot_running and self._autopilot_phase == "waiting_ai":
+-                 self._autopilot_handle_gen_error(trunc_err)
+-             return res_trunc
+-         block_rx = re.compile(r'^<{5,12}\s*SEARCH[ \t]*\n(.*?)^={5,12}[ \t]*\n(.*?)^>{5,12}\s*REPLACE', re.DOTALL | re.MULTILINE)
++ # Защита от оборванного ответа ИИ: если количество маркеров SEARCH и REPLACE не совпадает — не применяем частично!
++         s_marks = re.findall(r'^[ \t]*<{5,12}(?:\s*SEARCH)?', raw_clip, re.MULTILINE | re.IGNORECASE)
++         r_marks = re.findall(r'^[ \t]*>{5,12}(?:\s*REPLACE)?', raw_clip, re.MULTILINE | re.IGNORECASE)
++         if s_marks and len(s_marks) != len(r_marks):
++             trunc_err = f"Ответ ИИ оборвался на середине (блоков SEARCH: {len(s_marks)}, REPLACE: {len(r_marks)}) — частичное применение отменено."
++             now_t = datetime.now().strftime("%H:%M:%S")
++             self.log_write(f"\n🕒 [{now_t}] ❌ {trunc_err}\n", "log_err")
++             self.status_var.set(f"❌ {trunc_err}")
++             res_trunc = {"applied": 0, "already": 0, "failed": 1, "errors": [trunc_err]}
++             if self._autopilot_running and self._autopilot_phase == "waiting_ai":
++                 self._autopilot_handle_gen_error(trunc_err)
++             return res_trunc
++         block_rx = re.compile(r'^<{5,12}(?:\s*SEARCH)?[^\n]*\n(.*?)^={5,12}[^\n]*\n(.*?)^>{5,12}(?:\s*REPLACE)?[^\n]*', re.DOTALL | re.MULTILINE | re.IGNORECASE)
+```
+
+---
+
 ## ⚡ Изменения от 2026-12-20 21:35:34
 **Коммит:** Шаг 4: Проверка неотправленных пушей при закрытии программы
 > В _on_close добавлена проверка очереди пушей по всем проектам: если есть неотправленные изменения, показывается диалог со списком проектов и кнопками «Запушить сейчас и закрыть», «Закрыть без пуша» и «Отмена».
