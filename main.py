@@ -1341,6 +1341,9 @@ class AIBridgeApp(tk.Tk):
         self._suppress_pref_save = False
         self._project_steps = {}
         self._project_pending_pushes = {}
+        self._project_plan_excluded = {}
+        self._skeleton_cache = {}
+        self.apply_ctx_filter_to_all_var = tk.BooleanVar(value=True)
         self.step_verify_mode_var = tk.StringVar(value="Сборка + запуск")
         self.ui_font_size_var = tk.IntVar(value=11)
         self._autopilot_running = False
@@ -1419,6 +1422,7 @@ class AIBridgeApp(tk.Tk):
             self.search_whole_var,
             self.smart_search_var,
             self.step_verify_mode_var,
+            self.apply_ctx_filter_to_all_var,
         ):
             var.trace_add("write", lambda *_: (not self._suppress_pref_save) and self._save_config())
         for g_var in (
@@ -2202,70 +2206,555 @@ class AIBridgeApp(tk.Tk):
     def copy_plan_prompt(self):
         if not self.files_cache:
             self.reload_project()
+
+        sz = max(8, min(18, int(self.ui_font_size_var.get()))) if hasattr(self, "ui_font_size_var") else 11
+        ui_sz = max(8, sz - 1)
+        small_sz = max(8, sz - 2)
+
         win = tk.Toplevel(self)
         win.title("📝 Разбить задачу на авто-шаги")
-        win.geometry("620x320")
+        win.geometry("840x740")
+        win.minsize(640, 520)
         win.configure(bg="#1e1e1e")
         win.transient(self)
         win.grab_set()
 
-        tk.Label(win, text="Опишите большую задачу (ИИ разобьёт её на шаги с нужными методами и классами):", bg="#252526", fg="#4ec9b0", font=("Segoe UI", 9, "bold"), anchor="w", padx=12, pady=8).pack(fill=tk.X)
-        body = tk.Frame(win, bg="#1e1e1e", padx=12, pady=10)
-        body.pack(fill=tk.BOTH, expand=True)
+        tk.Label(
+            win,
+            text="Опишите большую задачу (ИИ разобьёт её на шаги с нужными методами и классами):",
+            bg="#252526", fg="#4ec9b0", font=("Segoe UI", ui_sz, "bold"),
+            anchor="w", padx=12, pady=8,
+        ).pack(side=tk.TOP, fill=tk.X)
 
-        task_txt = tk.Text(body, height=8, bg="#2d2d30", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Consolas", 10), wrap=tk.WORD, padx=8, pady=8)
-        task_txt.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+        PLAN_HEADER = (
+            "Вот полная архитектурная структура проекта (файлы, классы, поля, свойства и сигнатуры методов):\n\n"
+        )
+        PLAN_FOOTER = (
+            "\n\n-------------------------------------------------------------------\n"
+            "🤖 РАЗБЕЙ ЗАДАЧУ НА АВТО-ШАГИ (ТОЛЬКО ПЛАН, БЕЗ КОДА И БЕЗ ОБЪЯСНЕНИЙ!)\n"
+            "-------------------------------------------------------------------\n"
+            "1. НЕ пиши блоки SEARCH/REPLACE сейчас — только пошаговый план.\n"
+            "2. Для КАЖДОГО шага укажи точные существующие методы/классы (METHODS) и/или файлы (FILES) из карты проекта, "
+            "которые программа должна автоматически передать тебе на этом шаге.\n"
+            "3. Ответь СТРОГО в таком формате:\n\n"
+            "```text\n"
+            "PLAN_STEPS:\n"
+            "STEP 1: Краткое чёткое описание шага 1 | METHODS: путь/файла::Класс.Метод1, путь/файла::Метод2 | FILES: путь/файла2\n"
+            "STEP 2: Краткое чёткое описание шага 2 | METHODS: путь/файла::ДругойМетод\n"
+            "```\n"
+            "-------------------------------------------------------------------\n"
+            "Большое задание: "
+        )
+        base_tokens = self._estimate_tokens(PLAN_HEADER + PLAN_FOOTER)
+
+        # Предрасчёт скелетов и токенов по каждому файлу
+        file_list = list(self.files_cache.keys())
+        file_skeletons: dict[str, str] = {}
+        file_tokens: dict[str, int] = {}
+        for rp in file_list:
+            sk, tok = self._get_file_skeleton_cached(rp, self.files_cache[rp])
+            file_skeletons[rp] = sk
+            file_tokens[rp] = tok
+
+        # Иерархия папок как в Обозревателе решений
+        proj_name = (os.path.basename(self.active_project.rstrip("/\\")) or self.active_project) if self.active_project else "Проект"
+        dir_tree: dict = {"__files__": []}
+        dir_files: dict[str, list[str]] = {"": []}
+        dir_subfolders: dict[str, set[str]] = {"": set()}
+        for rp in file_list:
+            dir_files[""].append(rp)
+            parts = rp.split("/")
+            curr = dir_tree
+            for i, folder in enumerate(parts[:-1]):
+                dp = "/".join(parts[:i + 1])
+                parent_dp = "/".join(parts[:i])
+                dir_subfolders.setdefault(parent_dp, set()).add(dp)
+                dir_subfolders.setdefault(dp, set())
+                dir_files.setdefault(dp, []).append(rp)
+                if folder not in curr:
+                    curr[folder] = {"__files__": []}
+                curr = curr[folder]
+            curr["__files__"].append((parts[-1], rp))
+
+        dir_total_tokens: dict[str, int] = {
+            dp: sum(file_tokens[f] for f in flist)
+            for dp, flist in dir_files.items()
+        }
+
+        proj_key = self._norm_proj_key(self.active_project)
+        excl_cfg = self._project_plan_excluded.get(proj_key, {})
+        excl_files_cfg: set[str] = set(excl_cfg.get("files", []))
+        excl_dirs_cfg: set[str] = set(excl_cfg.get("dirs", []))
+
+        checked_files: set[str] = set()
+        if "" not in excl_dirs_cfg:
+            for rp in file_list:
+                if rp in excl_files_cfg:
+                    continue
+                parts = rp.split("/")
+                if not any("/".join(parts[:i]) in excl_dirs_cfg for i in range(1, len(parts))):
+                    checked_files.add(rp)
+
+        # Генерация чётких иконок чекбоксов (без внешних зависимостей)
+        def _make_cb_img(border_col: str, fill_col: str, glyph_px: list[tuple[int, int]]):
+            img = tk.PhotoImage(master=win, width=16, height=16)
+            img.put(fill_col, to=(1, 1, 15, 15))
+            img.put(border_col, to=(1, 1, 15, 2))
+            img.put(border_col, to=(1, 14, 15, 15))
+            img.put(border_col, to=(1, 1, 2, 15))
+            img.put(border_col, to=(14, 1, 15, 15))
+            for gx, gy in glyph_px:
+                img.put("#ffffff", to=(gx, gy, gx + 1, gy + 1))
+            return img
+
+        tick_px = [
+            (4, 8), (4, 9), (5, 9), (5, 10), (6, 10), (6, 11),
+            (7, 9), (7, 10), (8, 8), (8, 9), (9, 7), (9, 8),
+            (10, 6), (10, 7), (11, 5), (11, 6),
+        ]
+        dash_px = [(x, y) for x in range(4, 12) for y in (7, 8)]
+        cb_imgs = {
+            "checked": _make_cb_img("#4ec9b0", "#0e639c", tick_px),
+            "unchecked": _make_cb_img("#6e7681", "#1e1e1e", []),
+            "partial": _make_cb_img("#d29922", "#5c4514", dash_px),
+        }
+        win._cb_imgs = cb_imgs
+
+        # --- НИЖНЯЯ ПАНЕЛЬ (итоговые токены + кнопки) ---
+        bottom_wrap = tk.Frame(win, bg="#1e1e1e", padx=12, pady=8)
+        bottom_wrap.pack(side=tk.BOTTOM, fill=tk.X)
+
+        tok_bar = tk.Frame(bottom_wrap, bg="#192229", padx=10, pady=6, highlightbackground="#2d3a46", highlightthickness=1)
+        tok_bar.pack(side=tk.TOP, fill=tk.X, pady=(0, 8))
+        total_tok_lbl = tk.Label(tok_bar, text="📊 Примерно токенов: ~0 ток.", bg="#192229", fg="#7ee787", font=("Segoe UI", ui_sz, "bold"), anchor="w")
+        total_tok_lbl.pack(side=tk.LEFT)
+        tok_detail_lbl = tk.Label(tok_bar, text="", bg="#192229", fg="#9cdcfe", font=("Consolas", small_sz), anchor="e")
+        tok_detail_lbl.pack(side=tk.RIGHT)
+
+        opt_row = tk.Frame(bottom_wrap, bg="#1e1e1e")
+        opt_row.pack(side=tk.TOP, fill=tk.X, pady=(0, 6))
+        tk.Checkbutton(
+            opt_row,
+            text="Применять этот фильтр также к кнопке «📋 Весь проект» и авто-шагам без указанных файлов",
+            variable=self.apply_ctx_filter_to_all_var,
+            bg="#1e1e1e", fg="#9cdcfe", selectcolor="#16181d",
+            activebackground="#1e1e1e", activeforeground="#ffffff",
+            font=("Segoe UI", small_sz), cursor="hand2",
+        ).pack(side=tk.LEFT)
+
+        btn_row = tk.Frame(bottom_wrap, bg="#1e1e1e")
+        btn_row.pack(side=tk.TOP, fill=tk.X)
+
+        # --- ОСНОВНАЯ ОБЛАСТЬ (СВЕРХУ ЗАДАЧА | СНИЗУ ОБОЗРЕВАТЕЛЬ С ГАЛОЧКАМИ) ---
+        paned = tk.PanedWindow(win, orient=tk.VERTICAL, bg="#1e1e1e", sashwidth=5, bd=0)
+        paned.pack(fill=tk.BOTH, expand=True, padx=12, pady=(8, 0))
+
+        task_pane = tk.Frame(paned, bg="#1e1e1e")
+        paned.add(task_pane, minsize=100, height=165, stretch="never")
+        task_txt = tk.Text(
+            task_pane, height=5, bg="#2d2d30", fg="#ffffff",
+            insertbackground="white", relief=tk.FLAT, font=("Consolas", sz),
+            wrap=tk.WORD, padx=8, pady=8,
+        )
+        task_txt.pack(fill=tk.BOTH, expand=True)
         task_txt.focus_set()
+
+        exp_pane = tk.Frame(paned, bg="#1f1f22")
+        paned.add(exp_pane, minsize=220, stretch="always")
+
+        exp_hdr = tk.Frame(exp_pane, bg="#252526", padx=8, pady=5)
+        exp_hdr.pack(side=tk.TOP, fill=tk.X)
+        tk.Label(
+            exp_hdr,
+            text="🗺️ ОБОЗРЕВАТЕЛЬ КОНТЕКСТА (галочки — что включить в карту проекта)",
+            bg="#252526", fg="#dcdcdc", font=("Segoe UI", small_sz, "bold"), anchor="w",
+        ).pack(side=tk.LEFT)
+        tk.Label(
+            exp_hdr,
+            text="клик / Пробел — галочка, ▸ — раскрыть",
+            bg="#252526", fg="#8b949e", font=("Segoe UI", small_sz), anchor="e",
+        ).pack(side=tk.RIGHT)
+
+        exp_bar = tk.Frame(exp_pane, bg="#22242a", padx=6, pady=4)
+        exp_bar.pack(side=tk.TOP, fill=tk.X)
+        e_bs = {"relief": tk.FLAT, "font": ("Segoe UI", small_sz, "bold"), "padx": 8, "pady": 3, "cursor": "hand2"}
+
+        btn_chk_all = tk.Button(exp_bar, text="☑ Выбрать все", bg="#238636", fg="white", activebackground="#2ea043", **e_bs)
+        btn_chk_all.pack(side=tk.LEFT, padx=(0, 4))
+        btn_unchk_all = tk.Button(exp_bar, text="☐ Снять все", bg="#6e3630", fg="white", activebackground="#8a443c", **e_bs)
+        btn_unchk_all.pack(side=tk.LEFT, padx=(0, 6))
+        btn_exp = tk.Button(exp_bar, text="📂 Раскрыть", bg="#30343e", fg="#e6edf3", activebackground="#3e4350", **e_bs)
+        btn_exp.pack(side=tk.LEFT, padx=(0, 4))
+        btn_col = tk.Button(exp_bar, text="📁 Свернуть", bg="#30343e", fg="#e6edf3", activebackground="#3e4350", **e_bs)
+        btn_col.pack(side=tk.LEFT, padx=(0, 8))
+
+        filter_var = tk.StringVar()
+        tk.Button(
+            exp_bar, text="✕", bg="#3e3e42", fg="white", relief=tk.FLAT,
+            font=("Segoe UI", small_sz), padx=6, pady=2,
+            command=lambda: filter_var.set(""), cursor="hand2",
+        ).pack(side=tk.RIGHT)
+        flt_ent = tk.Entry(
+            exp_bar, textvariable=filter_var, bg="#333337", fg="#ffffff",
+            insertbackground="white", relief=tk.FLAT, font=("Segoe UI", small_sz), width=20,
+        )
+        flt_ent.pack(side=tk.RIGHT, ipady=2, padx=(4, 2))
+        tk.Label(exp_bar, text="🔍", bg="#22242a", fg="#8b949e", font=("Segoe UI", small_sz)).pack(side=tk.RIGHT)
+
+        tree_wrap = tk.Frame(exp_pane, bg="#1f1f22")
+        tree_wrap.pack(fill=tk.BOTH, expand=True)
+        p_scroll = ttk.Scrollbar(tree_wrap)
+        p_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        plan_tree = ttk.Treeview(tree_wrap, yscrollcommand=p_scroll.set, show="tree")
+        plan_tree.pack(fill=tk.BOTH, expand=True)
+        p_scroll.config(command=plan_tree.yview)
+
+        plan_tree.tag_configure("node_dir_on", foreground="#dcb67a", font=("Segoe UI", ui_sz, "bold"))
+        plan_tree.tag_configure("node_cs_on", foreground="#86c691", font=("Segoe UI", ui_sz))
+        plan_tree.tag_configure("node_on", foreground="#dcdcdc", font=("Segoe UI", ui_sz))
+        plan_tree.tag_configure("node_part", foreground="#ffd166", font=("Segoe UI", ui_sz, "bold"))
+        plan_tree.tag_configure("node_off", foreground="#6e7681", font=("Segoe UI", ui_sz))
+
+        expanded_dirs: set[str] = {"dir:"}
+        root_sub_keys = [k for k in dir_tree.keys() if k != "__files__"]
+        if len(root_sub_keys) == 1 and not dir_tree["__files__"]:
+            expanded_dirs.add(f"dir:{root_sub_keys[0]}")
+
+        existing_dir_iids: list[str] = []
+        tok_after_id = [None]
+        flt_after_id = [None]
+
+        def save_exclusions():
+            if not proj_key:
+                return
+            if excl_files_cfg or excl_dirs_cfg:
+                self._project_plan_excluded[proj_key] = {
+                    "files": sorted(excl_files_cfg),
+                    "dirs": sorted(excl_dirs_cfg),
+                }
+            else:
+                self._project_plan_excluded.pop(proj_key, None)
+            self._save_config()
+
+        def update_total_tokens():
+            if not win.winfo_exists():
+                return
+            task_str = task_txt.get("1.0", "end-1c").strip()
+            task_tok = self._estimate_tokens(task_str)
+            sel_cnt = len(checked_files)
+            map_tok = sum(file_tokens[f] for f in checked_files)
+            sep_tok = max(0, sel_cnt - 1)
+            total_tok = base_tokens + task_tok + map_tok + sep_tok
+
+            if total_tok <= 80_000:
+                col = "#7ee787"
+            elif total_tok <= 200_000:
+                col = "#ffd166"
+            else:
+                col = "#ff7b72"
+
+            total_tok_lbl.config(
+                text=f"📊 Примерно сожрёт: ~{self._format_tok(total_tok)} ток.",
+                fg=col,
+            )
+            tok_detail_lbl.config(
+                text=f"Файлов: {sel_cnt} / {len(file_list)}  |  Карта: ~{self._format_tok(map_tok)} + Промпт: ~{self._format_tok(base_tokens + task_tok)}"
+            )
+
+        def schedule_token_update(*_):
+            if tok_after_id[0] is not None:
+                try:
+                    win.after_cancel(tok_after_id[0])
+                except Exception:
+                    pass
+            tok_after_id[0] = win.after(120, update_total_tokens)
+
+        def dir_display_info(dp: str) -> tuple[str, object, str]:
+            desc = dir_files.get(dp, [])
+            tot_cnt = len(desc)
+            sel_cnt = sum(1 for f in desc if f in checked_files)
+            tot_tok = dir_total_tokens.get(dp, 0)
+            sel_tok = sum(file_tokens[f] for f in desc if f in checked_files)
+            base_lbl = f"🌐 {proj_name}" if dp == "" else f"📁 {dp.rsplit('/', 1)[-1]}"
+            if tot_cnt > 0 and sel_cnt == tot_cnt:
+                return f"{base_lbl}   [~{self._format_tok(tot_tok)} ток., {tot_cnt} ф.]", cb_imgs["checked"], "node_dir_on"
+            if sel_cnt == 0:
+                return f"{base_lbl}   [0 / ~{self._format_tok(tot_tok)} ток., {tot_cnt} ф.]", cb_imgs["unchecked"], "node_off"
+            return f"{base_lbl}   [~{self._format_tok(sel_tok)} / ~{self._format_tok(tot_tok)} ток., {sel_cnt}/{tot_cnt} ф.]", cb_imgs["partial"], "node_part"
+
+        def file_display_info(rp: str) -> tuple[str, object, str]:
+            fname = rp.rsplit("/", 1)[-1]
+            ext = os.path.splitext(fname)[1].lower()
+            pref = "C#" if ext == ".cs" else ("PY" if ext == ".py" else ("<>" if ext in (".cshtml", ".html", ".razor") else "📄"))
+            ftok_s = self._format_tok(file_tokens.get(rp, 0))
+            txt = f"{pref}  {fname}   [~{ftok_s} ток.]"
+            if rp in checked_files:
+                return txt, cb_imgs["checked"], ("node_cs_on" if ext == ".cs" else "node_on")
+            return txt, cb_imgs["unchecked"], "node_off"
+
+        def update_dir_node(dp: str):
+            iid = f"dir:{dp}"
+            if plan_tree.exists(iid):
+                txt, img, tag = dir_display_info(dp)
+                plan_tree.item(iid, text=txt, image=img, tags=(tag,))
+
+        def update_file_node(rp: str):
+            iid = f"file:{rp}"
+            if plan_tree.exists(iid):
+                txt, img, tag = file_display_info(rp)
+                plan_tree.item(iid, text=txt, image=img, tags=(tag,))
+
+        def set_file_checked(rp: str, state: bool):
+            if state:
+                checked_files.add(rp)
+                excl_files_cfg.discard(rp)
+                parts = rp.split("/")
+                ancestors = [""] + ["/".join(parts[:i]) for i in range(1, len(parts))]
+                for anc in ancestors:
+                    if anc in excl_dirs_cfg:
+                        excl_dirs_cfg.discard(anc)
+                        for f in dir_files.get(anc, []):
+                            if f != rp and f not in checked_files:
+                                excl_files_cfg.add(f)
+            else:
+                checked_files.discard(rp)
+                excl_files_cfg.add(rp)
+
+        def set_dir_checked(dp: str, state: bool):
+            desc = dir_files.get(dp, [])
+            pref = (dp + "/") if dp else ""
+            for ed in list(excl_dirs_cfg):
+                if ed == dp or dp == "" or ed.startswith(pref):
+                    excl_dirs_cfg.discard(ed)
+            if state:
+                for f in desc:
+                    checked_files.add(f)
+                    excl_files_cfg.discard(f)
+                if dp:
+                    parts = dp.split("/")
+                    ancestors = [""] + ["/".join(parts[:i]) for i in range(1, len(parts))]
+                    for anc in ancestors:
+                        if anc in excl_dirs_cfg:
+                            excl_dirs_cfg.discard(anc)
+                            for f in dir_files.get(anc, []):
+                                if f not in checked_files:
+                                    excl_files_cfg.add(f)
+            else:
+                for f in desc:
+                    checked_files.discard(f)
+                    excl_files_cfg.discard(f)
+                excl_dirs_cfg.add(dp)
+
+        def update_ancestors(path_str: str):
+            parts = path_str.split("/")
+            for i in range(len(parts) - 1, 0, -1):
+                update_dir_node("/".join(parts[:i]))
+            update_dir_node("")
+
+        def refresh_dir_and_desc_nodes(dp: str):
+            update_dir_node(dp)
+            for sub in dir_subfolders.get(dp, ()):
+                refresh_dir_and_desc_nodes(sub)
+
+        def toggle_iid(iid: str):
+            if iid.startswith("file:"):
+                rp = iid[5:]
+                set_file_checked(rp, rp not in checked_files)
+                update_file_node(rp)
+                update_ancestors(rp)
+            elif iid.startswith("dir:"):
+                dp = iid[4:]
+                desc = dir_files.get(dp, [])
+                target_state = not (bool(desc) and all(f in checked_files for f in desc))
+                set_dir_checked(dp, target_state)
+                refresh_dir_and_desc_nodes(dp)
+                for f in desc:
+                    update_file_node(f)
+                if dp:
+                    update_ancestors(dp)
+            update_total_tokens()
+
+        def populate_plan_tree():
+            q = filter_var.get().strip().casefold()
+            if q:
+                btn_chk_all.config(text="☑ Отм. найденные")
+                btn_unchk_all.config(text="☐ Снять найденные")
+            else:
+                btn_chk_all.config(text="☑ Выбрать все")
+                btn_unchk_all.config(text="☐ Снять все")
+                for iid in existing_dir_iids:
+                    if plan_tree.exists(iid):
+                        if plan_tree.item(iid, "open"):
+                            expanded_dirs.add(iid)
+                        else:
+                            expanded_dirs.discard(iid)
+
+            plan_tree.delete(*plan_tree.get_children())
+            existing_dir_iids.clear()
+            if not file_list:
+                update_total_tokens()
+                return
+
+            allowed_files = {rp for rp in file_list if q in rp.casefold()} if q else None
+
+            def has_visible_desc(dp: str) -> bool:
+                if allowed_files is None:
+                    return True
+                return any(f in allowed_files for f in dir_files.get(dp, ()))
+
+            def insert_branch(parent_iid: str, node_dict: dict, dp: str):
+                subfolders = sorted([k for k in node_dict.keys() if k != "__files__"], key=str.casefold)
+                for fname in subfolders:
+                    sub_dp = f"{dp}/{fname}" if dp else fname
+                    if not has_visible_desc(sub_dp):
+                        continue
+                    sub_iid = f"dir:{sub_dp}"
+                    txt, img, tag = dir_display_info(sub_dp)
+                    is_open = True if q else (sub_iid in expanded_dirs)
+                    plan_tree.insert(parent_iid, tk.END, iid=sub_iid, text=txt, image=img, open=is_open, tags=(tag,))
+                    existing_dir_iids.append(sub_iid)
+                    insert_branch(sub_iid, node_dict[fname], sub_dp)
+
+                for _, rp in sorted(node_dict["__files__"], key=lambda x: x[0].casefold()):
+                    if allowed_files is not None and rp not in allowed_files:
+                        continue
+                    f_iid = f"file:{rp}"
+                    txt, img, tag = file_display_info(rp)
+                    plan_tree.insert(parent_iid, tk.END, iid=f_iid, text=txt, image=img, tags=(tag,))
+
+            r_txt, r_img, r_tag = dir_display_info("")
+            plan_tree.insert("", tk.END, iid="dir:", text=r_txt, image=r_img, open=True, tags=(r_tag,))
+            existing_dir_iids.append("dir:")
+            insert_branch("dir:", dir_tree, "")
+            update_total_tokens()
+
+        def schedule_filter_refresh(*_):
+            if flt_after_id[0] is not None:
+                try:
+                    win.after_cancel(flt_after_id[0])
+                except Exception:
+                    pass
+            flt_after_id[0] = win.after(140, lambda: win.winfo_exists() and populate_plan_tree())
+
+        filter_var.trace_add("write", schedule_filter_refresh)
+
+        def check_or_uncheck_all(state: bool):
+            q = filter_var.get().strip().casefold()
+            if not q:
+                set_dir_checked("", state)
+                refresh_dir_and_desc_nodes("")
+                for f in file_list:
+                    update_file_node(f)
+            else:
+                vis = [rp for rp in file_list if q in rp.casefold()]
+                for rp in vis:
+                    set_file_checked(rp, state)
+                    update_file_node(rp)
+                for iid in existing_dir_iids:
+                    if iid.startswith("dir:"):
+                        update_dir_node(iid[4:])
+            update_total_tokens()
+
+        def expand_or_collapse_all(open_state: bool):
+            for iid in existing_dir_iids:
+                if plan_tree.exists(iid):
+                    target = True if iid == "dir:" else open_state
+                    plan_tree.item(iid, open=target)
+                    if target:
+                        expanded_dirs.add(iid)
+                    else:
+                        expanded_dirs.discard(iid)
+
+        def on_tree_click(event):
+            iid = plan_tree.identify_row(event.y)
+            if not iid:
+                return
+            elem = plan_tree.identify_element(event.x, event.y)
+            if elem and "indicator" in elem.lower():
+                return
+            plan_tree.selection_set(iid)
+            toggle_iid(iid)
+
+        def on_tree_space(event):
+            sel = plan_tree.selection()
+            if sel:
+                for iid in sel:
+                    toggle_iid(iid)
+            return "break"
+
+        btn_chk_all.config(command=lambda: check_or_uncheck_all(True))
+        btn_unchk_all.config(command=lambda: check_or_uncheck_all(False))
+        btn_exp.config(command=lambda: expand_or_collapse_all(True))
+        btn_col.config(command=lambda: expand_or_collapse_all(False))
+        plan_tree.bind("<Button-1>", on_tree_click)
+        plan_tree.bind("<space>", on_tree_space)
+        task_txt.bind("<KeyRelease>", schedule_token_update)
 
         def build_prompt() -> str:
             t = task_txt.get("1.0", tk.END).strip()
-            skeletons = [self._extract_file_skeleton(rp, cd) for rp, cd in self.files_cache.items()]
-            return (
-                "Вот полная архитектурная структура проекта (файлы, классы, поля, свойства и сигнатуры методов):\n\n"
-                + "\n\n".join(skeletons)
-                + "\n\n-------------------------------------------------------------------\n"
-                "🤖 РАЗБЕЙ ЗАДАЧУ НА АВТО-ШАГИ (ТОЛЬКО ПЛАН, БЕЗ КОДА И БЕЗ ОБЪЯСНЕНИЙ!)\n"
-                "-------------------------------------------------------------------\n"
-                "1. НЕ пиши блоки SEARCH/REPLACE сейчас — только пошаговый план.\n"
-                "2. Для КАЖДОГО шага укажи точные существующие методы/классы (METHODS) и/или файлы (FILES) из карты проекта, "
-                "которые программа должна автоматически передать тебе на этом шаге.\n"
-                "3. Ответь СТРОГО в таком формате:\n\n"
-                "```text\n"
-                "PLAN_STEPS:\n"
-                "STEP 1: Краткое чёткое описание шага 1 | METHODS: путь/файла::Класс.Метод1, путь/файла::Метод2 | FILES: путь/файла2\n"
-                "STEP 2: Краткое чёткое описание шага 2 | METHODS: путь/файла::ДругойМетод\n"
-                "```\n"
-                "-------------------------------------------------------------------\n"
-                f"Большое задание: {t}"
-            )
+            selected_files = [rp for rp in file_list if rp in checked_files]
+            skeletons = [file_skeletons[rp] for rp in selected_files]
+            map_body = "\n\n".join(skeletons) if skeletons else "(файлы карты проекта не выбраны)"
+            return PLAN_HEADER + map_body + PLAN_FOOTER + t
+
+        def close_cleanly(save: bool = True):
+            for aid in (tok_after_id[0], flt_after_id[0]):
+                if aid is not None:
+                    try:
+                        win.after_cancel(aid)
+                    except Exception:
+                        pass
+            if save:
+                save_exclusions()
+            win.destroy()
 
         def send_to_ai():
             if not task_txt.get("1.0", tk.END).strip():
                 messagebox.showwarning("Пусто", "Введите текст задания!", parent=win)
                 return
+            if file_list and not checked_files:
+                if not messagebox.askyesno("Нет выбранных файлов", "Все файлы сняты с галочек (карта проекта будет пустой).\nПродолжить отправку?", parent=win):
+                    return
             pr = build_prompt()
+            tok_est = self._estimate_tokens(pr)
+            sel_cnt = len(checked_files)
             self.set_clipboard(pr)
-            win.destroy()
+            close_cleanly(save=True)
             if (time.time() - self._browser_last_ping) < 6.0:
                 self._autopilot_enqueue_prompt(pr, expect_reply=False)
-                self.log_write("\n📝 [АВТО-ШАГИ] Запрос на разбиение задачи отправлен в AI Studio (и скопирован в буфер).\n", "log_info")
-                self.status_var.set("📝 Промпт плана отправлен в AI Studio — жду PLAN_STEPS!")
+                self.log_write(
+                    f"\n📝 [АВТО-ШАГИ] Запрос плана отправлен в AI Studio ({sel_cnt}/{len(file_list)} ф., ~{self._format_tok(tok_est)} ток.).\n",
+                    "log_info",
+                )
+                self.status_var.set(f"📝 Промпт плана (~{self._format_tok(tok_est)} ток.) отправлен в AI Studio — жду PLAN_STEPS!")
             else:
-                self.log_write("\n📋 [АВТО-ШАГИ] Промпт для разбиения на шаги скопирован в буфер (вставьте Ctrl+V в AI Studio).\n", "log_info")
-                self.status_var.set("📋 Промпт плана скопирован в буфер (Ctrl+V в AI Studio)!")
+                self.log_write(
+                    f"\n📋 [АВТО-ШАГИ] Промпт плана скопирован в буфер ({sel_cnt}/{len(file_list)} ф., ~{self._format_tok(tok_est)} ток.).\n",
+                    "log_info",
+                )
+                self.status_var.set(f"📋 Промпт плана (~{self._format_tok(tok_est)} ток.) скопирован в буфер (Ctrl+V)!")
 
         def copy_only():
+            if file_list and not checked_files:
+                if not messagebox.askyesno("Нет выбранных файлов", "Все файлы сняты с галочек (карта проекта будет пустой).\nПродолжить копирование?", parent=win):
+                    return
             pr = build_prompt()
+            tok_est = self._estimate_tokens(pr)
+            sel_cnt = len(checked_files)
             self.set_clipboard(pr)
-            win.destroy()
-            self.status_var.set("📋 Промпт для разбиения задачи на шаги скопирован в буфер (Ctrl+V)!")
+            close_cleanly(save=True)
+            self.status_var.set(
+                f"📋 Промпт плана ({sel_cnt}/{len(file_list)} ф., ~{self._format_tok(tok_est)} ток.) скопирован в буфер (Ctrl+V)!"
+            )
 
-        row = tk.Frame(body, bg="#1e1e1e")
-        row.pack(fill=tk.X)
-        bs_d = {"relief": tk.FLAT, "font": ("Segoe UI", 9, "bold"), "padx": 12, "pady": 6, "cursor": "hand2"}
-        tk.Button(row, text="🚀 Отправить в AI Studio", bg="#1f6f54", fg="white", activebackground="#29916e", command=send_to_ai, **bs_d).pack(side=tk.LEFT)
-        tk.Button(row, text="📋 Только скопировать", bg="#0e639c", fg="white", activebackground="#1479bd", command=copy_only, **bs_d).pack(side=tk.LEFT, padx=8)
-        tk.Button(row, text="Отмена", bg="#333337", fg="#cccccc", command=win.destroy, **bs_d).pack(side=tk.RIGHT)
+        win.protocol("WM_DELETE_WINDOW", lambda: close_cleanly(save=True))
+
+        bs_d = {"relief": tk.FLAT, "font": ("Segoe UI", ui_sz, "bold"), "padx": 12, "pady": 6, "cursor": "hand2"}
+        tk.Button(btn_row, text="🚀 Отправить в AI Studio", bg="#1f6f54", fg="white", activebackground="#29916e", command=send_to_ai, **bs_d).pack(side=tk.LEFT)
+        tk.Button(btn_row, text="📋 Только скопировать", bg="#0e639c", fg="white", activebackground="#1479bd", command=copy_only, **bs_d).pack(side=tk.LEFT, padx=8)
+        tk.Button(btn_row, text="Отмена", bg="#333337", fg="#cccccc", command=lambda: close_cleanly(save=True), **bs_d).pack(side=tk.RIGHT)
+
+        populate_plan_tree()
 
     def _render_autopilot_board_in_editor(
         self,
@@ -3123,9 +3612,16 @@ class AIBridgeApp(tk.Tk):
             context_block = "Актуальный код нужных классов/методов/файлов для этого шага:\n\n" + "\n\n".join(code_parts)
             self.log_write(f"📦 [АВТОПИЛОТ] Подготовлено блоков контекста для AI Studio: {len(code_parts)} шт.\n", "log_info")
         else:
-            skeletons = [self._extract_file_skeleton(rp, cd) for rp, cd in self.files_cache.items()]
+            target_files = (
+                self._get_filtered_project_files()
+                if self.apply_ctx_filter_to_all_var.get()
+                else list(self.files_cache.keys())
+            )
+            skeletons = [self._get_file_skeleton_cached(rp, self.files_cache[rp])[0] for rp in target_files]
             context_block = "Актуальная архитектурная карта проекта:\n\n" + "\n\n".join(skeletons)
-            self.log_write("🗺️ [АВТОПИЛОТ] Методы не заданы — отправляю карту проекта в AI Studio.\n", "log_info")
+            excl_n = len(self.files_cache) - len(target_files)
+            excl_note = f" (исключено фильтром: {excl_n})" if excl_n > 0 else ""
+            self.log_write(f"🗺️ [АВТОПИЛОТ] Методы не заданы — отправляю карту проекта ({len(target_files)} ф.{excl_note}) в AI Studio.\n", "log_info")
 
         sheet = self._get_active_cheatsheet()
         prompt_text = (
@@ -4181,6 +4677,8 @@ class AIBridgeApp(tk.Tk):
     def reload_project(self):
         self.files_cache.clear()
         self.struct_cache.clear()
+        self._skeleton_cache.clear()
+        self._skeleton_cache.clear()
         if self.active_project and os.path.isdir(self.active_project):
             for root, dirs, files in os.walk(self.active_project):
                 dirs[:] = [d for d in dirs if d not in IGNORE_DIRS and not d.startswith('.')]
@@ -4852,6 +5350,8 @@ class AIBridgeApp(tk.Tk):
                         self.projects = [p for p in d.get("projects", []) if os.path.isdir(p)]
                         self.active_project = d.get("active")
                         self.auto_apply_var.set(d.get("auto_apply", True))
+                        self.apply_ctx_filter_to_all_var.set(d.get("apply_ctx_filter_to_all", True))
+                        self.apply_ctx_filter_to_all_var.set(d.get("apply_ctx_filter_to_all", True))
                         legacy_push = bool(d.get("auto_git_push", False))
                         legacy_pull = bool(d.get("auto_git_pull", True))
                         legacy_tags = bool(d.get("auto_git_tags", False))
@@ -4882,6 +5382,24 @@ class AIBridgeApp(tk.Tk):
                                 for k, v in raw_pushes.items()
                                 if isinstance(v, list)
                             }
+                        raw_plan_excl = d.get("project_plan_excluded", {})
+                        if isinstance(raw_plan_excl, dict):
+                            self._project_plan_excluded = {}
+                            for k, v in raw_plan_excl.items():
+                                if isinstance(v, dict):
+                                    self._project_plan_excluded[self._norm_proj_key(k)] = {
+                                        "files": [str(x) for x in v.get("files", []) if x],
+                                        "dirs": [str(x) for x in v.get("dirs", []) if x],
+                                    }
+                        raw_plan_excl = d.get("project_plan_excluded", {})
+                        if isinstance(raw_plan_excl, dict):
+                            self._project_plan_excluded = {}
+                            for k, v in raw_plan_excl.items():
+                                if isinstance(v, dict):
+                                    self._project_plan_excluded[self._norm_proj_key(k)] = {
+                                        "files": [str(x) for x in v.get("files", []) if x],
+                                        "dirs": [str(x) for x in v.get("dirs", []) if x],
+                                    }
                         raw_times = d.get("project_total_time_sec", {})
                         if isinstance(raw_times, dict):
                             self._project_total_time_sec = {
@@ -5042,6 +5560,10 @@ class AIBridgeApp(tk.Tk):
                 "project_git_prefs": self._project_git_prefs,
                 "project_steps": self._project_steps,
                 "project_pending_pushes": self._project_pending_pushes,
+                "project_plan_excluded": self._project_plan_excluded,
+                "apply_ctx_filter_to_all": self.apply_ctx_filter_to_all_var.get(),
+                "project_plan_excluded": self._project_plan_excluded,
+                "apply_ctx_filter_to_all": self.apply_ctx_filter_to_all_var.get(),
                 "project_total_time_sec": self._get_project_total_time_map(),
                 "step_verify_mode": self.step_verify_mode_var.get(),
                 "ui_font_size": int(self.ui_font_size_var.get()) if hasattr(self, "ui_font_size_var") else 11,
@@ -6021,10 +6543,53 @@ class AIBridgeApp(tk.Tk):
         out[0] += f"  ({len(lines)} стр.)"
         return "\n".join(out)
 
+    def _estimate_tokens(self, text: str) -> int:
+        if not text:
+            return 0
+        return max(1, round(len(text.encode("utf-8")) / 3.55))
+
+    def _format_tok(self, tokens: int) -> str:
+        return f"{int(tokens):,}".replace(",", " ")
+
+    def _get_file_skeleton_cached(self, rel_path: str, content: str | None = None) -> tuple[str, int]:
+        cached = self._skeleton_cache.get(rel_path)
+        if cached is not None:
+            return cached
+        if content is None:
+            content = self.files_cache.get(rel_path, "")
+        skel = self._extract_file_skeleton(rel_path, content)
+        tok = self._estimate_tokens(skel)
+        self._skeleton_cache[rel_path] = (skel, tok)
+        return skel, tok
+
+    def _get_filtered_project_files(self, proj_path: str | None = None, files_map: dict | None = None) -> list[str]:
+        target_proj = proj_path or self.active_project
+        f_map = files_map if files_map is not None else self.files_cache
+        key = self._norm_proj_key(target_proj)
+        excl_cfg = self._project_plan_excluded.get(key) or {}
+        excl_files = set(excl_cfg.get("files", []))
+        excl_dirs = set(excl_cfg.get("dirs", []))
+        if "" in excl_dirs:
+            return []
+        res = []
+        for rp in f_map.keys():
+            if rp in excl_files:
+                continue
+            parts = rp.split("/")
+            if any("/".join(parts[:i]) in excl_dirs for i in range(1, len(parts))):
+                continue
+            res.append(rp)
+        return res
+
     def copy_project_with_prompt(self):
         if not self.files_cache:
             return
-        skeletons = [self._extract_file_skeleton(rp, cd) for rp, cd in self.files_cache.items()]
+        target_files = (
+            self._get_filtered_project_files()
+            if self.apply_ctx_filter_to_all_var.get()
+            else list(self.files_cache.keys())
+        )
+        skeletons = [self._get_file_skeleton_cached(rp, self.files_cache[rp])[0] for rp in target_files]
         sheet = self._get_active_cheatsheet()
         project_map = (
                 "Вот полная архитектурная структура проекта (все файлы, классы, поля, свойства и сигнатуры методов).\n"
@@ -6033,13 +6598,19 @@ class AIBridgeApp(tk.Tk):
                 + "\n\n"
                 + sheet
         )
+        tok_est = self._estimate_tokens(project_map)
         self.set_clipboard(project_map)
-        self.view_mode_lbl.config(text="🗺️ Архитектурная карта проекта (скопирована в буфер обмена!)")
+        excl_cnt = len(self.files_cache) - len(target_files)
+        excl_note = f" | исключено фильтром: {excl_cnt}" if excl_cnt > 0 else ""
+        self.view_mode_lbl.config(
+            text=f"🗺️ Архитектурная карта проекта ({len(target_files)}/{len(self.files_cache)} ф., ~{self._format_tok(tok_est)} ток.{excl_note})"
+        )
         self.editor.delete("1.0", tk.END)
         self.editor.insert(tk.END, project_map)
         mode_lbl = "Шпаргалка (Коммит)" if self.auto_git_push_var.get() else "Шпаргалка"
         self.status_var.set(
-            f"📋 Скопирована структура проекта ({len(self.files_cache)} файлов: классы, поля, свойства, методы) + {mode_lbl}!")
+            f"📋 Скопирована структура ({len(target_files)}/{len(self.files_cache)} ф., ~{self._format_tok(tok_est)} ток.{excl_note}) + {mode_lbl}!"
+        )
 
     # ================= АВТОСБОР ФАЙЛОВ ПО ЗАПРОСУ ИЗ ОТВЕТА ИИ =================
     def _guess_code_lang(self, rel_path: str) -> str:
