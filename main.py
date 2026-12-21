@@ -737,8 +737,6 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
         idleTimer = setTimeout(() => pushToApp(false, false), 1400);
     });
     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
-    ✅ САМ JS-СКРИПТ v4.5 УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
-=======
     setInterval(checkStableTurnAndPoll, 1000);
     checkStableTurnAndPoll();
     showToast("🟢 Авто-мост + Автопилот AI Bridge v4.6 активен!");
@@ -748,15 +746,13 @@ BROWSER_JS_GUIDE = f"""=========================================================
 🌐 ИНСТРУКЦИЯ: КАК ПОДКЛЮЧИТЬ ДВУСТОРОННИЙ АВТО-МОСТ + АВТОПИЛОТ (v4.6)
 ===========================================================================
 ✅ САМ JS-СКРИПТ v4.6 УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
-===========================================================================
-✅ САМ JS-СКРИПТ v4.5 УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
 
 Этот скрипт двусторонне соединяет Google AI Studio с программой через
 локальный порт http://127.0.0.1:17321:
 • Автоматически пересылает ответы ИИ (SEARCH/REPLACE, PLAN_STEPS, NEED_METHODS/FILES) в программу.
 • Отслеживает ошибки и обрывы генерации AI Studio (Model isn't available / незакрытые блоки),
   НЕ применяет оборванный код и автоматически ждёт и повторяет шаг (до 3 раз)!
-• Показывает живой индикатор связи «🟢 Bridge v4.5» в правом нижнем углу AI Studio.
+• Показывает живой индикатор связи «🟢 Bridge v4.6» в правом нижнем углу AI Studio.
 
 ---------------------------------------------------------------------------
 ВАРИАНТ 1 (ЛУЧШИЙ — НАСТРОИТЬ ОДИН РАЗ НАВСЕГДА ЧЕРЕЗ TAMPERMONKEY):
@@ -1408,7 +1404,9 @@ class AIBridgeApp(tk.Tk):
         self._git_search_var = tk.StringVar()
         self._git_search_after_id = None
         self._git_canvas_resize_id = None
-        self._test_var_1 = 1
+        # ГОТОВО
+        # Шаг 1.2 выполнен
+        # Шаг 1.3 выполнен
 
         self._setup_styles()
         self._build_ui()
@@ -1626,8 +1624,33 @@ class AIBridgeApp(tk.Tk):
             parsed = self._parse_plan_steps_from_text(text)
             if parsed:
                 if self._autopilot_running and not is_manual:
-                    self.log_write("ℹ️ [АВТОПИЛОТ] Получен PLAN_STEPS во время выполнения шага — проигнорировано.\n", "log_info")
+                    idx = self._autopilot_step_idx
+                    if idx is not None:
+                        steps = self._get_active_steps()
+                        cur_step = steps[idx]
+                        
+                        # Определяем базовый номер (например, "2" или "2.1", если это уже подшаг)
+                        m = re.match(r'^\[([\d.]+)\]\s*(.*)', cur_step.get("title", ""))
+                        base_prefix = m.group(1) if m else str(idx + 1)
+                        
+                        for i, st in enumerate(parsed):
+                            st["title"] = f"[{base_prefix}.{i+1}] {st['title']}"
+                            
+                        # Вставляем новые подшаги сразу после текущего шага
+                        steps[idx + 1 : idx + 1] = parsed
+                        self._set_active_steps(steps)
+                        
+                        self.bell()
+                        self.log_write(f"\n📋 [АВТО-ШАГИ] ИИ разбил текущий шаг на {len(parsed)} вложенных подшагов!\n", "log_ok")
+                        for i, st in enumerate(parsed, 1):
+                            self.log_write(f"   {base_prefix}.{i}. {st['title']}\n", "log_info")
+                            
+                        # Завершаем текущий шаг-родитель, чтобы Автопилот сразу перешёл к первому подшагу
+                        if self._autopilot_phase == "waiting_ai":
+                            self._autopilot_phase_note = f"✅ Шаг разбит на {len(parsed)} подшагов."
+                            self._autopilot_complete_current_step()
                     return
+                
                 self._set_active_steps(parsed)
                 self.bell()
                 self.log_write(f"\n📋 [АВТО-ШАГИ] Автоматически загружен план из AI Studio: {len(parsed)} шаг(ов)!\n", "log_ok")

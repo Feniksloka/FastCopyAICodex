@@ -1,3 +1,288 @@
+## ⚡ Изменения от 2026-12-21 10:00:48
+**Коммит:** Выполнение шага 1.3
+> Добавлен комментарий "Шаг 1.3 выполнен" в AIBridgeApp.__init__ для завершения теста вложенных шагов.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._git_canvas_resize_id = None
+-         # ГОТОВО
+-         # Шаг 1.2 выполнен
+-         self._setup_styles()
++ self._git_canvas_resize_id = None
++         # ГОТОВО
++         # Шаг 1.2 выполнен
++         # Шаг 1.3 выполнен
++         self._setup_styles()
+```
+
+---
+
+## ⚡ Изменения от 2026-12-21 09:59:18
+**Коммит:** Выполнение шага 1.2
+> Добавлен комментарий "Шаг 1.2 выполнен" в AIBridgeApp.__init__ для прохождения теста.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- # ГОТОВО
+-         self._setup_styles()
++ # ГОТОВО
++         # Шаг 1.2 выполнен
++         self._setup_styles()
+```
+
+---
+
+## ⚡ Изменения от 2026-12-21 09:58:42
+**Коммит:** Финальный шаг третьего уровня
+> Добавлено слово ГОТОВО в виде комментария в AIBridgeApp.__init__ для успешного завершения теста вложенных шагов.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._git_canvas_resize_id = None
+-         self._setup_styles()
++ self._git_canvas_resize_id = None
++         # ГОТОВО
++         self._setup_styles()
+```
+
+---
+
+## ⚡ Изменения от 2026-12-21 09:54:36
+**Коммит:** Поддержка динамических вложенных подшагов от ИИ
+> Если во время выполнения шага ИИ возвращает PLAN_STEPS, программа теперь не игнорирует их, а вставляет как подшаги (1.1, 1.2) сразу после текущего и переходит к их выполнению.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- if kind == "plan":
+-             parsed = self._parse_plan_steps_from_text(text)
+-             if parsed:
+-                 if self._autopilot_running and not is_manual:
+-                     self.log_write("ℹ️ [АВТОПИЛОТ] Получен PLAN_STEPS во время выполнения шага — проигнорировано.\n", "log_info")
+-                     return
+-                 self._set_active_steps(parsed)
+-                 self.bell()
+-                 self.log_write(f"\n📋 [АВТО-ШАГИ] Автоматически загружен план из AI Studio: {len(parsed)} шаг(ов)!\n", "log_ok")
+-                 for i, st in enumerate(parsed, 1):
+-                     self.log_write(f"   {i}. {st['title']}\n", "log_info")
+-                 self.status_var.set(f"📋 Загружено авто-шагов из AI Studio: {len(parsed)} шт. — нажмите «▶ Старт»!")
+-             return
++ if kind == "plan":
++             parsed = self._parse_plan_steps_from_text(text)
++             if parsed:
++                 if self._autopilot_running and not is_manual:
++                     idx = self._autopilot_step_idx
++                     if idx is not None:
++                         steps = self._get_active_steps()
++                         cur_step = steps[idx]
++                         
++                         # Определяем базовый номер (например, "2" или "2.1", если это уже подшаг)
++                         m = re.match(r'^\[([\d.]+)\]\s*(.*)', cur_step.get("title", ""))
++                         base_prefix = m.group(1) if m else str(idx + 1)
++                         
++                         for i, st in enumerate(parsed):
++                             st["title"] = f"[{base_prefix}.{i+1}] {st['title']}"
++                             
++                         # Вставляем новые подшаги сразу после текущего шага
++                         steps[idx + 1 : idx + 1] = parsed
++                         self._set_active_steps(steps)
++                         
++                         self.bell()
++                         self.log_write(f"\n📋 [АВТО-ШАГИ] ИИ разбил текущий шаг на {len(parsed)} вложенных подшагов!\n", "log_ok")
++                         for i, st in enumerate(parsed, 1):
++                             self.log_write(f"   {base_prefix}.{i}. {st['title']}\n", "log_info")
++                             
++                         # Завершаем текущий шаг-родитель, чтобы Автопилот сразу перешёл к первому подшагу
++                         if self._autopilot_phase == "waiting_ai":
++                             self._autopilot_phase_note = f"✅ Шаг разбит на {len(parsed)} подшагов."
++                             self._autopilot_complete_current_step()
++                     return
++                 
++                 self._set_active_steps(parsed)
++                 self.bell()
++                 self.log_write(f"\n📋 [АВТО-ШАГИ] Автоматически загружен план из AI Studio: {len(parsed)} шаг(ов)!\n", "log_ok")
++                 for i, st in enumerate(parsed, 1):
++                     self.log_write(f"   {i}. {st['title']}\n", "log_info")
++                 self.status_var.set(f"📋 Загружено авто-шагов из AI Studio: {len(parsed)} шт. — нажмите «▶ Старт»!")
++             return
+```
+
+---
+
+## ⚡ Изменения от 2026-12-21 09:39:48
+**Коммит:** Удалить тестовую переменную 5 из AIBridgeApp.__init__
+> Удалена тестовая переменная self._test_var_5 = 5 из конструктора AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._git_canvas_resize_id = None
+-         self._test_var_5 = 5
++ self._git_canvas_resize_id = None
+```
+
+---
+
+## ⚡ Изменения от 2026-12-21 09:39:16
+**Коммит:** Удалить тестовую переменную 4 из AIBridgeApp.__init__
+> Удалена тестовая переменная self._test_var_4 = 4 из конструктора AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._git_canvas_resize_id = None
+-         self._test_var_4 = 4
+-         self._test_var_5 = 5
++ self._git_canvas_resize_id = None
++         self._test_var_5 = 5
+```
+
+---
+
+## ⚡ Изменения от 2026-12-21 09:38:41
+**Коммит:** Удалить тестовую переменную 3 из AIBridgeApp.__init__
+> Удалена тестовая переменная self._test_var_3 = 3 из конструктора AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._git_canvas_resize_id = None
+-         self._test_var_3 = 3
+-         self._test_var_4 = 4
++ self._git_canvas_resize_id = None
++         self._test_var_4 = 4
+```
+
+---
+
+## ⚡ Изменения от 2026-12-21 09:37:59
+**Коммит:** Удалить тестовую переменную 2 из AIBridgeApp.__init__
+> Удалена тестовая переменная self._test_var_2 = 2 из конструктора AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._git_canvas_resize_id = None
+-         self._test_var_2 = 2
+-         self._test_var_3 = 3
++ self._git_canvas_resize_id = None
++         self._test_var_3 = 3
+```
+
+---
+
+## ⚡ Изменения от 2026-12-21 09:37:34
+**Коммит:** Удалить тестовую переменную 1 из AIBridgeApp.__init__
+> Удалена тестовая переменная self._test_var_1 = 1 из конструктора AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._git_canvas_resize_id = None
+-         self._test_var_1 = 1
+-         self._test_var_2 = 2
++ self._git_canvas_resize_id = None
++         self._test_var_2 = 2
+```
+
+---
+
+## ⚡ Изменения от 2026-12-21 09:37:06
+**Коммит:** Добавить тестовую переменную 5 в AIBridgeApp.__init__
+> Добавлена тестовая переменная self._test_var_5 = 5 в конструктор AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._test_var_3 = 3
+-         self._test_var_4 = 4
++ self._test_var_3 = 3
++         self._test_var_4 = 4
++         self._test_var_5 = 5
+```
+
+---
+
+## ⚡ Изменения от 2026-12-21 09:36:29
+**Коммит:** Добавить тестовую переменную 4 в AIBridgeApp.__init__
+> Добавлена тестовая переменная self._test_var_4 = 4 в конструктор AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._test_var_2 = 2
+-         self._test_var_3 = 3
++ self._test_var_2 = 2
++         self._test_var_3 = 3
++         self._test_var_4 = 4
+```
+
+---
+
+## ⚡ Изменения от 2026-12-21 09:35:58
+**Коммит:** Добавить тестовую переменную 3 в AIBridgeApp.__init__
+> Добавлена тестовая переменная self._test_var_3 = 3 в конструктор AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._test_var_1 = 1
+-         self._test_var_2 = 2
++ self._test_var_1 = 1
++         self._test_var_2 = 2
++         self._test_var_3 = 3
+```
+
+---
+
+## ⚡ Изменения от 2026-12-21 09:35:30
+**Коммит:** Добавить тестовую переменную 2 в AIBridgeApp.__init__
+> Добавлена тестовая переменная self._test_var_2 = 2 в конструктор AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._git_canvas_resize_id = None
+-         self._test_var_1 = 1
++ self._git_canvas_resize_id = None
++         self._test_var_1 = 1
++         self._test_var_2 = 2
+```
+
+---
+
+## ⚡ Изменения от 2026-12-21 09:34:57
+**Коммит:** Проверить наличие тестовой переменной 1 в AIBridgeApp.__init__
+> Тестовая переменная self._test_var_1 = 1 уже добавлена в AIBridgeApp.__init__.
+**Файлы (1):** main.py | **Применено:** 1 | **Ошибок:** 0
+
+### 📂 `main.py`
+```diff
+@@ Изменение #1 @@
+- self._git_canvas_resize_id = None
+-         self._test_var_1 = 1
++ self._git_canvas_resize_id = None
++         self._test_var_1 = 1
+```
+
+---
+
 ## ⚡ Изменения от 2026-12-21 09:03:54
 **Коммит:** Сброс дубликатов в мосте v4.6 и независимое чтение ответов
 > Исправлена проблема, когда ИИ генерировал точно такой же ответ после ошибки, и мост отбрасывал его как дубликат (добавлен сброс lastSentSig при отправке промпта), а чтение ответов отвязано от обязательного нахождения поля ввода.
