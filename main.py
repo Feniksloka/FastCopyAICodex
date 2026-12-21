@@ -11,6 +11,7 @@ import subprocess
 import webbrowser
 import urllib.request
 import urllib.error
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 try:
     from http.server import ThreadingHTTPServer
@@ -29,8 +30,8 @@ MAX_FILE_SIZE = 2_000_000  # Не читаем огромные минифици
 BROWSER_JS_SCRIPT = r"""// ==UserScript==
 // @name         AI Studio -> AutoReplacer Bridge
 // @namespace    http://tampermonkey.net/
-// @version      4.6
-// @description  Двусторонний авто-мост + Автопилот + детекция ошибок/обрыва генерации Google AI Studio
+// @version      4.8
+// @description  Двусторонний авто-мост + Автопилот + URL/токены/новый диалог + детекция ошибок Google AI Studio
 // @match        https://aistudio.google.com/*
 // @noframes
 // @grant        GM_xmlhttpRequest
@@ -64,8 +65,13 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
         /внутренняя\s+ошибка/i,
         /подождите.*попробуйте\s+снова/i
     ];
+    const NEW_CHAT_KEY = "ai_bridge_new_chat_track";
+    const TOKEN_WARN_LIMIT = 700000;
     let lastSentSig = "";
     let lastHandledPromptId = "";
+    let lastHandledCmdId = "";
+    let lastKnownUrl = "";
+    let lastTokenCount = -1;
     let idleTimer = null;
     let injectBusy = false;
     let awaitingAutopilotReply = false;
@@ -98,8 +104,17 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
             nextTxt = extraText;
             nextBg = "#1f6f54";
         } else if (online) {
-            nextTxt = "🟢 Bridge v4.6";
-            nextBg = "#184d2c";
+            if (lastTokenCount >= TOKEN_WARN_LIMIT) {
+                nextTxt = `🟠 Bridge v4.8 • ${Math.round(lastTokenCount / 1000)}k!`;
+                nextBg = "#8a4b0e";
+            } else if (lastTokenCount > 0) {
+                const tokShort = lastTokenCount >= 1000 ? (Math.round(lastTokenCount / 1000) + "k") : String(lastTokenCount);
+                nextTxt = `🟢 Bridge v4.8 • ${tokShort}`;
+                nextBg = "#184d2c";
+            } else {
+                nextTxt = "🟢 Bridge v4.8";
+                nextBg = "#184d2c";
+            }
         } else {
             nextTxt = "🔴 Bridge offline";
             nextBg = "#6e2222";
@@ -108,6 +123,189 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
         if (badge.dataset.bg !== nextBg) {
             badge.style.background = nextBg;
             badge.dataset.bg = nextBg;
+        }
+    }
+
+    function getChatUrl() {
+        try {
+            return String(window.location.href || "");
+        } catch (e) {
+            return "";
+        }
+    }
+
+    function isPermanentChatUrl(url) {
+        return /\/prompts\/(?!new_chat(?:[/?#]|$))[A-Za-z0-9_-]{6,}/i.test(String(url || ""));
+    }
+
+    function parseTokenNumber(raw) {
+        if (!raw) return -1;
+        const s = String(raw).trim().replace(/\u00A0/g, " ");
+        const m = s.match(/(\d+(?:[.,\s]\d+)*)\s*([kKmMкКмМ])?/);
+        if (!m) return -1;
+        const numPart = m[1].trim();
+        const suffix = (m[2] || "").toLowerCase();
+        if (suffix === "k" || suffix === "к" || suffix === "m" || suffix === "м") {
+            const norm = parseFloat(numPart.replace(/\s+/g, "").replace(",", "."));
+            if (!isFinite(norm)) return -1;
+            return Math.round(norm * (suffix === "m" || suffix === "м" ? 1000000 : 1000));
+        }
+        const digits = numPart.replace(/[.,\s]/g, "");
+        const val = parseInt(digits, 10);
+        return isFinite(val) ? val : -1;
+    }
+
+    function readHeaderTokenCount() {
+        const sels = [
+            'ms-token-count',
+            '[class*="token-count" i]',
+            '[class*="tokens-count" i]',
+            '[data-test-id*="token" i]',
+            'ms-chunk-editor header',
+            'ms-toolbar',
+            'header',
+            '.toolbar',
+            'mat-toolbar'
+        ];
+        const rx = /(\d+(?:[.,\s\u00A0]\d+)*(?:\s*[kKmMкКмМ])?)\s*(?:\/\s*\d+(?:[.,\s\u00A0]\d+)*(?:\s*[kKmMкКмМ])?\s*)?(?:tokens?|токен(?:ов|а)?)\b/i;
+
+        for (const sel of sels) {
+            const els = Array.from(document.querySelectorAll(sel));
+            for (const el of els) {
+                if (!el.isConnected || el.closest('#ai-bridge-wrap, .ai-bridge-toast, ms-chat-turn, pre, code')) continue;
+                const txt = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+                if (!txt || txt.length > 400) continue;
+                const m = txt.match(rx);
+                if (m) {
+                    const n = parseTokenNumber(m[1]);
+                    if (n >= 0 && n <= 20000000) return n;
+                }
+            }
+        }
+
+        const topEls = Array.from(document.querySelectorAll('span, div, button, p'));
+        for (const el of topEls) {
+            if (!el.isConnected || el.children.length > 2) continue;
+            if (el.closest('#ai-bridge-wrap, .ai-bridge-toast, ms-chat-turn, pre, code')) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width === 0 || r.height === 0 || r.top < 0 || r.top > 140) continue;
+            const txt = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+            if (!txt || txt.length > 80) continue;
+            const m = txt.match(rx);
+            if (m) {
+                const n = parseTokenNumber(m[1]);
+                if (n >= 0 && n <= 20000000) return n;
+            }
+        }
+        return -1;
+    }
+
+    function findNewChatButton() {
+        const linkSels = [
+            'a[href="/prompts/new_chat"]',
+            'a[href$="/prompts/new_chat"]',
+            'a[href*="/prompts/new_chat"]'
+        ];
+        for (const sel of linkSels) {
+            const el = document.querySelector(sel);
+            if (el && el.isConnected) {
+                const cs = window.getComputedStyle(el);
+                if (cs && cs.display !== "none" && cs.visibility !== "hidden") return el;
+            }
+        }
+        const btnSels = [
+            'button[aria-label*="Create new prompt" i]',
+            'button[aria-label*="New chat" i]',
+            'button[aria-label*="New prompt" i]',
+            'button[aria-label*="Новый чат" i]',
+            'button[aria-label*="Новый промпт" i]',
+            'button[aria-label*="Создать новый" i]'
+        ];
+        for (const sel of btnSels) {
+            const els = Array.from(document.querySelectorAll(sel));
+            for (const b of els) {
+                if (!b.isConnected || b.disabled || b.closest("ms-chat-turn, #ai-bridge-wrap")) continue;
+                const cs = window.getComputedStyle(b);
+                if (cs && cs.display !== "none" && cs.visibility !== "hidden") return b;
+            }
+        }
+        return null;
+    }
+
+    function syncNewChatUrlIfNeeded(curUrl, curTokens) {
+        let raw = null;
+        try { raw = sessionStorage.getItem(NEW_CHAT_KEY); } catch (e) { return; }
+        if (!raw) return;
+        let rec;
+        try { rec = JSON.parse(raw); } catch (e) {
+            try { sessionStorage.removeItem(NEW_CHAT_KEY); } catch (err) {}
+            return;
+        }
+        if (!rec || (Date.now() - (rec.ts || 0) > 600000)) {
+            try { sessionStorage.removeItem(NEW_CHAT_KEY); } catch (err) {}
+            return;
+        }
+        if (!curUrl || !curUrl.includes("aistudio.google.com")) return;
+
+        if (isPermanentChatUrl(curUrl) && curUrl !== rec.prev_url) {
+            try { sessionStorage.removeItem(NEW_CHAT_KEY); } catch (err) {}
+            postJson("/new_chat_url", {
+                cmd_id: rec.cmd_id || "",
+                tab: TAB_ID,
+                url: curUrl,
+                tokens: curTokens,
+                is_final: true
+            });
+            showToast("🆕 URL нового диалога записан в AI Bridge!", "#1f6f54");
+            return;
+        }
+        if (curUrl !== rec.last_sent && /\/prompts\/new_chat/i.test(curUrl)) {
+            rec.last_sent = curUrl;
+            try { sessionStorage.setItem(NEW_CHAT_KEY, JSON.stringify(rec)); } catch (err) {}
+            postJson("/new_chat_url", {
+                cmd_id: rec.cmd_id || "",
+                tab: TAB_ID,
+                url: curUrl,
+                tokens: curTokens,
+                is_final: false
+            });
+        }
+    }
+
+    function handleBrowserCommand(cmd) {
+        const cmdType = String(cmd.type || "").toLowerCase();
+        const prevUrl = getChatUrl();
+        postJson("/ack_cmd", { id: cmd.id, tab: TAB_ID, url: prevUrl });
+
+        if (cmdType === "new_chat") {
+            const targetUrl = cmd.url || "https://aistudio.google.com/prompts/new_chat";
+            try {
+                sessionStorage.setItem(NEW_CHAT_KEY, JSON.stringify({
+                    cmd_id: cmd.id,
+                    prev_url: prevUrl,
+                    ts: Date.now(),
+                    last_sent: ""
+                }));
+            } catch (e) {}
+            lastSentSig = "";
+            awaitingAutopilotReply = false;
+            showToast("🆕 Создаю новый диалог в AI Studio...", "#0e639c");
+            const newBtn = findNewChatButton();
+            if (newBtn) {
+                newBtn.click();
+                setTimeout(() => {
+                    syncNewChatUrlIfNeeded(getChatUrl(), readHeaderTokenCount());
+                }, 600);
+            } else {
+                window.location.href = targetUrl;
+            }
+            return;
+        }
+
+        if (cmdType === "open_url" && cmd.url) {
+            if (getChatUrl() !== cmd.url) {
+                window.location.href = cmd.url;
+            }
         }
     }
 
@@ -127,13 +325,21 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
             const cs = window.getComputedStyle(b);
             if (!cs || cs.display === "none" || cs.visibility === "hidden") continue;
             const txt = ((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")).trim().toLowerCase();
-            if (txt.includes("stop") || txt.includes("останов") || b.classList.contains("stop")) {
+            if (
+                txt.includes("stop") || txt.includes("cancel") || txt.includes("останов") || txt.includes("отмен") ||
+                b.classList.contains("stop") || b.classList.contains("stop-button") ||
+                b.getAttribute("aria-busy") === "true"
+            ) {
                 return true;
             }
         }
-        const stopBtns = Array.from(document.querySelectorAll('button[aria-label*="Stop" i], button[aria-label*="Остановить" i]'));
+        const stopBtns = Array.from(document.querySelectorAll(
+            'button[aria-label*="Stop" i], button[aria-label*="Остановить" i], button[aria-label*="Cancel" i], [data-test-id="stop-button"]'
+        ));
         for (const b of stopBtns) {
-            if (b.isConnected && b.offsetParent !== null) return true;
+            if (!b.isConnected || b.closest("ms-chat-turn")) continue;
+            const cs = window.getComputedStyle(b);
+            if (cs && cs.display !== "none" && cs.visibility !== "hidden" && b.offsetParent !== null) return true;
         }
         return false;
     }
@@ -299,13 +505,17 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
                 chunks.push((node.textContent || "").replace(/\r\n/g, "\n"));
             } else if (
                 /^(P|H1|H2|H3|H4|LI|DIV|SPAN)$/.test(node.tagName) &&
-                node.children.length <= 3 &&
-                !node.closest("pre, code") &&
-                !node.querySelector("pre, code")
+                !node.closest("pre") &&
+                !node.querySelector("pre")
             ) {
                 const t = (node.innerText || node.textContent || "").trim();
-                if (/^(?:FILE|COMMIT_TITLE|COMMIT_DESC|COMMIT|PLAN_STEPS|STEP\s+\d+|NEED_METHODS|NEED_FILES)\s*:/i.test(t) && t.length < 800) {
-                    chunks.push(t);
+                if (
+                    /^(?:[*#`\-•\s]*)?(?:FILE|COMMIT_TITLE|COMMIT_DESC|COMMIT|PLAN_STEPS|(?:STEP|ШАГ)\s+[\d.]+|NEED_METHODS|NEED_FILES)\s*[:.)\-–—]/i.test(t) &&
+                    t.length < 8000
+                ) {
+                    if (!chunks.length || chunks[chunks.length - 1] !== t) {
+                        chunks.push(t);
+                    }
                 }
             }
         }
@@ -335,19 +545,41 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
             return { kind: "incomplete_code", text: codeCandidate, blockCount: rMatches.length, searchCount: sMatches.length };
         }
 
+        const stepLineRx = /^[ \t]*(?:[-*•#`]+\s*)*(?:STEP|ШАГ)\s*[\d.]+\s*[:.)\-–—]/gim;
+        const planHdrRx = /^[ \t]*(?:[*#`>\s]*)?PLAN_STEPS\s*:/im;
+        const combSteps = combined.match(stepLineRx) || [];
+        const visSteps = visText.match(stepLineRx) || [];
+
+        if (planHdrRx.test(combined) || planHdrRx.test(visText) || combSteps.length >= 2 || visSteps.length >= 2) {
+            let planText = combined.trim();
+            if (
+                visSteps.length > combSteps.length ||
+                (!planHdrRx.test(planText) && planHdrRx.test(visText)) ||
+                (visSteps.length === combSteps.length && visText.trim().length > planText.length && combSteps.length > 0 && !combined.includes("PLAN_STEPS"))
+            ) {
+                planText = visText.trim();
+            }
+            const totalSteps = Math.max(combSteps.length, visSteps.length);
+            return { kind: "plan", text: planText, blockCount: totalSteps };
+        }
+
         const bestText = (combined.trim().length > 15 ? combined : visText).trim();
         if (!bestText) return { kind: "", text: "", blockCount: 0 };
 
-        const stepLines = bestText.match(/^[ \t]*(?:STEP|ШАГ)\s*\d+\s*[:.)]/gim) || [];
-        if (/^[ \t]*PLAN_STEPS\s*:/im.test(bestText) || stepLines.length >= 2) {
-            return { kind: "plan", text: bestText, blockCount: stepLines.length };
-        }
-
-        if (/^[ \t]*(?:NEED_METHODS|NEED_FILES)\s*:/im.test(bestText)) {
+        if (/^[ \t]*(?:[*#`>\s]*)?(?:NEED_METHODS|NEED_FILES)\s*:/im.test(bestText)) {
             return { kind: "need_code", text: bestText, blockCount: 1 };
         }
 
         return { kind: "text", text: bestText, blockCount: 0 };
+    }
+
+    function fastTextHash(s) {
+        let h = 2166136261;
+        for (let i = 0; i < s.length; i++) {
+            h ^= s.charCodeAt(i);
+            h = Math.imul(h, 16777619);
+        }
+        return (h >>> 0).toString(36);
     }
 
     function computePayloadSignature(kind, text) {
@@ -358,9 +590,11 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
             while ((m = rx.exec(text)) !== null) {
                 parts.push(m[1].trim() + ":::" + m[2].trim());
             }
-            return "code:" + parts.join("|||");
+            const joined = parts.join("|||");
+            return "code:" + joined.length + ":" + fastTextHash(joined);
         }
-        return kind + ":" + text.trim().slice(0, 4000);
+        const norm = text.trim();
+        return kind + ":" + norm.length + ":" + fastTextHash(norm);
     }
 
     function httpGetJson(path, onOk, onErr) {
@@ -428,7 +662,15 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
         lastSentSig = sig;
         awaitingAutopilotReply = false;
         showToast(`⚠️ Ошибка генерации AI Studio: ${errText.slice(0, 90)}`, "#b02c2c");
-        postJson("/ai_event", { kind: "gen_error", text: errText, sig: sig, manual: force, tab: TAB_ID });
+        postJson("/ai_event", {
+            kind: "gen_error",
+            text: errText,
+            sig: sig,
+            manual: force,
+            tab: TAB_ID,
+            url: getChatUrl(),
+            tokens: readHeaderTokenCount()
+        });
     }
 
     function pushToApp(force = false, alreadyExpanded = false) {
@@ -451,7 +693,7 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
             if (!isNewTurn && (Date.now() - promptSentAt < 60000)) return;
         }
 
-        if (!alreadyExpanded && (force || !expandedTurns.has(latestTurn))) {
+        if (!alreadyExpanded) {
             expandedTurns.add(latestTurn);
             const openedNow = expandCollapsedCodeBlocks(latestTurn);
             if (openedNow > 0) {
@@ -503,7 +745,15 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
 
         postJson(
             "/ai_event",
-            { kind: res.kind, text: payloadText, sig: sig, manual: force, tab: TAB_ID },
+            {
+                kind: res.kind,
+                text: payloadText,
+                sig: sig,
+                manual: force,
+                tab: TAB_ID,
+                url: getChatUrl(),
+                tokens: readHeaderTokenCount()
+            },
             () => showToast(`⚡ Отправлено в AI Bridge: ${labels[res.kind] || res.kind}!`, "#2ea043"),
             () => fallbackClipboard(payloadText, labels[res.kind] || res.kind)
         );
@@ -623,7 +873,7 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
                 lastObsStableAt = Date.now();
                 injectBusy = false;
                 updateBadge(true);
-                postJson("/ack_prompt", { id: promptId, tab: TAB_ID });
+                postJson("/ack_prompt", { id: promptId, tab: TAB_ID, url: getChatUrl(), tokens: readHeaderTokenCount() });
                 showToast(msg, "#1f6f54");
             }
 
@@ -651,6 +901,23 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
     function checkStableTurnAndPoll() {
         const gen = isModelStillGenerating();
         const hasInput = Boolean(findPromptInput());
+        const busy = (injectBusy || gen) ? 1 : 0;
+        const vis = document.visibilityState === "visible" ? 1 : 0;
+        const curUrl = getChatUrl();
+        const curTokens = readHeaderTokenCount();
+        if (curTokens >= 0) lastTokenCount = curTokens;
+
+        syncNewChatUrlIfNeeded(curUrl, curTokens);
+
+        if (curUrl && curUrl !== lastKnownUrl) {
+            const wasNew = /\/prompts\/new_chat/i.test(curUrl);
+            lastKnownUrl = curUrl;
+            lastObsTurn = null;
+            lastObsLen = -1;
+            lastObsStableAt = Date.now();
+            if (wasNew) lastSentSig = "";
+            postJson("/tab_state", { tab: TAB_ID, url: curUrl, tokens: curTokens, vis: vis, has_input: hasInput ? 1 : 0 });
+        }
 
         if (!gen && !injectBusy) {
             if (awaitingAutopilotReply && (Date.now() - promptSentAt > 3000)) {
@@ -666,19 +933,23 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
                     lastObsTurn = latestTurn;
                     lastObsLen = curLen;
                     lastObsStableAt = Date.now();
-                } else if (wasGenerating || (Date.now() - lastObsStableAt >= 900)) {
+                } else if (Date.now() - lastObsStableAt >= (wasGenerating ? 1200 : 1600)) {
                     pushToApp(false, false);
                 }
             }
         }
         wasGenerating = gen;
 
-        const busy = (injectBusy || gen) ? 1 : 0;
-        const vis = document.visibilityState === "visible" ? 1 : 0;
+        const qs = `/next_prompt?busy=${busy}&has_input=${hasInput ? 1 : 0}&vis=${vis}&tab=${TAB_ID}&tokens=${curTokens}&url=${encodeURIComponent(curUrl)}`;
         httpGetJson(
-            `/next_prompt?busy=${busy}&has_input=${hasInput ? 1 : 0}&vis=${vis}&tab=${TAB_ID}`,
+            qs,
             (data) => {
                 updateBadge(true);
+                if (data && data.cmd && data.cmd.id && data.cmd.id !== lastHandledCmdId) {
+                    lastHandledCmdId = data.cmd.id;
+                    handleBrowserCommand(data.cmd);
+                    return;
+                }
                 if (!busy && hasInput && data && data.id && data.text && data.id !== lastHandledPromptId) {
                     lastHandledPromptId = data.id;
                     injectBusy = true;
@@ -690,6 +961,10 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
     }
 
     setTimeout(() => {
+        lastKnownUrl = getChatUrl();
+        const initTok = readHeaderTokenCount();
+        if (initTok >= 0) lastTokenCount = initTok;
+        syncNewChatUrlIfNeeded(lastKnownUrl, initTok);
         const t = getLatestModelTurn();
         if (t) {
             expandedTurns.add(t);
@@ -725,7 +1000,7 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
     btn.onclick = () => pushToApp(true, false);
     wrap.appendChild(btn);
 
-    document.body.appendChild(wrap);
+document.body.appendChild(wrap);
 
     const observer = new MutationObserver((mutations) => {
         const external = mutations.some(m => {
@@ -734,16 +1009,55 @@ BROWSER_JS_SCRIPT = r"""// ==UserScript==
         });
         if (!external) return;
         clearTimeout(idleTimer);
-        idleTimer = setTimeout(() => pushToApp(false, false), 1400);
+        idleTimer = setTimeout(() => pushToApp(false, false), 2000);
     });
     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
     setInterval(checkStableTurnAndPoll, 1000);
     checkStableTurnAndPoll();
-    showToast("🟢 Авто-мост + Автопилот AI Bridge v4.6 активен!");
+    showToast("🟢 Авто-мост + Автопилот AI Bridge v4.8 активен!");
 })();"""
 
 BROWSER_JS_GUIDE = f"""===========================================================================
-🌐 ИНСТРУКЦИЯ: КАК ПОДКЛЮЧИТЬ ДВУСТОРОННИЙ АВТО-МОСТ + АВТОПИЛОТ (v4.6)
+🌐 ИНСТРУКЦИЯ: КАК ПОДКЛЮЧИТЬ ДВУСТОРОННИЙ АВТО-МОСТ + АВТОПИЛОТ (v4.8)
+===========================================================================
+✅ САМ JS-СКРИПТ v4.8 УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
+
+Этот скрипт двусторонне соединяет Google AI Studio с программой через
+локальный порт http://127.0.0.1:17321:
+• Автоматически пересылает ответы ИИ (SEARCH/REPLACE, PLAN_STEPS, NEED_METHODS/FILES) в программу.
+• Передаёт URL диалога, считывает счётчик токенов сверху AI Studio (предупреждение > 700k)
+  и выполняет команду создания нового диалога с автозаписью нового URL в программу!
+• Отслеживает ошибки и обрывы генерации AI Studio (Model isn't available / незакрытые блоки),
+  НЕ применяет оборванный код и автоматически ждёт и повторяет шаг (до 3 раз)!
+• Показывает живой индикатор связи «🟢 Bridge v4.8» в правом нижнем углу AI Studio.
+=======
+        ✅ САМ JS-СКРИПТ v4.7 УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
+
+Этот скрипт двусторонне соединяет Google AI Studio с программой через
+локальный порт http://127.0.0.1:17321:
+• Автоматически пересылает ответы ИИ (SEARCH/REPLACE, PLAN_STEPS, NEED_METHODS/FILES) в программу.
+• Отслеживает ошибки и обрывы генерации AI Studio (Model isn't available / незакрытые блоки),
+  НЕ применяет оборванный код и автоматически ждёт и повторяет шаг (до 3 раз)!
+• Показывает живой индикатор связи «🟢 Bridge v4.7» в правом нижнем углу AI Studio.
+===========================================================================
+✅ САМ JS-СКРИПТ v4.6 УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
+
+Этот скрипт двусторонне соединяет Google AI Studio с программой через
+локальный порт http://127.0.0.1:17321:
+• Автоматически пересылает ответы ИИ (SEARCH/REPLACE, PLAN_STEPS, NEED_METHODS/FILES) в программу.
+• Отслеживает ошибки и обрывы генерации AI Studio (Model isn't available / незакрытые блоки),
+  НЕ применяет оборванный код и автоматически ждёт и повторяет шаг (до 3 раз)!
+• Показывает живой индикатор связи «🟢 Bridge v4.6» в правом нижнем углу AI Studio.
+=======
+===========================================================================
+✅ САМ JS-СКРИПТ v4.7 УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
+
+Этот скрипт двусторонне соединяет Google AI Studio с программой через
+локальный порт http://127.0.0.1:17321:
+• Автоматически пересылает ответы ИИ (SEARCH/REPLACE, PLAN_STEPS, NEED_METHODS/FILES) в программу.
+• Отслеживает ошибки и обрывы генерации AI Studio (Model isn't available / незакрытые блоки),
+  НЕ применяет оборванный код и автоматически ждёт и повторяет шаг (до 3 раз)!
+• Показывает живой индикатор связи «🟢 Bridge v4.7» в правом нижнем углу AI Studio.
 ===========================================================================
 ✅ САМ JS-СКРИПТ v4.6 УЖЕ СКОПИРОВАН В ВАШ БУФЕР ОБМЕНА! (Можете сразу жать Ctrl+V)
 
@@ -1344,6 +1658,8 @@ class AIBridgeApp(tk.Tk):
         self._project_plan_excluded = {}
         self._skeleton_cache = {}
         self.apply_ctx_filter_to_all_var = tk.BooleanVar(value=True)
+        self.plan_only_heavy_var = tk.BooleanVar(value=True)
+        self.plan_heavy_thresh_var = tk.StringVar(value="600")
         self.step_verify_mode_var = tk.StringVar(value="Сборка + запуск")
         self.ui_font_size_var = tk.IntVar(value=11)
         self._autopilot_running = False
@@ -1360,6 +1676,17 @@ class AIBridgeApp(tk.Tk):
         self._browser_last_ping = 0.0
         self._browser_preferred_tab_id = ""
         self._browser_preferred_tab_seen = 0.0
+        self._browser_cmd_lock = threading.Lock()
+        self._browser_pending_cmd = None
+        self._browser_current_url = ""
+        self._browser_current_tokens = -1
+        self._browser_tab_urls = {}
+        self._browser_new_chat_pending = False
+        self._browser_token_warn_url = ""
+        self._project_chat_urls = {}
+        self.selected_browser_var = tk.StringVar(value="Авто (по умолчанию)")
+        self.auto_launch_browser_var = tk.BooleanVar(value=True)
+        self._browser_auto_launched = False
         self._processed_need_sigs = set()
         self._standalone_need_streak = 0
         self._standalone_need_last_ts = 0.0
@@ -1423,6 +1750,9 @@ class AIBridgeApp(tk.Tk):
             self.smart_search_var,
             self.step_verify_mode_var,
             self.apply_ctx_filter_to_all_var,
+            self.plan_only_heavy_var,
+            self.selected_browser_var,
+            self.auto_launch_browser_var,
         ):
             var.trace_add("write", lambda *_: (not self._suppress_pref_save) and self._save_config())
         for g_var in (
@@ -1440,6 +1770,7 @@ class AIBridgeApp(tk.Tk):
         self.bind("<Control-KP_Add>", lambda e: self._change_font_size(1))
         self.bind("<Control-minus>", lambda e: self._change_font_size(-1))
         self.bind("<Control-KP_Subtract>", lambda e: self._change_font_size(-1))
+        self.bind_all("<Control-KeyPress>", self._on_global_ctrl_key)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._last_seen_clipboard = self.get_clipboard()
         self._start_browser_bridge_server()
@@ -1447,6 +1778,7 @@ class AIBridgeApp(tk.Tk):
         self.after(700, self._refresh_github_status_async)
         self.after(1500, self._update_bridge_indicator_tick)
         self.after(2200, self._periodic_auto_pull_tick)
+        self.after(2800, self._maybe_auto_launch_browser_on_start)
 
     def get_clipboard(self) -> str:
         try:
@@ -1460,9 +1792,126 @@ class AIBridgeApp(tk.Tk):
         self.clipboard_append(text)
         self.update()
 
+    def _is_permanent_aistudio_chat_url(self, url: str) -> bool:
+        return bool(re.search(r'/prompts/(?!new_chat(?:[/?#]|$))[A-Za-z0-9_-]{6,}', str(url or ""), re.IGNORECASE))
+
+    def _enqueue_browser_command(self, cmd_type: str, url: str = "") -> str:
+        if not hasattr(self, "_browser_cmd_lock"):
+            self._browser_cmd_lock = threading.Lock()
+        cmd_id = f"cmd_{int(time.time() * 1000)}_{cmd_type}"
+        with self._browser_cmd_lock:
+            self._browser_pending_cmd = {
+                "id": cmd_id,
+                "type": cmd_type,
+                "url": url,
+                "dispatched": False,
+                "dispatched_at": 0.0,
+            }
+        return cmd_id
+
+    def request_browser_new_chat(self, url: str = "https://aistudio.google.com/prompts/new_chat") -> str:
+        self._browser_new_chat_pending = True
+        self._browser_new_chat_prev_url = getattr(self, "_browser_current_url", "")
+        self._browser_last_logged_new_chat_url = ""
+        return self._enqueue_browser_command("new_chat", url=url)
+
+    def _record_project_chat_url(self, url: str, force: bool = False) -> bool:
+        clean_url = (url or "").strip()
+        if not clean_url.startswith("https://aistudio.google.com/"):
+            return False
+        key = self._norm_proj_key(self.active_project)
+        if not key:
+            return False
+        if not hasattr(self, "_project_chat_urls") or not isinstance(self._project_chat_urls, dict):
+            self._project_chat_urls = {}
+        old_url = self._project_chat_urls.get(key, "")
+        if not force and old_url:
+            return False
+        if old_url == clean_url:
+            return False
+        self._project_chat_urls[key] = clean_url
+        self._save_config()
+        return True
+
+    def _on_browser_telemetry(self, tab_id: str, url: str, tokens: int, is_vis: bool = True, has_input: bool = True):
+        if not hasattr(self, "_browser_tab_urls") or not isinstance(self._browser_tab_urls, dict):
+            self._browser_tab_urls = {}
+        clean_url = (url or "").strip()
+        if tab_id and clean_url:
+            self._browser_tab_urls[tab_id] = clean_url
+
+        if clean_url.startswith("https://aistudio.google.com/"):
+            prev_url = getattr(self, "_browser_current_url", "")
+            url_changed = (clean_url != prev_url)
+            self._browser_current_url = clean_url
+            if tokens >= 0:
+                self._browser_current_tokens = tokens
+            elif url_changed:
+                self._browser_current_tokens = -1
+
+            if getattr(self, "_browser_new_chat_pending", False):
+                prev_nc = getattr(self, "_browser_new_chat_prev_url", "")
+                if self._is_permanent_aistudio_chat_url(clean_url) and clean_url != prev_nc:
+                    self._on_browser_new_chat_url(clean_url, is_final=True, tokens=tokens, tab_id=tab_id)
+            elif self._is_permanent_aistudio_chat_url(clean_url):
+                self._record_project_chat_url(clean_url, force=False)
+
+        cur_tok = getattr(self, "_browser_current_tokens", -1)
+        cur_u = getattr(self, "_browser_current_url", clean_url)
+        if cur_tok >= 700_000:
+            if getattr(self, "_browser_token_warn_url", "") != cur_u:
+                self._browser_token_warn_url = cur_u
+                self.log_write(
+                    f"\n⚠️ [ТОКЕНЫ AI STUDIO] В текущем диалоге уже ~{self._format_tok(cur_tok)} токенов (> 700 000)! "
+                    "Скоро кончатся токены — не начинайте большую задачу, лучше создайте новый диалог.\n",
+                    "log_err",
+                )
+                self.status_var.set(
+                    f"⚠️ В AI Studio уже {self._format_tok(cur_tok)} токенов (> 700k) — не начинайте большую задачу!"
+                )
+        elif cur_tok >= 0 and cur_tok < 700_000 and getattr(self, "_browser_token_warn_url", "") == cur_u:
+            self._browser_token_warn_url = ""
+
+    def _on_browser_new_chat_url(self, url: str, is_final: bool = False, cmd_id: str = "", tokens: int = -1, tab_id: str = ""):
+        clean_url = (url or "").strip()
+        if not clean_url.startswith("https://aistudio.google.com/"):
+            return
+        self._browser_current_url = clean_url
+        if tokens >= 0:
+            self._browser_current_tokens = tokens
+        elif is_final or "/prompts/new_chat" in clean_url.lower():
+            self._browser_current_tokens = 0
+        self._browser_token_warn_url = ""
+        self._record_project_chat_url(clean_url, force=True)
+
+        if is_final or self._is_permanent_aistudio_chat_url(clean_url):
+            self._browser_new_chat_pending = False
+            if getattr(self, "_browser_last_logged_new_chat_url", "") != clean_url:
+                self._browser_last_logged_new_chat_url = clean_url
+                self.log_write(f"🆕 [AI Studio] Новый диалог создан, URL сохранён: {clean_url}\n", "log_ok")
+                self.status_var.set(f"🆕 Новый диалог записан для проекта: {clean_url}")
+        else:
+            self._browser_new_chat_pending = True
+            if getattr(self, "_browser_last_logged_new_chat_url", "") != clean_url:
+                self._browser_last_logged_new_chat_url = clean_url
+                self.log_write(f"🆕 [AI Studio] Открыт новый диалог ({clean_url}) — постоянный URL запишется после первого сообщения.\n", "log_info")
+                self.status_var.set("🆕 Открыт новый диалог AI Studio — жду постоянный URL...")
+
     def _start_browser_bridge_server(self):
         """Двусторонний локальный HTTP-мост (127.0.0.1:17321) для авто-применения и Автопилота."""
         app_ref = self
+        if not hasattr(self, "_browser_cmd_lock"):
+            self._browser_cmd_lock = threading.Lock()
+        if not hasattr(self, "_browser_pending_cmd"):
+            self._browser_pending_cmd = None
+        if not hasattr(self, "_browser_current_url"):
+            self._browser_current_url = ""
+        if not hasattr(self, "_browser_current_tokens"):
+            self._browser_current_tokens = -1
+        if not hasattr(self, "_browser_tab_urls"):
+            self._browser_tab_urls = {}
+        if not hasattr(self, "_browser_new_chat_pending"):
+            self._browser_new_chat_pending = False
 
         class ReusableThreadingHTTPServer(ThreadingHTTPServer):
             allow_reuse_address = True
@@ -1478,23 +1927,32 @@ class AIBridgeApp(tk.Tk):
                 self.send_header("Content-Type", ctype)
                 self.end_headers()
 
+            def _parse_int_safe(self, raw_val, default=-1):
+                s = str(raw_val if raw_val is not None else "").strip()
+                try:
+                    return int(s) if s else default
+                except ValueError:
+                    return default
+
             def do_OPTIONS(self):
                 self._send_cors(200)
 
             def do_GET(self):
                 if self.path.startswith("/next_prompt"):
                     qs = self.path.split("?", 1)[1] if "?" in self.path else ""
-                    qmap = {}
-                    for kv in qs.split("&"):
-                        if "=" in kv:
-                            k, v = kv.split("=", 1)
-                            qmap[k] = v
+                    qmap = urllib.parse.parse_qs(qs, keep_blank_values=True)
+
+                    def qget(k, default=""):
+                        vs = qmap.get(k)
+                        return vs[0] if vs else default
 
                     now_ts = time.time()
-                    is_busy = qmap.get("busy") == "1"
-                    has_input = qmap.get("has_input", "1") == "1"
-                    is_vis = qmap.get("vis") == "1"
-                    tab_id = qmap.get("tab", "")
+                    is_busy = qget("busy") == "1"
+                    has_input = qget("has_input", "1") == "1"
+                    is_vis = qget("vis") == "1"
+                    tab_id = qget("tab", "")
+                    cur_url = qget("url", "").strip()
+                    tokens_val = self._parse_int_safe(qget("tokens", "-1"), -1)
 
                     if has_input:
                         app_ref._browser_last_ping = now_ts
@@ -1504,25 +1962,43 @@ class AIBridgeApp(tk.Tk):
                                 app_ref._browser_preferred_tab_seen = now_ts
                             elif tab_id == app_ref._browser_preferred_tab_id:
                                 app_ref._browser_preferred_tab_seen = now_ts
+                    elif cur_url.startswith("https://aistudio.google.com/"):
+                        app_ref._browser_last_ping = now_ts
 
-                    payload = {"id": "", "text": "", "expect_reply": True}
                     tab_allowed = (
                         not tab_id
                         or not app_ref._browser_preferred_tab_id
                         or tab_id == app_ref._browser_preferred_tab_id
                         or (now_ts - app_ref._browser_preferred_tab_seen > 5.0)
                     )
-                    if not is_busy and has_input and tab_allowed:
+                    if cur_url.startswith("https://aistudio.google.com/") and (tab_allowed or is_vis):
+                        app_ref.after(
+                            0,
+                            lambda t=tab_id, u=cur_url, tk_n=tokens_val, v=is_vis, hi=has_input: app_ref._on_browser_telemetry(t, u, tk_n, v, hi),
+                        )
+
+                    payload = {"id": "", "text": "", "expect_reply": True, "cmd": None}
+                    with app_ref._browser_cmd_lock:
+                        c = app_ref._browser_pending_cmd
+                        if c and (tab_allowed or is_vis) and (not c.get("dispatched") or (now_ts - c.get("dispatched_at", 0.0) > 8.0)):
+                            c["dispatched"] = True
+                            c["dispatched_at"] = now_ts
+                            payload["cmd"] = {
+                                "id": c["id"],
+                                "type": c.get("type", "new_chat"),
+                                "url": c.get("url", "https://aistudio.google.com/prompts/new_chat"),
+                            }
+
+                    if not payload["cmd"] and not is_busy and has_input and tab_allowed:
                         with app_ref._autopilot_prompt_lock:
                             p = app_ref._autopilot_pending_prompt
                             if p and (not p.get("dispatched") or (now_ts - p.get("dispatched_at", 0.0) > 10.0)):
                                 p["dispatched"] = True
                                 p["dispatched_at"] = now_ts
-                                payload = {
-                                    "id": p["id"],
-                                    "text": p["text"],
-                                    "expect_reply": p.get("expect_reply", True),
-                                }
+                                payload["id"] = p["id"]
+                                payload["text"] = p["text"]
+                                payload["expect_reply"] = p.get("expect_reply", True)
+
                     self._send_cors(200)
                     self.wfile.write(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
                 else:
@@ -1538,14 +2014,66 @@ class AIBridgeApp(tk.Tk):
                     self.wfile.write(b'{"status":"ok"}')
                     if body.strip():
                         app_ref.after(10, lambda t=body: app_ref._apply_from_browser_push(t))
-                elif self.path == "/ack_prompt":
+                elif self.path == "/ack_cmd":
                     self._send_cors(200)
                     self.wfile.write(b'{"status":"ok"}')
                     try:
                         data = json.loads(body) if body.strip() else {}
                         ack_id = data.get("id", "")
                     except Exception:
-                        ack_id = ""
+                        data, ack_id = {}, ""
+                    cleared_cmd = None
+                    with app_ref._browser_cmd_lock:
+                        c = app_ref._browser_pending_cmd
+                        if c and (not ack_id or c.get("id") == ack_id):
+                            cleared_cmd = c
+                            app_ref._browser_pending_cmd = None
+                    if cleared_cmd and cleared_cmd.get("type") == "new_chat":
+                        app_ref.after(10, lambda: app_ref.log_write("🆕 [AI Studio] Команда создания нового диалога отправлена в браузер...\n", "log_info"))
+                elif self.path == "/tab_state":
+                    self._send_cors(200)
+                    self.wfile.write(b'{"status":"ok"}')
+                    try:
+                        data = json.loads(body) if body.strip() else {}
+                    except Exception:
+                        data = {}
+                    t_id = str(data.get("tab") or "")
+                    t_url = str(data.get("url") or "").strip()
+                    t_tok = self._parse_int_safe(data.get("tokens", -1), -1)
+                    t_vis = bool(data.get("vis"))
+                    t_hi = bool(data.get("has_input", 1))
+                    if t_url.startswith("https://aistudio.google.com/"):
+                        app_ref.after(0, lambda a=t_id, b=t_url, c=t_tok, d=t_vis, e=t_hi: app_ref._on_browser_telemetry(a, b, c, d, e))
+                elif self.path == "/new_chat_url":
+                    self._send_cors(200)
+                    self.wfile.write(b'{"status":"ok"}')
+                    try:
+                        data = json.loads(body) if body.strip() else {}
+                    except Exception:
+                        data = {}
+                    n_url = str(data.get("url") or "").strip()
+                    n_fin = bool(data.get("is_final"))
+                    n_cid = str(data.get("cmd_id") or "")
+                    n_tok = self._parse_int_safe(data.get("tokens", -1), -1)
+                    n_tab = str(data.get("tab") or "")
+                    if n_url.startswith("https://aistudio.google.com/"):
+                        app_ref.after(
+                            0,
+                            lambda u=n_url, f=n_fin, cid=n_cid, tk_n=n_tok, tb=n_tab: app_ref._on_browser_new_chat_url(u, f, cid, tk_n, tb),
+                        )
+                elif self.path == "/ack_prompt":
+                    self._send_cors(200)
+                    self.wfile.write(b'{"status":"ok"}')
+                    try:
+                        data = json.loads(body) if body.strip() else {}
+                        ack_id = data.get("id", "")
+                        t_id = str(data.get("tab") or "")
+                        t_url = str(data.get("url") or "").strip()
+                        t_tok = self._parse_int_safe(data.get("tokens", -1), -1)
+                    except Exception:
+                        ack_id, t_id, t_url, t_tok = "", "", "", -1
+                    if t_url.startswith("https://aistudio.google.com/"):
+                        app_ref.after(0, lambda a=t_id, b=t_url, c=t_tok: app_ref._on_browser_telemetry(a, b, c, True, True))
                     cleared = False
                     with app_ref._autopilot_prompt_lock:
                         p = app_ref._autopilot_pending_prompt
@@ -1568,6 +2096,11 @@ class AIBridgeApp(tk.Tk):
                         data = json.loads(body) if body.strip() else {}
                     except Exception:
                         data = {"kind": "code", "text": body}
+                    t_id = str(data.get("tab") or "")
+                    t_url = str(data.get("url") or "").strip()
+                    t_tok = self._parse_int_safe(data.get("tokens", -1), -1)
+                    if t_url.startswith("https://aistudio.google.com/"):
+                        app_ref.after(0, lambda a=t_id, b=t_url, c=t_tok: app_ref._on_browser_telemetry(a, b, c, True, True))
                     app_ref.after(10, lambda d=data: app_ref._handle_browser_ai_event(d))
                 elif self.path == "/browser_error":
                     self._send_cors(200)
@@ -1630,37 +2163,73 @@ class AIBridgeApp(tk.Tk):
                 if self._autopilot_running and not is_manual:
                     idx = self._autopilot_step_idx
                     if idx is not None:
-                        steps = self._get_active_steps()
+                        steps = self._normalize_steps_nums(self._get_active_steps())
                         cur_step = steps[idx]
-                        
-                        # Определяем базовый номер (например, "2" или "2.1", если это уже подшаг)
-                        m = re.match(r'^\[([\d.]+)\]\s*(.*)', cur_step.get("title", ""))
-                        base_prefix = m.group(1) if m else str(idx + 1)
-                        
-                        for i, st in enumerate(parsed):
-                            st["title"] = f"[{base_prefix}.{i+1}] {st['title']}"
-                            
-                        # Вставляем новые подшаги сразу после текущего шага
-                        steps[idx + 1 : idx + 1] = parsed
-                        self._set_active_steps(steps)
-                        
-                        self.bell()
-                        self.log_write(f"\n📋 [АВТО-ШАГИ] ИИ разбил текущий шаг на {len(parsed)} вложенных подшагов!\n", "log_ok")
+                        cur_id = cur_step.get("id")
+                        base_prefix = self._get_step_num(idx, cur_step)
+                        base_tup = self._parse_step_num_tuple(base_prefix)
+
+                        existing_child_max = 0
+                        for i_ex, st_ex in enumerate(steps):
+                            ex_tup = self._parse_step_num_tuple(self._get_step_num(i_ex, st_ex))
+                            if len(ex_tup) == len(base_tup) + 1 and ex_tup[:len(base_tup)] == base_tup:
+                                existing_child_max = max(existing_child_max, ex_tup[-1])
+
+                        added_sub = []
+                        all_have_sub = all("." in str(st.get("num", "")) for st in parsed)
                         for i, st in enumerate(parsed, 1):
-                            self.log_write(f"   {base_prefix}.{i}. {st['title']}\n", "log_info")
-                            
-                        # Завершаем текущий шаг-родитель, чтобы Автопилот сразу перешёл к первому подшагу
+                            raw_n = str(st.get("num", "")).strip()
+                            sub_t = self._parse_step_num_tuple(raw_n)
+                            if all_have_sub and sub_t:
+                                target_num = f"{base_prefix}.{raw_n}"
+                            elif sub_t and len(sub_t) > 1:
+                                tail = ".".join(str(x) for x in sub_t[1:])
+                                target_num = f"{base_prefix}.{sub_t[0] + existing_child_max}.{tail}"
+                            else:
+                                target_num = f"{base_prefix}.{existing_child_max + i}"
+                            st_copy = dict(st)
+                            st_copy["title"] = self._strip_step_num_prefix(st_copy.get("title", ""))
+                            steps = self._insert_step_into_hierarchy(steps, st_copy, target_num)
+                            added_sub.append(st_copy)
+
+                        self._set_active_steps(steps)
+                        if cur_id is not None:
+                            new_idx = next((i_s for i_s, s_it in enumerate(steps) if s_it.get("id") == cur_id), idx)
+                            self._autopilot_step_idx = new_idx
+
+                        self.bell()
+                        self.log_write(f"\n📋 [АВТО-ШАГИ] ИИ разбил шаг {base_prefix} на {len(added_sub)} подшаг(ов) (старые сохранены):\n", "log_ok")
+                        for st in added_sub:
+                            self.log_write(f"   {st.get('num', '')}. {st.get('title', '')}\n", "log_info")
+
                         if self._autopilot_phase == "waiting_ai":
-                            self._autopilot_phase_note = f"✅ Шаг разбит на {len(parsed)} подшагов."
+                            self._autopilot_phase_note = f"✅ Шаг {base_prefix} разбит на {len(added_sub)} подшагов."
                             self._autopilot_complete_current_step()
                     return
-                
-                self._set_active_steps(parsed)
+
+                cur_steps = self._get_active_steps()
+                merged, added_steps = self._merge_steps_without_deleting(cur_steps, parsed)
+                if not is_manual and not added_steps:
+                    return
+                if not added_steps:
+                    self.status_var.set("ℹ️ Все шаги из этого плана уже присутствуют в списке.")
+                    return
+
+                running_id = None
+                if self._autopilot_running and self._autopilot_step_idx is not None and 0 <= self._autopilot_step_idx < len(cur_steps):
+                    running_id = cur_steps[self._autopilot_step_idx].get("id")
+                self._set_active_steps(merged)
+                if running_id is not None:
+                    new_run_idx = next((i_s for i_s, s_it in enumerate(merged) if s_it.get("id") == running_id), None)
+                    if new_run_idx is not None:
+                        self._autopilot_step_idx = new_run_idx
+
                 self.bell()
-                self.log_write(f"\n📋 [АВТО-ШАГИ] Автоматически загружен план из AI Studio: {len(parsed)} шаг(ов)!\n", "log_ok")
-                for i, st in enumerate(parsed, 1):
-                    self.log_write(f"   {i}. {st['title']}\n", "log_info")
-                self.status_var.set(f"📋 Загружено авто-шагов из AI Studio: {len(parsed)} шт. — нажмите «▶ Старт»!")
+                act_lbl = "Добавлены новые шаги со смещением (старые сохранены)" if cur_steps else "Автоматически загружен план из AI Studio"
+                self.log_write(f"\n📋 [АВТО-ШАГИ] {act_lbl}: +{len(added_steps)} шаг(ов) (всего: {len(merged)})!\n", "log_ok")
+                for st in added_steps:
+                    self.log_write(f"   {st.get('num', '')}. {st.get('title', '')}\n", "log_info")
+                self.status_var.set(f"📋 Добавлено шагов: {len(added_steps)} шт. (всего: {len(merged)}) — нажмите «▶ Старт»!")
             return
 
         if kind == "need_code":
@@ -1791,10 +2360,9 @@ class AIBridgeApp(tk.Tk):
         missing_all = list(dict.fromkeys(miss_m + miss_f))
         now_t = datetime.now().strftime("%H:%M:%S")
 
-        if not parts:
+        if not parts and not missing_all:
             self.log_write(
-                f"\n🕒 [{now_t}] ℹ️ [АВТО-ОТВЕТ NEED] Запрошенные методы/файлы не найдены в проекте"
-                + (f": {', '.join(missing_all)}" if missing_all else ".") + "\n",
+                f"\n🕒 [{now_t}] ℹ️ [АВТО-ОТВЕТ NEED] Не удалось распознать запрошенные методы/файлы.\n",
                 "log_reason",
             )
             return
@@ -1803,17 +2371,21 @@ class AIBridgeApp(tk.Tk):
         self._standalone_need_streak += 1
         self._standalone_need_last_ts = now_ts
 
-        miss_note_ai = f"\n\n⚠️ Не найдены в проекте: {', '.join(missing_all)}" if missing_all else ""
+        miss_block = self._format_missing_items_note(missing_all)
+        miss_note_ai = f"\n\n{miss_block}" if miss_block else ""
         if self._wants_commit_block():
             reply_rule = (
                 "\n\nОтветь ТОЛЬКО коротким блоком COMMIT_TITLE / COMMIT_DESC (1–2 предложения) "
-                "и блоками кода с FILE: и SEARCH/REPLACE (без лишнего текста)."
+                "и блоками кода с FILE: и SEARCH/REPLACE (либо новым запросом NEED_METHODS / NEED_FILES без лишнего текста)."
             )
         else:
-            reply_rule = "\n\nОтветь ТОЛЬКО блоками кода с FILE: и SEARCH/REPLACE (без объяснений)."
+            reply_rule = "\n\nОтветь ТОЛЬКО блоками кода с FILE: и SEARCH/REPLACE (либо новым запросом NEED_METHODS / NEED_FILES без объяснений)."
 
-        hdr_kind = "методы и файлы" if (found_m and found_f) else ("методы" if found_m else "файлы")
-        bundle = f"Вот запрошенные {hdr_kind} ({len(parts)} шт.):\n\n" + "\n\n".join(parts) + miss_note_ai + reply_rule
+        if parts:
+            hdr_kind = "методы и файлы" if (found_m and found_f) else ("методы" if found_m else "файлы")
+            bundle = f"Вот запрошенные {hdr_kind} ({len(parts)} шт.):\n\n" + "\n\n".join(parts) + miss_note_ai + reply_rule
+        else:
+            bundle = miss_block + reply_rule
         total_kb = len(bundle.encode("utf-8")) / 1024.0
 
         self._last_collected_bundle = bundle
@@ -1893,14 +2465,229 @@ class AIBridgeApp(tk.Tk):
         self._save_config()
 
     # ================= АВТО-ШАГИ (AUTOPILOT) =================
+    def _get_browser_specs(self) -> list[tuple[str, list[str], list[str]]]:
+        pf = os.environ.get("ProgramFiles", r"C:\Program Files")
+        pf86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+        lad = os.environ.get("LOCALAPPDATA", "")
+        return [
+            ("Авто (по умолчанию)", [], ["chrome.exe", "msedge.exe", "browser.exe", "firefox.exe", "opera.exe", "brave.exe"]),
+            ("Google Chrome", [
+                os.path.join(pf, r"Google\Chrome\Application\chrome.exe"),
+                os.path.join(pf86, r"Google\Chrome\Application\chrome.exe"),
+                os.path.join(lad, r"Google\Chrome\Application\chrome.exe"),
+            ], ["chrome.exe"]),
+            ("Microsoft Edge", [
+                os.path.join(pf86, r"Microsoft\Edge\Application\msedge.exe"),
+                os.path.join(pf, r"Microsoft\Edge\Application\msedge.exe"),
+            ], ["msedge.exe"]),
+            ("Яндекс Браузер", [
+                os.path.join(lad, r"Yandex\YandexBrowser\Application\browser.exe"),
+                os.path.join(pf, r"Yandex\YandexBrowser\Application\browser.exe"),
+                os.path.join(pf86, r"Yandex\YandexBrowser\Application\browser.exe"),
+            ], ["browser.exe"]),
+            ("Mozilla Firefox", [
+                os.path.join(pf, r"Mozilla Firefox\firefox.exe"),
+                os.path.join(pf86, r"Mozilla Firefox\firefox.exe"),
+            ], ["firefox.exe"]),
+            ("Opera", [
+                os.path.join(lad, r"Programs\Opera\opera.exe"),
+                os.path.join(lad, r"Programs\Opera\launcher.exe"),
+                os.path.join(lad, r"Programs\Opera GX\opera.exe"),
+                os.path.join(lad, r"Programs\Opera GX\launcher.exe"),
+            ], ["opera.exe", "launcher.exe"]),
+            ("Brave", [
+                os.path.join(pf, r"BraveSoftware\Brave-Browser\Application\brave.exe"),
+                os.path.join(pf86, r"BraveSoftware\Brave-Browser\Application\brave.exe"),
+                os.path.join(lad, r"BraveSoftware\Brave-Browser\Application\brave.exe"),
+            ], ["brave.exe"]),
+        ]
+
+    def _is_process_running(self, proc_names: list[str]) -> bool:
+        if os.name != "nt" or not proc_names:
+            return False
+        wanted = {p.lower() for p in proc_names if p}
+        try:
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            proc = subprocess.run(
+                ["tasklist", "/NH", "/FO", "CSV"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=flags,
+                timeout=5,
+            )
+            if proc.returncode != 0 or not proc.stdout:
+                return False
+            for ln in proc.stdout.splitlines():
+                line = ln.strip()
+                if not line:
+                    continue
+                if line.startswith('"'):
+                    parts = line.split('"', 2)
+                    exe = parts[1].strip().lower() if len(parts) > 1 else ""
+                else:
+                    exe = line.split(",", 1)[0].strip().lower()
+                if exe in wanted:
+                    return True
+        except Exception:
+            pass
+        return False
+
+    def _find_browser_exe(self, label: str) -> tuple[str | None, list[str]]:
+        specs = self._get_browser_specs()
+        matched = next((row for row in specs if row[0] == label), specs[0])
+        _, paths, proc_names = matched
+        for p in paths:
+            if p and os.path.isfile(p):
+                return p, proc_names
+        return None, proc_names
+
+    def _get_active_project_chat_url(self) -> str:
+        key = self._norm_proj_key(self.active_project)
+        if not key or not hasattr(self, "_project_chat_urls"):
+            return ""
+        return str(self._project_chat_urls.get(key) or "").strip()
+
+    def _refresh_project_chat_ui(self):
+        if not hasattr(self, "open_chat_btn"):
+            return
+        saved_url = self._get_active_project_chat_url()
+        if saved_url:
+            self.open_chat_btn.config(
+                text="🔗 Чат ✓",
+                bg="#1d4436",
+                fg="#7ee787",
+                activebackground="#265b48",
+                activeforeground="#ffffff",
+            )
+        else:
+            self.open_chat_btn.config(
+                text="🔗 Чат",
+                bg="#30343e",
+                fg="#e6edf3",
+                activebackground="#3e4350",
+                activeforeground="#ffffff",
+            )
+
+    def _open_url_in_selected_browser(self, url: str, check_running: bool = False) -> bool:
+        target_url = (url or "").strip() or "https://aistudio.google.com/prompts/new_chat"
+        b_label = self.selected_browser_var.get().strip() or "Авто (по умолчанию)"
+        exe_path, proc_names = self._find_browser_exe(b_label)
+        if check_running:
+            if (time.time() - self._browser_last_ping) < 6.0:
+                return False
+            if self._is_process_running(proc_names):
+                return False
+        try:
+            if exe_path:
+                subprocess.Popen([exe_path, target_url], close_fds=True)
+            else:
+                webbrowser.open(target_url)
+            return True
+        except Exception as ex:
+            self.log_write(f"⚠️ [Браузер] Не удалось запустить браузер ({b_label}): {ex}\n", "log_err")
+            return False
+
+    def _maybe_auto_launch_browser_on_start(self):
+        if getattr(self, "_browser_auto_launched", False):
+            return
+        self._browser_auto_launched = True
+        if not self.auto_launch_browser_var.get():
+            return
+        url = self._get_active_project_chat_url() or "https://aistudio.google.com/prompts/new_chat"
+        b_label = self.selected_browser_var.get().strip() or "Авто (по умолчанию)"
+
+        def worker():
+            launched = self._open_url_in_selected_browser(url, check_running=True)
+            if launched:
+                self.after(0, lambda: self.log_write(f"🌐 [Браузер] Автозапуск ({b_label}): {url}\n", "log_info"))
+            else:
+                self.after(0, lambda: self.log_write(f"ℹ️ [Браузер] {b_label} уже запущен (или мост активен) — повторный запуск пропущен.\n", "log_info"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def open_project_chat_url(self):
+        url = self._get_active_project_chat_url() or "https://aistudio.google.com/prompts/new_chat"
+        b_label = self.selected_browser_var.get().strip() or "Авто (по умолчанию)"
+        if self._open_url_in_selected_browser(url, check_running=False):
+            self.log_write(f"🔗 [AI Studio] Открыт чат проекта ({b_label}): {url}\n", "log_info")
+            self.status_var.set(f"🔗 Открыт чат проекта: {url}")
+
+    def _on_open_chat_right_click(self, event):
+        menu = tk.Menu(self, tearoff=0, bg="#2d2d30", fg="white", activebackground="#0e639c")
+        saved_url = self._get_active_project_chat_url()
+        if saved_url:
+            menu.add_command(
+                label="📋 Скопировать URL чата проекта",
+                command=lambda u=saved_url: (self.set_clipboard(u), self.status_var.set(f"📋 URL скопирован: {u}")),
+            )
+            menu.add_command(
+                label="🗑️ Сбросить сохранённый URL проекта",
+                command=self._clear_project_chat_url,
+            )
+            menu.add_separator()
+        menu.add_command(label="🆕 Создать новый диалог", command=self.start_new_ai_dialog)
+        menu.post(event.x_root, event.y_root)
+
+    def _clear_project_chat_url(self):
+        key = self._norm_proj_key(self.active_project)
+        if key and key in self._project_chat_urls:
+            self._project_chat_urls.pop(key, None)
+            self._save_config()
+            self._refresh_project_chat_ui()
+            self.log_write("🗑️ [AI Studio] Сохранённый URL чата проекта сброшен.\n", "log_info")
+            self.status_var.set("🗑️ URL чата проекта сброшен.")
+
+    def start_new_ai_dialog(self):
+        new_url = "https://aistudio.google.com/prompts/new_chat"
+        if (time.time() - self._browser_last_ping) < 6.0:
+            self.request_browser_new_chat(new_url)
+            self.log_write("🆕 [AI Studio] Запрошено создание нового диалога — новый URL запишется автоматически.\n", "log_info")
+            self.status_var.set("🆕 Создаю новый диалог в AI Studio (URL запишется автоматически)...")
+        else:
+            self._browser_new_chat_pending = True
+            self._browser_new_chat_prev_url = self._get_active_project_chat_url()
+            self._browser_last_logged_new_chat_url = ""
+            self._open_url_in_selected_browser(new_url, check_running=False)
+            self.log_write("🌐 [AI Studio] Мост не подключён — открыл новый диалог в браузере. URL запишется после подключения скрипта.\n", "log_reason")
+            self.status_var.set("🌐 Открыт новый диалог в браузере — жду подключения моста...")
+
     def _update_bridge_indicator_tick(self):
         try:
             connected = (time.time() - self._browser_last_ping) < 5.0
+            cur_tok = int(getattr(self, "_browser_current_tokens", -1))
             if hasattr(self, "bridge_status_lbl"):
-                if connected:
+                if connected and cur_tok >= 700_000:
+                    self.bridge_status_lbl.config(text="🟠 >700k!", fg="#ff7b72")
+                elif connected:
                     self.bridge_status_lbl.config(text="🟢 AI Studio", fg="#7ee787")
                 else:
                     self.bridge_status_lbl.config(text="⚪ Нет моста", fg="#8b949e")
+
+            if hasattr(self, "ai_tokens_lbl"):
+                if cur_tok >= 700_000:
+                    self.ai_tokens_lbl.config(text=f"⚠️ {self._format_tok(cur_tok)} ток.!", bg="#7a1f1f", fg="#ffd6d2")
+                elif cur_tok >= 400_000:
+                    self.ai_tokens_lbl.config(text=f"🪙 {self._format_tok(cur_tok)} ток.", bg="#523b10", fg="#ffd166")
+                elif cur_tok >= 0:
+                    self.ai_tokens_lbl.config(text=f"🪙 {self._format_tok(cur_tok)} ток.", bg="#1d3326", fg="#7ee787")
+                else:
+                    self.ai_tokens_lbl.config(text="🪙 — ток.", bg="#24272e", fg="#8b949e")
+
+            if hasattr(self, "ai_token_warn_lbl"):
+                if cur_tok >= 700_000:
+                    self.ai_token_warn_lbl.config(
+                        text=f"⚠️ В диалоге уже {self._format_tok(cur_tok)} ток. (>700k)! Скоро кончатся токены — не начинайте большую задачу."
+                    )
+                    if not self.ai_token_warn_lbl.winfo_ismapped():
+                        self.ai_token_warn_lbl.pack(side=tk.TOP, fill=tk.X, before=self.steps_tree)
+                elif self.ai_token_warn_lbl.winfo_ismapped():
+                    self.ai_token_warn_lbl.pack_forget()
+
+            self._refresh_project_chat_ui()
         except Exception:
             pass
         self.after(2000, self._update_bridge_indicator_tick)
@@ -1975,6 +2762,172 @@ class AIBridgeApp(tk.Tk):
             t_map[proj_key] = round(float(t_map.get(proj_key, 0.0)) + delta, 2)
         return delta
 
+    def _parse_step_num_tuple(self, num_str: str) -> tuple[int, ...]:
+        s = str(num_str or "").strip()
+        if not re.match(r'^\d+(?:\.\d+)*$', s):
+            return ()
+        return tuple(int(p) for p in s.split("."))
+
+    def _strip_step_num_prefix(self, title: str) -> str:
+        t = str(title or "").strip()
+        t = re.sub(r'^\[\d+(?:\.\d+)*\]\s*', '', t)
+        return t.strip()
+
+    def _get_step_num(self, idx: int, st: dict) -> str:
+        raw_num = str(st.get("num") or "").strip()
+        if re.match(r'^\d+(?:\.\d+)*$', raw_num):
+            return raw_num
+        m = re.match(r'^\[(\d+(?:\.\d+)*)\]\s*', str(st.get("title") or "").strip())
+        if m:
+            return m.group(1)
+        return str(idx + 1)
+
+    def _step_depth(self, num_str: str) -> int:
+        tup = self._parse_step_num_tuple(num_str)
+        return max(0, len(tup) - 1) if tup else 0
+
+    def _normalize_steps_nums(self, steps: list[dict]) -> list[dict]:
+        out = []
+        last_top = 0
+        for i, st in enumerate(steps):
+            raw_num = str(st.get("num") or "").strip()
+            if not re.match(r'^\d+(?:\.\d+)*$', raw_num):
+                m = re.match(r'^\[(\d+(?:\.\d+)*)\]\s*', str(st.get("title") or "").strip())
+                if m:
+                    raw_num = m.group(1)
+            if re.match(r'^\d+(?:\.\d+)*$', raw_num):
+                tup = self._parse_step_num_tuple(raw_num)
+                if tup:
+                    last_top = max(last_top, tup[0])
+                st["num"] = raw_num
+            else:
+                last_top += 1
+                st["num"] = str(last_top)
+            clean_t = self._strip_step_num_prefix(st.get("title", ""))
+            if clean_t:
+                st["title"] = clean_t
+            out.append(st)
+        return out
+
+    def _insert_step_into_hierarchy(self, steps: list[dict], new_step: dict, desired_num: str) -> list[dict]:
+        norm_steps = self._normalize_steps_nums(list(steps))
+        target_tup = self._parse_step_num_tuple(desired_num)
+        if not target_tup:
+            max_top = max((self._parse_step_num_tuple(s["num"])[0] for s in norm_steps if self._parse_step_num_tuple(s["num"])), default=0)
+            target_tup = (max_top + 1,)
+
+        target_len = len(target_tup)
+        parent_tup = target_tup[:-1]
+        insert_seg = target_tup[-1]
+
+        has_collision = any(self._parse_step_num_tuple(s["num"]) == target_tup for s in norm_steps)
+        if has_collision:
+            for s in norm_steps:
+                cur_tup = list(self._parse_step_num_tuple(s["num"]))
+                if len(cur_tup) >= target_len and tuple(cur_tup[:target_len - 1]) == parent_tup and cur_tup[target_len - 1] >= insert_seg:
+                    cur_tup[target_len - 1] += 1
+                    s["num"] = ".".join(str(x) for x in cur_tup)
+
+        new_step["num"] = ".".join(str(x) for x in target_tup)
+        new_step["title"] = self._strip_step_num_prefix(new_step.get("title", ""))
+
+        indexed = [(self._parse_step_num_tuple(s["num"]), 0, i, s) for i, s in enumerate(norm_steps)]
+        indexed.append((target_tup, -1, len(norm_steps), new_step))
+        indexed.sort(key=lambda row: (row[0], row[1], row[2]))
+        return [row[3] for row in indexed]
+
+    def _renumber_steps_after_move(self, steps: list[dict]) -> list[dict]:
+        counters: list[int] = []
+        for i, st in enumerate(steps):
+            depth = self._step_depth(self._get_step_num(i, st))
+            if depth > len(counters):
+                depth = len(counters)
+            if len(counters) <= depth:
+                while len(counters) < depth:
+                    counters.append(1)
+                counters.append(1)
+            else:
+                counters = counters[:depth + 1]
+                counters[depth] += 1
+            st["num"] = ".".join(str(x) for x in counters)
+            st["title"] = self._strip_step_num_prefix(st.get("title", ""))
+        return steps
+
+    def _step_signature(self, st: dict) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
+        return (
+            self._strip_step_num_prefix(st.get("title", "")).casefold(),
+            tuple(x.strip() for x in (st.get("methods") or []) if x),
+            tuple(x.strip() for x in (st.get("files") or []) if x),
+        )
+
+    def _merge_steps_without_deleting(self, existing: list[dict], incoming: list[dict]) -> tuple[list[dict], list[dict]]:
+        base_steps = self._normalize_steps_nums([dict(s) for s in existing])
+        inc_steps = self._normalize_steps_nums([dict(s) for s in incoming])
+        if not inc_steps:
+            return base_steps, []
+
+        if not base_steps:
+            indexed = [(self._parse_step_num_tuple(s["num"]), i, s) for i, s in enumerate(inc_steps)]
+            indexed.sort(key=lambda row: (row[0], row[1]))
+            ordered = [row[2] for row in indexed]
+            return ordered, list(ordered)
+
+        ex_sigs = {self._step_signature(s) for s in base_steps}
+        ex_top_titles = {
+            self._strip_step_num_prefix(s.get("title", "")).casefold()
+            for s in base_steps
+            if len(self._parse_step_num_tuple(s["num"])) == 1
+        }
+        inc_tops = [s for s in inc_steps if len(self._parse_step_num_tuple(s["num"])) == 1]
+        all_inc_are_sub = bool(inc_steps) and not inc_tops
+        all_inc_tops_match_ex = bool(inc_tops) and all(
+            self._strip_step_num_prefix(s.get("title", "")).casefold() in ex_top_titles
+            for s in inc_tops
+        )
+
+        added: list[dict] = []
+        if all_inc_are_sub or all_inc_tops_match_ex:
+            for s in inc_steps:
+                if self._step_signature(s) in ex_sigs:
+                    continue
+                s_num = str(s.get("num") or "")
+                base_steps = self._insert_step_into_hierarchy(base_steps, s, s_num)
+                ex_sigs.add(self._step_signature(s))
+                added.append(s)
+            return base_steps, added
+
+        # Новый верхнеуровневый план — не удаляем старые шаги, а смещаем новые после максимального номера!
+        new_unique = [s for s in inc_steps if self._step_signature(s) not in ex_sigs]
+        if not new_unique:
+            return base_steps, []
+
+        max_top = max(
+            (self._parse_step_num_tuple(s["num"])[0] for s in base_steps if self._parse_step_num_tuple(s["num"])),
+            default=0,
+        )
+        indexed_inc = [(self._parse_step_num_tuple(s["num"]), i, s) for i, s in enumerate(inc_steps)]
+        indexed_inc.sort(key=lambda row: (row[0], row[1]))
+
+        top_remap: dict[int, int] = {}
+        next_top = max_top
+        for orig_tup, _, s in indexed_inc:
+            if self._step_signature(s) in ex_sigs:
+                continue
+            orig_top = orig_tup[0] if orig_tup else 1
+            if orig_top not in top_remap:
+                next_top += 1
+                top_remap[orig_top] = next_top
+            mapped_top = top_remap[orig_top]
+            if len(orig_tup) > 1:
+                tail = ".".join(str(x) for x in orig_tup[1:])
+                target_num = f"{mapped_top}.{tail}"
+            else:
+                target_num = str(mapped_top)
+            base_steps = self._insert_step_into_hierarchy(base_steps, s, target_num)
+            ex_sigs.add(self._step_signature(s))
+            added.append(s)
+        return base_steps, added
+
     def _format_step_tree_label(self, idx: int, st: dict) -> tuple[str, str]:
         icon_map = {
             "pending": ("⬜", "step_pending"),
@@ -1984,6 +2937,10 @@ class AIBridgeApp(tk.Tk):
         }
         st_code = st.get("status", "pending")
         ico, tag = icon_map.get(st_code, ("⬜", "step_pending"))
+        num_s = self._get_step_num(idx, st)
+        depth = self._step_depth(num_s)
+        indent = ("  " * depth + "↳ ") if depth > 0 else ""
+        clean_title = self._strip_step_num_prefix(st.get("title", ""))
         el_s = self._get_step_elapsed_sec(st)
         time_prefix = f"[⏱ {self._format_duration(el_s)}] " if (el_s > 0 or st_code in ("running", "done", "error")) else ""
         extra = []
@@ -1992,19 +2949,27 @@ class AIBridgeApp(tk.Tk):
         if st.get("files"):
             extra.append(f"📄{len(st['files'])}")
         suf = f" [{' '.join(extra)}]" if extra else ""
-        return f"{ico} {idx + 1}. {time_prefix}{st.get('title', '')}{suf}", tag
+        return f"{indent}{ico} {num_s}. {time_prefix}{clean_title}{suf}", tag
 
     def _update_step_time_headers(self, steps: list[dict] | None = None):
         if not hasattr(self, "steps_title_lbl"):
             return
         src = steps if steps is not None else self._get_active_steps()
         done_cnt = sum(1 for s in src if s.get("status") == "done")
+        run_cnt = sum(1 for s in src if s.get("status") == "running")
         err_cnt = sum(1 for s in src if s.get("status") == "error")
+        pend_cnt = sum(1 for s in src if s.get("status", "pending") == "pending")
         steps_t_str = self._format_duration(self._get_steps_total_sec(src))
         proj_t_str = self._format_duration(self._get_project_total_sec(self.active_project))
         run_tag = " ⚡" if self._autopilot_running else ""
-        err_part = f" | 🔴{err_cnt}" if err_cnt else ""
-        self.steps_title_lbl.config(text=f"🤖 АВТО-ШАГИ ({done_cnt}/{len(src)}{err_part}) • {steps_t_str}{run_tag}")
+        self.steps_title_lbl.config(text=f"🤖 АВТО-ШАГИ ({done_cnt}/{len(src)}) • {steps_t_str}{run_tag}")
+        if hasattr(self, "steps_stats_lbl"):
+            parts = [f"🟢 Выполнено: {done_cnt}", f"⬜ Ожидает: {pend_cnt}"]
+            if run_cnt:
+                parts.append(f"🟡 В работе: {run_cnt}")
+            if err_cnt:
+                parts.append(f"🔴 Ошибок: {err_cnt}")
+            self.steps_stats_lbl.config(text="  |  ".join(parts))
         if hasattr(self, "project_time_lbl"):
             self.project_time_lbl.config(text=f"⏱ Проект: {proj_t_str}  |  Шаги: {steps_t_str}")
 
@@ -2055,6 +3020,7 @@ class AIBridgeApp(tk.Tk):
             and self.view_mode_lbl.cget("text").startswith("🤖 Авто-шаги")
         ):
             done_cnt = sum(1 for s in steps if s.get("status") == "done")
+            pend_cnt = sum(1 for s in steps if s.get("status", "pending") == "pending")
             err_cnt = sum(1 for s in steps if s.get("status") == "error")
             run_idx = next((i for i, s in enumerate(steps) if s.get("status") == "running"), None)
             err_idx = next((i for i, s in enumerate(steps) if s.get("status") == "error"), None)
@@ -2062,16 +3028,16 @@ class AIBridgeApp(tk.Tk):
             proj_t_str = self._format_duration(self._get_project_total_sec(self.active_project))
 
             if run_idx is not None:
-                state_lbl = f"🟡 Выполняется шаг #{run_idx + 1}"
+                state_lbl = f"🟡 Выполняется шаг {self._get_step_num(run_idx, steps[run_idx])}"
             elif err_idx is not None:
-                state_lbl = f"🔴 Остановлен на шаге #{err_idx + 1}"
+                state_lbl = f"🔴 Остановлен на шаге {self._get_step_num(err_idx, steps[err_idx])}"
             elif steps and done_cnt == len(steps):
                 state_lbl = "🟢 Все шаги выполнены!"
             else:
                 state_lbl = "⏸ Ожидание запуска"
 
             self.view_mode_lbl.config(
-                text=f"🤖 Авто-шаги ({done_cnt}/{len(steps)}) • ⏱ {steps_t_str} — {state_lbl}"
+                text=f"🤖 Авто-шаги (🟢{done_cnt} | ⬜{pend_cnt}/{len(steps)}) • ⏱ {steps_t_str} — {state_lbl}"
             )
 
             first_line = self.editor.get("1.0", "1.end")
@@ -2081,7 +3047,7 @@ class AIBridgeApp(tk.Tk):
                 and getattr(self, "_board_rendered_steps_count", -1) == len(steps)
             ):
                 err_part = f" | 🔴 ошибок: {err_cnt}" if err_cnt else ""
-                new_top = f"=== 🤖 АВТО-ШАГИ ({done_cnt}/{len(steps)} выполнено{err_part}) • ⏱ Шаги: {steps_t_str} | Проект: {proj_t_str} — {state_lbl} ==="
+                new_top = f"=== 🤖 АВТО-ШАГИ (🟢 выполнено: {done_cnt} | ⬜ ожидает: {pend_cnt}{err_part} из {len(steps)}) • ⏱ Шаги: {steps_t_str} | Проект: {proj_t_str} — {state_lbl} ==="
                 if first_line != new_top:
                     self.editor.delete("1.0", "1.end")
                     self.editor.insert("1.0", new_top, "header")
@@ -2089,9 +3055,14 @@ class AIBridgeApp(tk.Tk):
                 if run_idx is not None and run_idx in hdr_lines:
                     ln = hdr_lines[run_idx]
                     cur_ln_txt = self.editor.get(f"{ln}.0", f"{ln}.end")
-                    if cur_ln_txt.startswith(f"  ШАГ {run_idx + 1} из {len(steps)} "):
+                    run_num = self._get_step_num(run_idx, steps[run_idx])
+                    depth = self._step_depth(run_num)
+                    ind = "   " * depth
+                    sub_mark = "↳ " if depth > 0 else ""
+                    prefix_chk = f"{ind}  {sub_mark}ШАГ {run_num} "
+                    if cur_ln_txt.startswith(prefix_chk):
                         el_s = self._get_step_elapsed_sec(steps[run_idx])
-                        new_hdr = f"  ШАГ {run_idx + 1} из {len(steps)}   —   🟡 В ПРОЦЕССЕ   •   ⏱ {self._format_duration(el_s)}  "
+                        new_hdr = f"{ind}  {sub_mark}ШАГ {run_num}  ({run_idx + 1} из {len(steps)})   —   🟡 В ПРОЦЕССЕ   •   ⏱ {self._format_duration(el_s)}  "
                         if cur_ln_txt != new_hdr:
                             self.editor.delete(f"{ln}.0", f"{ln}.end")
                             self.editor.insert(f"{ln}.0", new_hdr, "step_ed_run_hdr")
@@ -2136,51 +3107,90 @@ class AIBridgeApp(tk.Tk):
         text = (raw_text or "").replace('\r\n', '\n')
         lines = text.split('\n')
 
-        has_plan_hdr = bool(re.search(r'^\s*PLAN_STEPS\s*:', text, re.IGNORECASE | re.MULTILINE))
+        plan_hdr_rx = re.compile(r'^(?:[*#`>\s]*)?PLAN_STEPS\s*:(.*)$', re.IGNORECASE)
+        stop_hdr_rx = re.compile(r'^(?:<{5,12}\s*SEARCH|FILE\s*:|COMMIT_TITLE\s*:|COMMIT_DESC\s*:|NEED_METHODS\s*:|NEED_FILES\s*:)', re.IGNORECASE)
+        step_rx = re.compile(
+            r'^(?:[-*•#`>\s]*)(?:(?:STEP|ШАГ)\s*(\d+(?:\.\d+)*)\s*[*`]*\s*[:.)\-–—]\s*|(\d+(?:\.\d+)*)\s*[.)]\s+)(.+)$',
+            re.IGNORECASE,
+        )
+
+        has_plan_hdr = any(plan_hdr_rx.match(ln.strip()) for ln in lines)
         scan_lines = []
         if has_plan_hdr:
             in_plan = False
             for ln in lines:
                 s = ln.strip()
-                if re.match(r'^PLAN_STEPS\s*:', s, re.IGNORECASE):
+                if not s or s.startswith('```'):
+                    continue
+                mh = plan_hdr_rx.match(s)
+                if mh:
                     in_plan = True
+                    tail = mh.group(1).strip()
+                    if tail:
+                        scan_lines.append(tail)
                     continue
                 if in_plan:
-                    if s.startswith('```'):
-                        if scan_lines:
-                            in_plan = False
+                    if stop_hdr_rx.match(s):
+                        in_plan = False
                         continue
-                    if s:
-                        scan_lines.append(s)
+                    scan_lines.append(s)
+                elif step_rx.match(s):
+                    scan_lines.append(s)
         else:
-            scan_lines = [ln.strip() for ln in lines if ln.strip()]
+            scan_lines = [ln.strip() for ln in lines if ln.strip() and not ln.strip().startswith('```')]
+
+        logical_lines: list[str] = []
+        for s in scan_lines:
+            clean_s = re.sub(r'```+\s*$', '', s).strip()
+            if not clean_s:
+                continue
+            if step_rx.match(clean_s):
+                logical_lines.append(clean_s)
+            elif logical_lines and (
+                clean_s.startswith('|')
+                or re.match(r'^(?:[*`]*)(?:METHODS?|FILES?)\s*:', clean_s, re.IGNORECASE)
+                or has_plan_hdr
+            ):
+                sep = " " if clean_s.startswith('|') else (" | " if re.match(r'^(?:[*`]*)(?:METHODS?|FILES?)\s*:', clean_s, re.IGNORECASE) else " ")
+                logical_lines[-1] = logical_lines[-1].rstrip() + sep + clean_s
 
         steps = []
-        step_rx = re.compile(r'^(?:[-*•]\s*)?(?:(?:STEP|ШАГ)\s*\d+\s*[:.)\-–—]\s*|\d+\s*[.)]\s+)(.+)$', re.IGNORECASE)
-        for s in scan_lines:
-            if s.startswith('```'):
-                continue
+        for s in logical_lines:
             m = step_rx.match(s)
             if not m:
                 continue
-            body = m.group(1).strip()
+            raw_num = (m.group(1) or m.group(2) or "").strip()
+            body = m.group(3).strip()
             if not body:
                 continue
 
             parts = [p.strip() for p in body.split('|')]
             title = parts[0].strip(' `*')
+            m_bracket = re.match(r'^\[(\d+(?:\.\d+)*)\]\s*(.*)$', title)
+            if m_bracket:
+                if not raw_num or "." in m_bracket.group(1):
+                    raw_num = m_bracket.group(1)
+                title = m_bracket.group(2).strip()
             methods, files = [], []
             for seg in parts[1:]:
-                if re.match(r'^METHODS?\s*:', seg, re.IGNORECASE):
-                    val = re.sub(r'^METHODS?\s*:', '', seg, flags=re.IGNORECASE).strip()
-                    methods.extend([x.strip(' `') for x in re.split(r'[,;]+', val) if x.strip(' `') and x.strip(' `').lower() not in ('нет', 'none', '-')])
-                elif re.match(r'^FILES?\s*:', seg, re.IGNORECASE):
-                    val = re.sub(r'^FILES?\s*:', '', seg, flags=re.IGNORECASE).strip()
-                    files.extend([x.strip(' `') for x in re.split(r'[,;]+', val) if x.strip(' `') and x.strip(' `').lower() not in ('нет', 'none', '-')])
+                clean_seg = seg.strip(' `*')
+                if re.match(r'^METHODS?\s*:', clean_seg, re.IGNORECASE):
+                    val = re.sub(r'^METHODS?\s*:', '', clean_seg, flags=re.IGNORECASE).strip()
+                    for x in re.split(r'[,;]+', val):
+                        cx = x.strip(' `*')
+                        if cx and cx.lower() not in ('нет', 'none', '-'):
+                            methods.append(cx)
+                elif re.match(r'^FILES?\s*:', clean_seg, re.IGNORECASE):
+                    val = re.sub(r'^FILES?\s*:', '', clean_seg, flags=re.IGNORECASE).strip()
+                    for x in re.split(r'[,;]+', val):
+                        cx = x.strip(' `*')
+                        if cx and cx.lower() not in ('нет', 'none', '-'):
+                            files.append(cx)
 
             if title:
                 steps.append({
                     "id": f"st_{len(steps) + 1}_{int(time.time() * 1000)}",
+                    "num": raw_num or str(len(steps) + 1),
                     "title": title,
                     "methods": methods,
                     "files": files,
@@ -2198,18 +3208,31 @@ class AIBridgeApp(tk.Tk):
         if not parsed:
             messagebox.showwarning("Шаги не найдены", "В буфере обмена не обнаружен список шагов (формат STEP 1: ... или 1. ...).")
             return
-        self.stop_autopilot(silent=True)
-        self._set_active_steps(parsed)
-        self.log_write(f"\n📋 [АВТО-ШАГИ] Загружено из буфера: {len(parsed)} шаг(ов).\n", "log_ok")
-        self.status_var.set(f"📋 Загружено авто-шагов: {len(parsed)} шт. — нажмите «▶ Старт»!")
+        cur_steps = self._get_active_steps()
+        running_id = None
+        if self._autopilot_running and self._autopilot_step_idx is not None and 0 <= self._autopilot_step_idx < len(cur_steps):
+            running_id = cur_steps[self._autopilot_step_idx].get("id")
+        merged, added = self._merge_steps_without_deleting(cur_steps, parsed)
+        if not added:
+            self.status_var.set("ℹ️ Все шаги из буфера уже есть в списке.")
+            return
+        self._set_active_steps(merged)
+        if running_id is not None:
+            new_run_idx = next((i_s for i_s, s_it in enumerate(merged) if s_it.get("id") == running_id), None)
+            if new_run_idx is not None:
+                self._autopilot_step_idx = new_run_idx
+        self.log_write(f"\n📋 [АВТО-ШАГИ] Добавлено из буфера (старые сохранены): +{len(added)} шаг(ов), всего {len(merged)}.\n", "log_ok")
+        for st in added:
+            self.log_write(f"   {st.get('num', '')}. {st.get('title', '')}\n", "log_info")
+        self.status_var.set(f"📋 Добавлено авто-шагов: {len(added)} шт. (всего: {len(merged)}) — нажмите «▶ Старт»!")
 
     def copy_plan_prompt(self):
         if not self.files_cache:
             self.reload_project()
 
-        sz = max(8, min(18, int(self.ui_font_size_var.get()))) if hasattr(self, "ui_font_size_var") else 11
-        ui_sz = max(8, sz - 1)
-        small_sz = max(8, sz - 2)
+        sz = max(10, min(20, int(self.ui_font_size_var.get()))) if hasattr(self, "ui_font_size_var") else 11
+        ui_sz = max(10, sz - 1)
+        small_sz = max(9, sz - 1)
 
         win = tk.Toplevel(self)
         win.title("📝 Разбить задачу на авто-шаги")
@@ -2225,6 +3248,22 @@ class AIBridgeApp(tk.Tk):
             bg="#252526", fg="#4ec9b0", font=("Segoe UI", ui_sz, "bold"),
             anchor="w", padx=12, pady=8,
         ).pack(side=tk.TOP, fill=tk.X)
+
+        cur_chat_tok = int(getattr(self, "_browser_current_tokens", -1))
+        if cur_chat_tok >= 700_000:
+            warn_bar = tk.Frame(win, bg="#5c1f1f", padx=12, pady=6)
+            warn_bar.pack(side=tk.TOP, fill=tk.X)
+            tk.Label(
+                warn_bar,
+                text=f"⚠️ В текущем диалоге AI Studio уже ~{self._format_tok(cur_chat_tok)} ток. (> 700 000)! Скоро кончатся токены — не начинайте большую задачу.",
+                bg="#5c1f1f", fg="#ffd6d2", font=("Segoe UI", small_sz, "bold"), anchor="w",
+            ).pack(side=tk.LEFT, fill=tk.X, expand=True)
+            tk.Button(
+                warn_bar, text="🆕 Новый диалог", bg="#1f6f54", fg="white",
+                activebackground="#29916e", relief=tk.FLAT,
+                font=("Segoe UI", small_sz, "bold"), padx=8, pady=2, cursor="hand2",
+                command=self.start_new_ai_dialog,
+            ).pack(side=tk.RIGHT, padx=(8, 0))
 
         PLAN_HEADER = (
             "Вот полная архитектурная структура проекта (файлы, классы, поля, свойства и сигнатуры методов):\n\n"
@@ -2369,11 +3408,12 @@ class AIBridgeApp(tk.Tk):
             text="🗺️ ОБОЗРЕВАТЕЛЬ КОНТЕКСТА (галочки — что включить в карту проекта)",
             bg="#252526", fg="#dcdcdc", font=("Segoe UI", small_sz, "bold"), anchor="w",
         ).pack(side=tk.LEFT)
-        tk.Label(
+        exp_hint_lbl = tk.Label(
             exp_hdr,
-            text="клик / Пробел — галочка, ▸ — раскрыть",
+            text="",
             bg="#252526", fg="#8b949e", font=("Segoe UI", small_sz), anchor="e",
-        ).pack(side=tk.RIGHT)
+        )
+        exp_hint_lbl.pack(side=tk.RIGHT)
 
         exp_bar = tk.Frame(exp_pane, bg="#22242a", padx=6, pady=4)
         exp_bar.pack(side=tk.TOP, fill=tk.X)
@@ -2381,12 +3421,40 @@ class AIBridgeApp(tk.Tk):
 
         btn_chk_all = tk.Button(exp_bar, text="☑ Выбрать все", bg="#238636", fg="white", activebackground="#2ea043", **e_bs)
         btn_chk_all.pack(side=tk.LEFT, padx=(0, 4))
-        btn_unchk_all = tk.Button(exp_bar, text="☐ Снять все", bg="#6e3630", fg="white", activebackground="#8a443c", **e_bs)
+        btn_unchk_all = tk.Button(exp_bar, text="⬜ Снять все", bg="#6e3630", fg="white", activebackground="#8a443c", **e_bs)
         btn_unchk_all.pack(side=tk.LEFT, padx=(0, 6))
         btn_exp = tk.Button(exp_bar, text="📂 Раскрыть", bg="#30343e", fg="#e6edf3", activebackground="#3e4350", **e_bs)
         btn_exp.pack(side=tk.LEFT, padx=(0, 4))
         btn_col = tk.Button(exp_bar, text="📁 Свернуть", bg="#30343e", fg="#e6edf3", activebackground="#3e4350", **e_bs)
         btn_col.pack(side=tk.LEFT, padx=(0, 8))
+
+        only_heavy_var = self.plan_only_heavy_var
+        heavy_thresh_var = self.plan_heavy_thresh_var
+        exp_bar2 = tk.Frame(exp_pane, bg="#1d2026", padx=6, pady=3)
+        exp_bar2.pack(side=tk.TOP, fill=tk.X)
+        only_heavy_cb = tk.Checkbutton(
+            exp_bar2,
+            text="🔥 Только большие файлы",
+            variable=only_heavy_var,
+            bg="#1d2026", fg="#ffb86c", selectcolor="#16181d",
+            activebackground="#1d2026", activeforeground="#ffffff",
+            font=("Segoe UI", small_sz, "bold"), cursor="hand2",
+        )
+        only_heavy_cb.pack(side=tk.LEFT)
+        tk.Label(exp_bar2, text="от", bg="#1d2026", fg="#9cdcfe", font=("Segoe UI", small_sz)).pack(side=tk.LEFT, padx=(8, 4))
+        thresh_cb = ttk.Combobox(
+            exp_bar2,
+            textvariable=heavy_thresh_var,
+            values=("300", "600", "1000", "1500", "2500", "5000"),
+            width=6,
+            font=("Consolas", small_sz),
+        )
+        thresh_cb.pack(side=tk.LEFT)
+        tk.Label(
+            exp_bar2,
+            text="ток. (сортировка: от большего к меньшему)",
+            bg="#1d2026", fg="#8b949e", font=("Segoe UI", small_sz),
+        ).pack(side=tk.LEFT, padx=(6, 0))
 
         filter_var = tk.StringVar()
         tk.Button(
@@ -2401,15 +3469,63 @@ class AIBridgeApp(tk.Tk):
         flt_ent.pack(side=tk.RIGHT, ipady=2, padx=(4, 2))
         tk.Label(exp_bar, text="🔍", bg="#22242a", fg="#8b949e", font=("Segoe UI", small_sz)).pack(side=tk.RIGHT)
 
+        st = getattr(self, "_ttk_style", None) or ttk.Style(win)
+        st.configure(
+            "Plan.Treeview",
+            background="#1f1f22",
+            foreground="#dcdcdc",
+            fieldbackground="#1f1f22",
+            rowheight=max(24, int(ui_sz * 2.5)),
+            borderwidth=0,
+            font=("Segoe UI", ui_sz),
+        )
+        st.map(
+            "Plan.Treeview",
+            background=[("selected", "#264f78")],
+            foreground=[("selected", "#ffffff")],
+        )
+        st.configure(
+            "Plan.Treeview.Heading",
+            background="#252526",
+            foreground="#9cdcfe",
+            relief="flat",
+            borderwidth=1,
+            font=("Segoe UI", small_sz, "bold"),
+            padding=(6, 4),
+        )
+        st.map(
+            "Plan.Treeview.Heading",
+            background=[("active", "#2f333d")],
+            foreground=[("active", "#ffffff")],
+        )
+
         tree_wrap = tk.Frame(exp_pane, bg="#1f1f22")
         tree_wrap.pack(fill=tk.BOTH, expand=True)
         p_scroll = ttk.Scrollbar(tree_wrap)
         p_scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        plan_tree = ttk.Treeview(tree_wrap, yscrollcommand=p_scroll.set, show="tree")
+        plan_tree = ttk.Treeview(
+            tree_wrap,
+            columns=("path", "files", "tokens"),
+            yscrollcommand=p_scroll.set,
+            show="tree headings",
+            style="Plan.Treeview",
+        )
+        plan_tree.heading("#0", text="Папка / Файл", anchor="w")
+        plan_tree.heading("path", text="Папка", anchor="w")
+        plan_tree.heading("files", text="Файлов", anchor="e")
+        plan_tree.heading("tokens", text="Токенов", anchor="e")
+        plan_tree.column("#0", width=390, minwidth=200, stretch=True, anchor="w")
+        plan_tree.column("path", width=230, minwidth=120, stretch=True, anchor="w")
+        plan_tree.column("files", width=95, minwidth=70, stretch=False, anchor="e")
+        plan_tree.column("tokens", width=110, minwidth=80, stretch=False, anchor="e")
         plan_tree.pack(fill=tk.BOTH, expand=True)
         p_scroll.config(command=plan_tree.yview)
 
+        plan_tree.tag_configure("node_dir_heavy", foreground="#ff6b6b", font=("Segoe UI", ui_sz, "bold"))
+        plan_tree.tag_configure("node_dir_med", foreground="#ffb86c", font=("Segoe UI", ui_sz, "bold"))
         plan_tree.tag_configure("node_dir_on", foreground="#dcb67a", font=("Segoe UI", ui_sz, "bold"))
+        plan_tree.tag_configure("node_file_heavy", foreground="#ff6b6b", font=("Segoe UI", ui_sz, "bold"))
+        plan_tree.tag_configure("node_file_med", foreground="#ffb86c", font=("Segoe UI", ui_sz))
         plan_tree.tag_configure("node_cs_on", foreground="#86c691", font=("Segoe UI", ui_sz))
         plan_tree.tag_configure("node_on", foreground="#dcdcdc", font=("Segoe UI", ui_sz))
         plan_tree.tag_configure("node_part", foreground="#ffd166", font=("Segoe UI", ui_sz, "bold"))
@@ -2421,6 +3537,7 @@ class AIBridgeApp(tk.Tk):
             expanded_dirs.add(f"dir:{root_sub_keys[0]}")
 
         existing_dir_iids: list[str] = []
+        visible_file_iids: list[str] = []
         tok_after_id = [None]
         flt_after_id = [None]
 
@@ -2435,6 +3552,10 @@ class AIBridgeApp(tk.Tk):
             else:
                 self._project_plan_excluded.pop(proj_key, None)
             self._save_config()
+
+        def get_heavy_threshold() -> int:
+            raw = re.sub(r'\D', '', heavy_thresh_var.get() or "")
+            return max(1, int(raw)) if raw else 600
 
         def update_total_tokens():
             if not win.winfo_exists():
@@ -2460,6 +3581,19 @@ class AIBridgeApp(tk.Tk):
             tok_detail_lbl.config(
                 text=f"Файлов: {sel_cnt} / {len(file_list)}  |  Карта: ~{self._format_tok(map_tok)} + Промпт: ~{self._format_tok(base_tokens + task_tok)}"
             )
+            if only_heavy_var.get():
+                vis_rps = [iid[5:] for iid in visible_file_iids if iid.startswith("file:")]
+                vis_sel_cnt = sum(1 for rp in vis_rps if rp in checked_files)
+                vis_sel_tok = sum(file_tokens[rp] for rp in vis_rps if rp in checked_files)
+                exp_hint_lbl.config(
+                    text=f"Больших: {vis_sel_cnt}/{len(vis_rps)} ф. (~{self._format_tok(vis_sel_tok)} ток.) | Всего в карте: ~{self._format_tok(map_tok)} ток.",
+                    fg="#ffd166",
+                )
+            else:
+                exp_hint_lbl.config(
+                    text=f"Всего в карте: ~{self._format_tok(map_tok)} ток. | клик / Пробел — галочка",
+                    fg="#8b949e",
+                )
 
         def schedule_token_update(*_):
             if tok_after_id[0] is not None:
@@ -2469,40 +3603,59 @@ class AIBridgeApp(tk.Tk):
                     pass
             tok_after_id[0] = win.after(120, update_total_tokens)
 
-        def dir_display_info(dp: str) -> tuple[str, object, str]:
+        def dir_display_info(dp: str) -> tuple[str, object, tuple[str, str, str], str]:
             desc = dir_files.get(dp, [])
             tot_cnt = len(desc)
             sel_cnt = sum(1 for f in desc if f in checked_files)
-            tot_tok = dir_total_tokens.get(dp, 0)
             sel_tok = sum(file_tokens[f] for f in desc if f in checked_files)
             base_lbl = f"🌐 {proj_name}" if dp == "" else f"📁 {dp.rsplit('/', 1)[-1]}"
+            tok_col = self._format_tok(sel_tok)
             if tot_cnt > 0 and sel_cnt == tot_cnt:
-                return f"{base_lbl}   [~{self._format_tok(tot_tok)} ток., {tot_cnt} ф.]", cb_imgs["checked"], "node_dir_on"
+                if sel_tok >= 35_000:
+                    tag = "node_dir_heavy"
+                elif sel_tok >= 8_000:
+                    tag = "node_dir_med"
+                else:
+                    tag = "node_dir_on"
+                return base_lbl, cb_imgs["checked"], ("", f"{tot_cnt}", tok_col), tag
             if sel_cnt == 0:
-                return f"{base_lbl}   [0 / ~{self._format_tok(tot_tok)} ток., {tot_cnt} ф.]", cb_imgs["unchecked"], "node_off"
-            return f"{base_lbl}   [~{self._format_tok(sel_tok)} / ~{self._format_tok(tot_tok)} ток., {sel_cnt}/{tot_cnt} ф.]", cb_imgs["partial"], "node_part"
+                return base_lbl, cb_imgs["unchecked"], ("", f"0 / {tot_cnt}", "0"), "node_off"
+            if sel_tok >= 35_000:
+                tag = "node_dir_heavy"
+            elif sel_tok >= 8_000:
+                tag = "node_dir_med"
+            else:
+                tag = "node_part"
+            return base_lbl, cb_imgs["partial"], ("", f"{sel_cnt} / {tot_cnt}", tok_col), tag
 
-        def file_display_info(rp: str) -> tuple[str, object, str]:
+        def file_display_info(rp: str) -> tuple[str, object, tuple[str, str, str], str]:
             fname = rp.rsplit("/", 1)[-1]
             ext = os.path.splitext(fname)[1].lower()
             pref = "C#" if ext == ".cs" else ("PY" if ext == ".py" else ("<>" if ext in (".cshtml", ".html", ".razor") else "📄"))
-            ftok_s = self._format_tok(file_tokens.get(rp, 0))
-            txt = f"{pref}  {fname}   [~{ftok_s} ток.]"
+            ftok = file_tokens.get(rp, 0)
+            rel_dir = rp.rsplit("/", 1)[0] if "/" in rp else "(корень)"
+            txt = f"{pref}  {fname}"
             if rp in checked_files:
-                return txt, cb_imgs["checked"], ("node_cs_on" if ext == ".cs" else "node_on")
-            return txt, cb_imgs["unchecked"], "node_off"
+                if ftok >= 1_500:
+                    tag = "node_file_heavy"
+                elif ftok >= 600:
+                    tag = "node_file_med"
+                else:
+                    tag = "node_cs_on" if ext == ".cs" else "node_on"
+                return txt, cb_imgs["checked"], (rel_dir, "", self._format_tok(ftok)), tag
+            return txt, cb_imgs["unchecked"], (rel_dir, "", "0"), "node_off"
 
         def update_dir_node(dp: str):
             iid = f"dir:{dp}"
             if plan_tree.exists(iid):
-                txt, img, tag = dir_display_info(dp)
-                plan_tree.item(iid, text=txt, image=img, tags=(tag,))
+                txt, img, vals, tag = dir_display_info(dp)
+                plan_tree.item(iid, text=txt, image=img, values=vals, tags=(tag,))
 
         def update_file_node(rp: str):
             iid = f"file:{rp}"
             if plan_tree.exists(iid):
-                txt, img, tag = file_display_info(rp)
-                plan_tree.item(iid, text=txt, image=img, tags=(tag,))
+                txt, img, vals, tag = file_display_info(rp)
+                plan_tree.item(iid, text=txt, image=img, values=vals, tags=(tag,))
 
         def set_file_checked(rp: str, state: bool):
             if state:
@@ -2572,16 +3725,14 @@ class AIBridgeApp(tk.Tk):
                     update_file_node(f)
                 if dp:
                     update_ancestors(dp)
+            save_exclusions()
             update_total_tokens()
 
         def populate_plan_tree():
             q = filter_var.get().strip().casefold()
-            if q:
-                btn_chk_all.config(text="☑ Отм. найденные")
-                btn_unchk_all.config(text="☐ Снять найденные")
-            else:
-                btn_chk_all.config(text="☑ Выбрать все")
-                btn_unchk_all.config(text="☐ Снять все")
+            only_heavy = only_heavy_var.get()
+
+            if not q and any(plan_tree.exists(iid) for iid in existing_dir_iids):
                 for iid in existing_dir_iids:
                     if plan_tree.exists(iid):
                         if plan_tree.item(iid, "open"):
@@ -2591,9 +3742,53 @@ class AIBridgeApp(tk.Tk):
 
             plan_tree.delete(*plan_tree.get_children())
             existing_dir_iids.clear()
+            visible_file_iids.clear()
             if not file_list:
                 update_total_tokens()
                 return
+
+            if only_heavy:
+                plan_tree.configure(displaycolumns=("path", "tokens"))
+                plan_tree.heading("#0", text="Файл", anchor="w")
+                btn_exp.config(state=tk.DISABLED)
+                btn_col.config(state=tk.DISABLED)
+                btn_chk_all.config(text="☑ Отм. показанные")
+                btn_unchk_all.config(text="⬜ Снять показанные")
+
+                min_tok = get_heavy_threshold()
+                heavy_files = [
+                    rp for rp in file_list
+                    if file_tokens[rp] >= min_tok and (not q or q in rp.casefold())
+                ]
+                heavy_files.sort(key=lambda rp: (-file_tokens[rp], rp.casefold()))
+
+                for rp in heavy_files:
+                    f_iid = f"file:{rp}"
+                    txt, img, vals, tag = file_display_info(rp)
+                    plan_tree.insert("", tk.END, iid=f_iid, text=txt, image=img, values=vals, tags=(tag,))
+                    visible_file_iids.append(f_iid)
+
+                if not heavy_files:
+                    msg = (
+                        f"ℹ️ Нет файлов >= {self._format_tok(min_tok)} ток. по фильтру «{q}»"
+                        if q else
+                        f"ℹ️ Нет файлов >= {self._format_tok(min_tok)} ток. — уменьшите порог или снимите галочку"
+                    )
+                    plan_tree.insert("", tk.END, iid="info:empty", text=msg, values=("", "", ""), tags=("node_off",))
+
+                update_total_tokens()
+                return
+
+            plan_tree.configure(displaycolumns=("files", "tokens"))
+            plan_tree.heading("#0", text="Папка / Файл", anchor="w")
+            btn_exp.config(state=tk.NORMAL)
+            btn_col.config(state=tk.NORMAL)
+            if q:
+                btn_chk_all.config(text="☑ Отм. найденные")
+                btn_unchk_all.config(text="⬜ Снять найденные")
+            else:
+                btn_chk_all.config(text="☑ Выбрать все")
+                btn_unchk_all.config(text="⬜ Снять все")
 
             allowed_files = {rp for rp in file_list if q in rp.casefold()} if q else None
 
@@ -2603,27 +3798,35 @@ class AIBridgeApp(tk.Tk):
                 return any(f in allowed_files for f in dir_files.get(dp, ()))
 
             def insert_branch(parent_iid: str, node_dict: dict, dp: str):
-                subfolders = sorted([k for k in node_dict.keys() if k != "__files__"], key=str.casefold)
+                subfolders = sorted(
+                    [k for k in node_dict.keys() if k != "__files__"],
+                    key=lambda fname: (-dir_total_tokens.get(f"{dp}/{fname}" if dp else fname, 0), fname.casefold()),
+                )
                 for fname in subfolders:
                     sub_dp = f"{dp}/{fname}" if dp else fname
                     if not has_visible_desc(sub_dp):
                         continue
                     sub_iid = f"dir:{sub_dp}"
-                    txt, img, tag = dir_display_info(sub_dp)
+                    txt, img, vals, tag = dir_display_info(sub_dp)
                     is_open = True if q else (sub_iid in expanded_dirs)
-                    plan_tree.insert(parent_iid, tk.END, iid=sub_iid, text=txt, image=img, open=is_open, tags=(tag,))
+                    plan_tree.insert(parent_iid, tk.END, iid=sub_iid, text=txt, image=img, values=vals, open=is_open, tags=(tag,))
                     existing_dir_iids.append(sub_iid)
                     insert_branch(sub_iid, node_dict[fname], sub_dp)
 
-                for _, rp in sorted(node_dict["__files__"], key=lambda x: x[0].casefold()):
+                sorted_files = sorted(
+                    node_dict["__files__"],
+                    key=lambda item: (-file_tokens.get(item[1], 0), item[0].casefold()),
+                )
+                for _, rp in sorted_files:
                     if allowed_files is not None and rp not in allowed_files:
                         continue
                     f_iid = f"file:{rp}"
-                    txt, img, tag = file_display_info(rp)
-                    plan_tree.insert(parent_iid, tk.END, iid=f_iid, text=txt, image=img, tags=(tag,))
+                    txt, img, vals, tag = file_display_info(rp)
+                    plan_tree.insert(parent_iid, tk.END, iid=f_iid, text=txt, image=img, values=vals, tags=(tag,))
+                    visible_file_iids.append(f_iid)
 
-            r_txt, r_img, r_tag = dir_display_info("")
-            plan_tree.insert("", tk.END, iid="dir:", text=r_txt, image=r_img, open=True, tags=(r_tag,))
+            r_txt, r_img, r_vals, r_tag = dir_display_info("")
+            plan_tree.insert("", tk.END, iid="dir:", text=r_txt, image=r_img, values=r_vals, open=True, tags=(r_tag,))
             existing_dir_iids.append("dir:")
             insert_branch("dir:", dir_tree, "")
             update_total_tokens()
@@ -2637,22 +3840,27 @@ class AIBridgeApp(tk.Tk):
             flt_after_id[0] = win.after(140, lambda: win.winfo_exists() and populate_plan_tree())
 
         filter_var.trace_add("write", schedule_filter_refresh)
+        only_heavy_cb.config(command=populate_plan_tree)
+        thresh_cb.bind("<<ComboboxSelected>>", lambda e: (self._save_config(), populate_plan_tree()))
+        thresh_cb.bind("<Return>", lambda e: (self._save_config(), populate_plan_tree()))
+        thresh_cb.bind("<KeyRelease>", schedule_filter_refresh)
 
         def check_or_uncheck_all(state: bool):
             q = filter_var.get().strip().casefold()
-            if not q:
+            if not only_heavy_var.get() and not q:
                 set_dir_checked("", state)
                 refresh_dir_and_desc_nodes("")
                 for f in file_list:
                     update_file_node(f)
             else:
-                vis = [rp for rp in file_list if q in rp.casefold()]
-                for rp in vis:
+                for f_iid in visible_file_iids:
+                    rp = f_iid[5:]
                     set_file_checked(rp, state)
                     update_file_node(rp)
                 for iid in existing_dir_iids:
                     if iid.startswith("dir:"):
                         update_dir_node(iid[4:])
+            save_exclusions()
             update_total_tokens()
 
         def expand_or_collapse_all(open_state: bool):
@@ -2666,8 +3874,10 @@ class AIBridgeApp(tk.Tk):
                         expanded_dirs.discard(iid)
 
         def on_tree_click(event):
+            if plan_tree.identify_region(event.x, event.y) in ("heading", "separator"):
+                return
             iid = plan_tree.identify_row(event.y)
-            if not iid:
+            if not iid or iid.startswith("info:"):
                 return
             elem = plan_tree.identify_element(event.x, event.y)
             if elem and "indicator" in elem.lower():
@@ -2679,7 +3889,8 @@ class AIBridgeApp(tk.Tk):
             sel = plan_tree.selection()
             if sel:
                 for iid in sel:
-                    toggle_iid(iid)
+                    if not iid.startswith("info:"):
+                        toggle_iid(iid)
             return "break"
 
         btn_chk_all.config(command=lambda: check_or_uncheck_all(True))
@@ -2776,6 +3987,7 @@ class AIBridgeApp(tk.Tk):
                 prev_y = None
 
         done_cnt = sum(1 for s in steps if s.get("status") == "done")
+        pend_cnt = sum(1 for s in steps if s.get("status", "pending") == "pending")
         err_cnt = sum(1 for s in steps if s.get("status") == "error")
         run_idx = next((i for i, s in enumerate(steps) if s.get("status") == "running"), None)
         err_idx = next((i for i, s in enumerate(steps) if s.get("status") == "error"), None)
@@ -2793,16 +4005,16 @@ class AIBridgeApp(tk.Tk):
                 focus_idx = 0
 
         if run_idx is not None:
-            state_lbl = f"🟡 Выполняется шаг #{run_idx + 1}"
+            state_lbl = f"🟡 Выполняется шаг {self._get_step_num(run_idx, steps[run_idx])}"
         elif err_idx is not None:
-            state_lbl = f"🔴 Остановлен на шаге #{err_idx + 1}"
+            state_lbl = f"🔴 Остановлен на шаге {self._get_step_num(err_idx, steps[err_idx])}"
         elif steps and done_cnt == len(steps):
             state_lbl = "🟢 Все шаги выполнены!"
         else:
             state_lbl = "⏸ Ожидание запуска"
 
         self.view_mode_lbl.config(
-            text=f"🤖 Авто-шаги ({done_cnt}/{len(steps)}) • ⏱ {steps_t_str} — {state_lbl}"
+            text=f"🤖 Авто-шаги (🟢{done_cnt} | ⬜{pend_cnt}/{len(steps)}) • ⏱ {steps_t_str} — {state_lbl}"
         )
 
         self.editor.config(wrap=tk.WORD)
@@ -2810,7 +4022,7 @@ class AIBridgeApp(tk.Tk):
         err_part = f" | 🔴 ошибок: {err_cnt}" if err_cnt else ""
         self.editor.insert(
             tk.END,
-            f"=== 🤖 АВТО-ШАГИ ({done_cnt}/{len(steps)} выполнено{err_part}) • ⏱ Шаги: {steps_t_str} | Проект: {proj_t_str} — {state_lbl} ===\n\n",
+            f"=== 🤖 АВТО-ШАГИ (🟢 выполнено: {done_cnt} | ⬜ ожидает: {pend_cnt}{err_part} из {len(steps)}) • ⏱ Шаги: {steps_t_str} | Проект: {proj_t_str} — {state_lbl} ===\n\n",
             "header",
         )
 
@@ -2829,22 +4041,27 @@ class AIBridgeApp(tk.Tk):
         for i, st in enumerate(steps):
             st_code = st.get("status", "pending")
             badge_txt, hdr_tag, body_tag = status_meta.get(st_code, status_meta["pending"])
+            num_s = self._get_step_num(i, st)
+            depth = self._step_depth(num_s)
+            ind = "   " * depth
+            clean_title = self._strip_step_num_prefix(st.get("title", ""))
             el_s = self._get_step_elapsed_sec(st)
             t_badge = f"   •   ⏱ {self._format_duration(el_s)}" if (el_s > 0 or st_code in ("running", "done", "error")) else ""
             step_start_lines[i] = int(self.editor.index("end-1c").split(".")[0])
 
-            self.editor.insert(tk.END, f"  ШАГ {i + 1} из {len(steps)}   —   {badge_txt}{t_badge}  \n", hdr_tag)
+            sub_mark = "↳ " if depth > 0 else ""
+            self.editor.insert(tk.END, f"{ind}  {sub_mark}ШАГ {num_s}  ({i + 1} из {len(steps)})   —   {badge_txt}{t_badge}  \n", hdr_tag)
 
-            self.editor.insert(tk.END, "  📝 Описание: ", "step_ed_lbl_task")
-            self.editor.insert(tk.END, f"{st.get('title', '')}\n", body_tag)
+            self.editor.insert(tk.END, f"{ind}  📝 Описание: ", "step_ed_lbl_task")
+            self.editor.insert(tk.END, f"{clean_title}\n", body_tag)
 
             if st_code == "running" and self._autopilot_phase_note:
-                self.editor.insert(tk.END, f"  ⚡ Сейчас: {self._autopilot_phase_note}\n", "step_ed_phase")
+                self.editor.insert(tk.END, f"{ind}  ⚡ Сейчас: {self._autopilot_phase_note}\n", "step_ed_phase")
 
             m_list = st.get("methods") or []
             f_list = st.get("files") or []
             if m_list:
-                self.editor.insert(tk.END, "  🔧 Методы / классы: ", "step_ed_lbl_meth")
+                self.editor.insert(tk.END, f"{ind}  🔧 Методы / классы: ", "step_ed_lbl_meth")
                 for m_idx, raw_m in enumerate(m_list):
                     if m_idx > 0:
                         self.editor.insert(tk.END, ", ", "step_ed_sep")
@@ -2865,7 +4082,7 @@ class AIBridgeApp(tk.Tk):
                 self.editor.insert(tk.END, "\n")
 
             if f_list:
-                self.editor.insert(tk.END, "  📄 Файлы: ", "step_ed_lbl_file")
+                self.editor.insert(tk.END, f"{ind}  📄 Файлы: ", "step_ed_lbl_file")
                 for f_idx, raw_f in enumerate(f_list):
                     if f_idx > 0:
                         self.editor.insert(tk.END, ", ", "step_ed_sep")
@@ -2873,14 +4090,14 @@ class AIBridgeApp(tk.Tk):
                 self.editor.insert(tk.END, "\n")
 
             if not m_list and not f_list:
-                self.editor.insert(tk.END, "  🗺️ Контекст: ", "step_ed_lbl_file")
+                self.editor.insert(tk.END, f"{ind}  🗺️ Контекст: ", "step_ed_lbl_file")
                 self.editor.insert(tk.END, "карта проекта\n", "step_ed_meta")
 
             if st.get("error"):
-                self.editor.insert(tk.END, "  ❌ Ошибка: ", "step_ed_lbl_err")
+                self.editor.insert(tk.END, f"{ind}  ❌ Ошибка: ", "step_ed_lbl_err")
                 self.editor.insert(tk.END, f"{st['error']}\n", "step_ed_err_body")
 
-            self.editor.insert(tk.END, "  " + "─" * 56 + "\n\n", "step_ed_div")
+            self.editor.insert(tk.END, f"{ind}  " + "─" * max(20, 56 - depth * 3) + "\n\n", "step_ed_div")
 
         # Небольшой отступ снизу, чтобы даже на последних шагах автопрокрутка ставила сверху 1 зелёный + жёлтый
         if len(steps) > 1:
@@ -2935,7 +4152,7 @@ class AIBridgeApp(tk.Tk):
 
         win = tk.Toplevel(self)
         win.title("✏️ Редактировать шаг" if cur else "➕ Новый авто-шаг")
-        win.geometry("560x310")
+        win.geometry("560x365")
         win.configure(bg="#1e1e1e")
         win.transient(self)
         win.grab_set()
@@ -2943,11 +4160,16 @@ class AIBridgeApp(tk.Tk):
         body = tk.Frame(win, bg="#1e1e1e", padx=12, pady=10)
         body.pack(fill=tk.BOTH, expand=True)
 
+        tk.Label(body, text="Номер / позиция (напр. 1.1, 1.2, 1.1.3 — пусто = в конец):", bg="#1e1e1e", fg="#dcdcaa", font=("Segoe UI", 8, "bold"), anchor="w").pack(fill=tk.X)
+        old_num = self._get_step_num(idx, cur) if (cur is not None and idx is not None) else ""
+        num_var = tk.StringVar(value=old_num)
+        tk.Entry(body, textvariable=num_var, bg="#2d2d30", fg="#ffd166", insertbackground="white", relief=tk.FLAT, font=("Consolas", 10, "bold")).pack(fill=tk.X, ipady=4, pady=(2, 8))
+
         tk.Label(body, text="Описание задачи шага:", bg="#1e1e1e", fg="#dcdcdc", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill=tk.X)
         title_ent = tk.Text(body, height=4, bg="#2d2d30", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Consolas", 9), wrap=tk.WORD, padx=6, pady=6)
         title_ent.pack(fill=tk.X, pady=(3, 8))
         if cur:
-            title_ent.insert("1.0", cur.get("title", ""))
+            title_ent.insert("1.0", self._strip_step_num_prefix(cur.get("title", "")))
 
         tk.Label(body, text="Методы / классы через запятую (напр. main.py::AIBridgeApp._build_ui):", bg="#1e1e1e", fg="#9cdcfe", font=("Segoe UI", 8, "bold"), anchor="w").pack(fill=tk.X)
         meth_var = tk.StringVar(value=", ".join(cur.get("methods", [])) if cur else "")
@@ -2958,26 +4180,38 @@ class AIBridgeApp(tk.Tk):
         tk.Entry(body, textvariable=file_var, bg="#2d2d30", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Consolas", 9)).pack(fill=tk.X, ipady=4, pady=(2, 10))
 
         def save_step():
-            t = title_ent.get("1.0", tk.END).strip()
+            t = self._strip_step_num_prefix(title_ent.get("1.0", tk.END).strip())
             if not t:
                 messagebox.showwarning("Пусто", "Введите описание шага!", parent=win)
                 return
+            raw_num = num_var.get().strip()
+            if raw_num and not re.match(r'^\d+(?:\.\d+)*$', raw_num):
+                messagebox.showwarning("Неверный номер", "Укажите номер в формате 1, 1.1, 1.2 или 1.1.3 (либо оставьте поле пустым).", parent=win)
+                return
             m_list = [x.strip() for x in re.split(r'[,;]+', meth_var.get()) if x.strip()]
             f_list = [x.strip() for x in re.split(r'[,;]+', file_var.get()) if x.strip()]
-            if cur is not None:
+            updated_steps = steps
+            if cur is not None and idx is not None:
                 cur["title"] = t
                 cur["methods"] = m_list
                 cur["files"] = f_list
+                if raw_num and raw_num != old_num:
+                    others = [s for i_o, s in enumerate(steps) if i_o != idx]
+                    updated_steps = self._insert_step_into_hierarchy(others, cur, raw_num)
+                elif not cur.get("num"):
+                    cur["num"] = old_num
             else:
-                steps.append({
+                new_st = {
                     "id": f"st_{len(steps) + 1}_{int(time.time() * 1000)}",
+                    "num": raw_num,
                     "title": t,
                     "methods": m_list,
                     "files": f_list,
                     "status": "pending",
                     "error": "",
-                })
-            self._set_active_steps(steps)
+                }
+                updated_steps = self._insert_step_into_hierarchy(steps, new_st, raw_num)
+            self._set_active_steps(updated_steps)
             win.destroy()
 
         row = tk.Frame(body, bg="#1e1e1e")
@@ -3007,11 +4241,14 @@ class AIBridgeApp(tk.Tk):
             return
         ni = idx + delta
         if 0 <= ni < len(steps):
+            moved_id = steps[idx].get("id")
             steps[idx], steps[ni] = steps[ni], steps[idx]
+            steps = self._renumber_steps_after_move(steps)
             self._set_active_steps(steps)
             children = self.steps_tree.get_children()
-            if 0 <= ni < len(children):
-                self.steps_tree.selection_set(children[ni])
+            sel_i = next((i_s for i_s, s_it in enumerate(steps) if s_it.get("id") == moved_id), ni)
+            if 0 <= sel_i < len(children):
+                self.steps_tree.selection_set(children[sel_i])
 
     def _delete_step(self):
         idx = self._get_selected_step_index()
@@ -3467,6 +4704,7 @@ class AIBridgeApp(tk.Tk):
         self._autopilot_phase_note = ""
         self._autopilot_pending_commit = None
         self._autopilot_retry_count = 0
+        self._autopilot_verify_fix_attempts = 0
         self._autopilot_cancel_verify_timer()
         self._autopilot_cancel_retry_timer()
         self._stop_autopilot_timer_tick()
@@ -3495,6 +4733,38 @@ class AIBridgeApp(tk.Tk):
             self.log_write("\n⏹ [АВТОПИЛОТ] Выполнение шагов остановлено пользователем.\n", "log_reason")
             self.status_var.set("⏹ Автопилот остановлен.")
             self._render_autopilot_board_in_editor(focus_idx=stopped_idx)
+
+    def _format_missing_items_note(self, missing_items: list[str]) -> str:
+        clean_miss = list(dict.fromkeys(m.strip() for m in missing_items if m and m.strip()))
+        if not clean_miss:
+            return ""
+        files_keys = list(self.files_cache.keys())
+        proj_name = os.path.basename(self.active_project.rstrip('/\\')).casefold() if self.active_project else ""
+        lines = ["⚠️ Следующие запрошенные файлы/методы НЕ НАЙДЕНЫ в проекте:"]
+        for item in clean_miss:
+            hint_extra = ""
+            if "::" in item:
+                f_part = item.split("::", 1)[0].strip()
+                f_res = self._resolve_requested_file_in_keys(f_part, files_keys, proj_name, None, None, set())
+                if f_res:
+                    meths = []
+                    for st_it in self.struct_cache.get(f_res, []):
+                        if st_it.get("kind") == "class":
+                            for sub in st_it.get("children", []):
+                                meths.append(f"{st_it['raw_name']}.{sub['raw_name']}")
+                        elif st_it.get("raw_name"):
+                            meths.append(st_it["raw_name"])
+                    if meths:
+                        preview = ", ".join(meths[:20]) + (f" (+ещё {len(meths) - 20})" if len(meths) > 20 else "")
+                        hint_extra = f" (файл `{f_res}` существует; доступные методы: {preview})"
+                    else:
+                        hint_extra = f" (файл `{f_res}` существует — можно запросить его целиком через NEED_FILES)"
+            lines.append(f"  - {item}{hint_extra}")
+        lines.append(
+            "Если нужно увидеть существующий файл или метод — запроси его через NEED_FILES / NEED_METHODS с точным именем; "
+            "если файл отсутствует и его нужно создать — создай его с пустым блоком SEARCH."
+        )
+        return "\n".join(lines)
 
     def _autopilot_run_step(self, idx: int, is_retry: bool = False):
         if not self._autopilot_running:
@@ -3533,6 +4803,7 @@ class AIBridgeApp(tk.Tk):
         self._autopilot_step_idx = idx
         if not is_retry:
             self._autopilot_retry_count = 0
+            self._autopilot_verify_fix_attempts = 0
             self._autopilot_step_started_at = time.time()
         elif not getattr(self, "_autopilot_step_started_at", None):
             self._autopilot_step_started_at = time.time()
@@ -3543,67 +4814,89 @@ class AIBridgeApp(tk.Tk):
         self._render_autopilot_board_in_editor(focus_idx=idx, scroll_prev_green=True)
         self._start_autopilot_timer_tick()
 
+        step_num_str = self._get_step_num(idx, step)
+        step_clean_title = self._strip_step_num_prefix(step['title'])
         now_t = datetime.now().strftime("%H:%M:%S")
-        self.log_write(f"\n{'═' * 70}\n🕒 [{now_t}] 🟡 [АВТОПИЛОТ] ЗАПУСК ШАГА #{idx + 1}/{len(steps)}: {step['title']}\n", "log_head")
-        self.status_var.set(f"🟡 Автопилот — Шаг #{idx + 1}/{len(steps)}: {step['title'][:65]}")
+        self.log_write(f"\n{'═' * 70}\n🕒 [{now_t}] 🟡 [АВТОПИЛОТ] ЗАПУСК ШАГА {step_num_str} ({idx + 1}/{len(steps)}): {step_clean_title}\n", "log_head")
+        self.status_var.set(f"🟡 Автопилот — Шаг {step_num_str} ({idx + 1}/{len(steps)}): {step_clean_title[:65]}")
 
         self.reload_project()
 
-        # Собираем запрошенные для шага методы/классы и файлы; если чего-то нет — сразу ошибка (красный) и стоп!
+        # Собираем запрошенные для шага методы/классы и файлы; ненайденные не останавливают шаг, а передаются ИИ!
         code_parts = []
         missing_all = []
-
-        if step.get("methods"):
-            m_req = "NEED_METHODS:\n" + "\n".join(step["methods"])
-            found_m, miss_m = self._extract_and_resolve_requested_methods(
-                m_req, self.active_project, self.files_cache, self.struct_cache
-            )
-            if miss_m:
-                missing_all.extend(miss_m)
-            elif not found_m:
-                missing_all.extend(step["methods"])
-            else:
-                for it in found_m:
-                    rel_p = it["rel_path"]
-                    content = self.files_cache.get(rel_p, "")
-                    lines = content.split('\n')
-                    s_ln = max(1, min(int(it["start"]), len(lines)))
-                    e_ln = max(s_ln, min(int(it["end"]), len(lines)))
-                    real_s = s_ln
-                    while real_s > 1:
-                        prev = lines[real_s - 2].strip()
-                        if prev.startswith('@') or (prev.startswith('[') and prev.endswith(']')):
-                            real_s -= 1
-                        else:
-                            break
-                    snip = '\n'.join(lines[real_s - 1:e_ln]).rstrip('\n')
-                    lang = self._guess_code_lang(rel_p)
-                    k_ru = "класс" if it["kind"] == "class" else "метод"
-                    code_parts.append(f"FILE: {rel_p} ({k_ru} {it['label']}, стр. {real_s}-{e_ln})\n```{lang}\n{snip}\n```")
+        found_f_list: list[str] = []
+        found_m_list: list[dict] = []
 
         if step.get("files"):
             f_req = "NEED_FILES:\n" + "\n".join(step["files"])
             found_f, miss_f = self._extract_and_resolve_requested_files(
                 f_req, self.active_project, self.files_cache, self.struct_cache
             )
+            found_f_list = found_f
             if miss_f:
                 missing_all.extend(miss_f)
             elif not found_f:
                 missing_all.extend(step["files"])
-            else:
-                for rel_p in found_f:
-                    content = self.files_cache.get(rel_p)
-                    if content is None:
-                        missing_all.append(rel_p)
-                        continue
-                    lang = self._guess_code_lang(rel_p)
-                    code_parts.append(f"FILE: {rel_p}\n```{lang}\n{content.rstrip()}\n```")
 
+        if step.get("methods"):
+            m_req = "NEED_METHODS:\n" + "\n".join(step["methods"])
+            found_m, miss_m = self._extract_and_resolve_requested_methods(
+                m_req, self.active_project, self.files_cache, self.struct_cache
+            )
+            found_m_list = found_m
+            if miss_m:
+                missing_all.extend(miss_m)
+            elif not found_m:
+                missing_all.extend(step["methods"])
+
+        found_f_low = {rp.casefold() for rp in found_f_list}
+        for it in found_m_list:
+            rel_p = it["rel_path"]
+            if rel_p.casefold() in found_f_low:
+                continue
+            content = self.files_cache.get(rel_p, "")
+            lines = content.split('\n')
+            s_ln = max(1, min(int(it["start"]), len(lines)))
+            e_ln = max(s_ln, min(int(it["end"]), len(lines)))
+            real_s = s_ln
+            while real_s > 1:
+                prev = lines[real_s - 2].strip()
+                if prev.startswith('@') or (prev.startswith('[') and prev.endswith(']')):
+                    real_s -= 1
+                else:
+                    break
+            snip = '\n'.join(lines[real_s - 1:e_ln]).rstrip('\n')
+            lang = self._guess_code_lang(rel_p)
+            k_ru = "класс" if it["kind"] == "class" else "метод"
+            code_parts.append(f"FILE: {rel_p} ({k_ru} {it['label']}, стр. {real_s}-{e_ln})\n```{lang}\n{snip}\n```")
+
+        for rel_p in found_f_list:
+            content = self.files_cache.get(rel_p)
+            if content is None and self.active_project:
+                try:
+                    content = read_text_file_smart(os.path.join(self.active_project, rel_p))
+                except Exception:
+                    content = None
+            if content is None:
+                missing_all.append(rel_p)
+                continue
+            lang = self._guess_code_lang(rel_p)
+            code_parts.append(f"FILE: {rel_p}\n```{lang}\n{content.rstrip()}\n```")
+
+        missing_all = list(dict.fromkeys(missing_all))
+        miss_note = self._format_missing_items_note(missing_all)
         if missing_all:
-            self._autopilot_fail_step(f"Не найдены указанные в шаге классы/методы/файлы: {', '.join(missing_all)}")
-            return
+            self.log_write(
+                f"⚠️ [АВТОПИЛОТ] Не найдены в проекте (передаю предупреждение ИИ без остановки): {', '.join(missing_all)}\n",
+                "log_reason",
+            )
 
-        done_summary = [f"  - Шаг {i + 1} (выполнен): {s['title']}" for i, s in enumerate(steps[:idx]) if s.get("status") == "done"]
+        done_summary = [
+            f"  - Шаг {self._get_step_num(i, s)} (выполнен): {self._strip_step_num_prefix(s['title'])}"
+            for i, s in enumerate(steps[:idx])
+            if s.get("status") == "done"
+        ]
         plan_ctx = ""
         if done_summary:
             plan_ctx = "Уже выполненные шаги:\n" + "\n".join(done_summary) + "\n\n"
@@ -3621,14 +4914,15 @@ class AIBridgeApp(tk.Tk):
             context_block = "Актуальная архитектурная карта проекта:\n\n" + "\n\n".join(skeletons)
             excl_n = len(self.files_cache) - len(target_files)
             excl_note = f" (исключено фильтром: {excl_n})" if excl_n > 0 else ""
-            self.log_write(f"🗺️ [АВТОПИЛОТ] Методы не заданы — отправляю карту проекта ({len(target_files)} ф.{excl_note}) в AI Studio.\n", "log_info")
+            self.log_write(f"🗺️ [АВТОПИЛОТ] Отправляю карту проекта ({len(target_files)} ф.{excl_note}) в AI Studio.\n", "log_info")
 
+        miss_section = f"\n\n{miss_note}" if miss_note else ""
         sheet = self._get_active_cheatsheet()
         prompt_text = (
             f"{plan_ctx}"
-            f"{context_block}\n\n"
+            f"{context_block}{miss_section}\n\n"
             f"{sheet}"
-            f"Выполни ТОЛЬКО ШАГ {idx + 1} из {len(steps)}: {step['title']}"
+            f"Выполни ТОЛЬКО ШАГ {step_num_str} ({idx + 1} из {len(steps)}): {step_clean_title}"
         )
 
         self._autopilot_phase = "waiting_ai"
@@ -3652,61 +4946,87 @@ class AIBridgeApp(tk.Tk):
         parts = []
         missing_all = []
         collected_names = []
-
-        if has_nm or not has_nf:
-            found_m, miss_m = self._extract_and_resolve_requested_methods(
-                raw_text, self.active_project, self.files_cache, self.struct_cache
-            )
-            missing_all.extend(miss_m)
-            for it in found_m:
-                rel_p = it["rel_path"]
-                content = self.files_cache.get(rel_p, "")
-                lines = content.split('\n')
-                s_ln = max(1, min(int(it["start"]), len(lines)))
-                e_ln = max(s_ln, min(int(it["end"]), len(lines)))
-                real_s = s_ln
-                while real_s > 1:
-                    prev = lines[real_s - 2].strip()
-                    if prev.startswith('@') or (prev.startswith('[') and prev.endswith(']')):
-                        real_s -= 1
-                    else:
-                        break
-                snip = '\n'.join(lines[real_s - 1:e_ln]).rstrip('\n')
-                lang = self._guess_code_lang(rel_p)
-                k_ru = "класс" if it["kind"] == "class" else "метод"
-                parts.append(f"FILE: {rel_p} ({k_ru} {it['label']}, стр. {real_s}-{e_ln})\n```{lang}\n{snip}\n```")
-                collected_names.append(f"{rel_p}::{it['label']}")
+        found_f_list: list[str] = []
+        found_m_list: list[dict] = []
 
         if has_nf:
             found_f, miss_f = self._extract_and_resolve_requested_files(
                 raw_text, self.active_project, self.files_cache, self.struct_cache
             )
+            found_f_list = found_f
             missing_all.extend(miss_f)
-            for rel_p in found_f:
-                content = self.files_cache.get(rel_p)
-                if content is None:
-                    missing_all.append(rel_p)
-                    continue
-                lang = self._guess_code_lang(rel_p)
-                parts.append(f"FILE: {rel_p}\n```{lang}\n{content.rstrip()}\n```")
-                collected_names.append(rel_p)
 
-        if missing_all or not parts:
-            miss_str = ", ".join(missing_all) if missing_all else "не удалось распознать ни одного метода/класса/файла"
-            self._autopilot_fail_step(f"ИИ запросил отсутствующие в проекте элементы: {miss_str}")
-            return
+        if has_nm or not has_nf:
+            found_m, miss_m = self._extract_and_resolve_requested_methods(
+                raw_text, self.active_project, self.files_cache, self.struct_cache
+            )
+            found_m_list = found_m
+            missing_all.extend(miss_m)
+
+        found_f_low = {rp.casefold() for rp in found_f_list}
+        for it in found_m_list:
+            rel_p = it["rel_path"]
+            if rel_p.casefold() in found_f_low:
+                continue
+            content = self.files_cache.get(rel_p, "")
+            lines = content.split('\n')
+            s_ln = max(1, min(int(it["start"]), len(lines)))
+            e_ln = max(s_ln, min(int(it["end"]), len(lines)))
+            real_s = s_ln
+            while real_s > 1:
+                prev = lines[real_s - 2].strip()
+                if prev.startswith('@') or (prev.startswith('[') and prev.endswith(']')):
+                    real_s -= 1
+                else:
+                    break
+            snip = '\n'.join(lines[real_s - 1:e_ln]).rstrip('\n')
+            lang = self._guess_code_lang(rel_p)
+            k_ru = "класс" if it["kind"] == "class" else "метод"
+            parts.append(f"FILE: {rel_p} ({k_ru} {it['label']}, стр. {real_s}-{e_ln})\n```{lang}\n{snip}\n```")
+            collected_names.append(f"{rel_p}::{it['label']}")
+
+        for rel_p in found_f_list:
+            content = self.files_cache.get(rel_p)
+            if content is None and self.active_project:
+                try:
+                    content = read_text_file_smart(os.path.join(self.active_project, rel_p))
+                except Exception:
+                    content = None
+            if content is None:
+                missing_all.append(rel_p)
+                continue
+            lang = self._guess_code_lang(rel_p)
+            parts.append(f"FILE: {rel_p}\n```{lang}\n{content.rstrip()}\n```")
+            collected_names.append(rel_p)
+
+        missing_all = list(dict.fromkeys(missing_all))
+        miss_block = self._format_missing_items_note(missing_all)
+        if not parts and not miss_block:
+            miss_block = (
+                "⚠️ Не удалось распознать ни одного существующего файла или метода из запроса NEED_METHODS / NEED_FILES.\n"
+                "Укажи точные пути из карты проекта через NEED_FILES / NEED_METHODS либо сразу верни блоки SEARCH/REPLACE."
+            )
 
         if self._wants_commit_block():
             reply_rule = (
                 "\n\nОтветь ТОЛЬКО коротким блоком COMMIT_TITLE / COMMIT_DESC (1–2 предложения) "
-                "и блоками кода с FILE: и SEARCH/REPLACE (без лишнего текста)."
+                "и блоками кода с FILE: и SEARCH/REPLACE (либо новым запросом NEED_METHODS / NEED_FILES без лишнего текста)."
             )
         else:
-            reply_rule = "\n\nОтветь ТОЛЬКО блоками кода с FILE: и SEARCH/REPLACE (без объяснений)."
+            reply_rule = "\n\nОтветь ТОЛЬКО блоками кода с FILE: и SEARCH/REPLACE (либо новым запросом NEED_METHODS / NEED_FILES без объяснений)."
 
-        bundle = f"Вот запрошенный код ({len(parts)} шт.):\n\n" + "\n\n".join(parts) + reply_rule
-        self.log_write(f"🔁 [АВТОПИЛОТ] ИИ запросил код — автоматически отправляю в AI Studio: {', '.join(collected_names)}\n", "log_info")
-        self._autopilot_phase_note = f"🔁 Отправлен запрошенный ИИ код ({len(collected_names)} шт.) — жду ответ..."
+        if parts:
+            miss_tail = f"\n\n{miss_block}" if miss_block else ""
+            bundle = f"Вот запрошенный код ({len(parts)} шт.):\n\n" + "\n\n".join(parts) + miss_tail + reply_rule
+            self.log_write(f"🔁 [АВТОПИЛОТ] ИИ запросил код — автоматически отправляю в AI Studio: {', '.join(collected_names)}\n", "log_info")
+            if missing_all:
+                self.log_write(f"⚠️ [АВТОПИЛОТ] Не найдены (сообщил ИИ): {', '.join(missing_all)}\n", "log_reason")
+            self._autopilot_phase_note = f"🔁 Отправлен запрошенный ИИ код ({len(collected_names)} шт.) — жду ответ..."
+        else:
+            bundle = miss_block + reply_rule
+            self.log_write(f"⚠️ [АВТОПИЛОТ] Запрошенные ИИ элементы не найдены — отправляю уведомление ИИ: {', '.join(missing_all) or 'пустой запрос'}\n", "log_reason")
+            self._autopilot_phase_note = "⚠️ Сообщил ИИ о ненайденных файлах/методах — жду уточнение..."
+
         self._autopilot_enqueue_prompt(bundle, expect_reply=True)
         self._render_autopilot_board_in_editor(focus_idx=self._autopilot_step_idx, scroll_prev_green=True)
 
@@ -3739,6 +5059,66 @@ class AIBridgeApp(tk.Tk):
         self._render_autopilot_board_in_editor(focus_idx=self._autopilot_step_idx, scroll_prev_green=True)
         self._autopilot_start_verification()
 
+    def _format_short_errors_summary(self, rc: int | None = None) -> str:
+        parts = []
+        for e in self.build_errors[:3]:
+            loc = f"{e.get('file')}:{e.get('line', 0)}" if e.get('file') else ""
+            msg = (e.get('message') or e.get('msg') or "").strip()
+            txt = " ".join(p for p in (e.get('code', ''), loc, msg) if p)
+            if txt:
+                parts.append(txt)
+        if parts:
+            return " | ".join(parts)
+        return f"код выхода {rc}" if rc is not None else "неизвестная ошибка"
+
+    def _autopilot_send_verify_errors_to_ai(self, stage_label: str, summary: str, rc: int | None = None) -> bool:
+        if not self._autopilot_running or self._autopilot_step_idx is None:
+            return False
+        max_fix_attempts = 3
+        attempts = int(getattr(self, "_autopilot_verify_fix_attempts", 0))
+        if attempts >= max_fix_attempts:
+            self._autopilot_verify_fix_attempts = 0
+            self._autopilot_fail_step(
+                f"Ошибка при {stage_label} (после {max_fix_attempts} авто-попыток исправления через ИИ): {summary}"
+            )
+            return False
+
+        attempts += 1
+        self._autopilot_verify_fix_attempts = attempts
+        self._autopilot_need_rounds = 0
+        self._autopilot_retry_count = 0
+
+        idx = self._autopilot_step_idx
+        steps = self._get_active_steps()
+        step_title = steps[idx].get("title", "") if (0 <= idx < len(steps)) else ""
+        step_info = f"Шаг {idx + 1}: {step_title}" if step_title else ""
+
+        self.reload_project()
+        err_prompt = self._build_errors_prompt_for_ai(
+            stage_label=stage_label,
+            step_info=step_info,
+            attempt_num=attempts,
+            max_attempts=max_fix_attempts,
+            fallback_summary=summary,
+            include_reply_rules=True,
+        )
+
+        self._autopilot_phase = "waiting_ai"
+        self._autopilot_phase_note = (
+            f"🛠️ Ошибка при {stage_label} ({len(self.build_errors)} ош.) — авто-отправка ИИ ({attempts}/{max_fix_attempts})..."
+        )
+        self._autopilot_enqueue_prompt(err_prompt, expect_reply=True)
+        self.log_write(
+            f"\n🛠️ [АВТОПИЛОТ] Ошибка при {stage_label} ({len(self.build_errors)} ош.) — автоматически отправляю в AI Studio "
+            f"(попытка {attempts}/{max_fix_attempts}):\n   ↳ {summary}\n",
+            "log_reason",
+        )
+        self.status_var.set(
+            f"🛠️ Автопилот: ошибка при {stage_label} — отправляю в AI Studio ({attempts}/{max_fix_attempts})"
+        )
+        self._render_autopilot_board_in_editor(focus_idx=idx, scroll_prev_green=True)
+        return True
+
     def _autopilot_start_verification(self):
         if not self._autopilot_running or self._autopilot_step_idx is None:
             return
@@ -3762,9 +5142,8 @@ class AIBridgeApp(tk.Tk):
             if not self._autopilot_running or self._autopilot_phase != "verifying_build":
                 return
             if rc != 0 or err_cnt > 0:
-                err_msgs = [f"{e.get('code', '')} {e.get('file', '')}:{e.get('line', 0)} {e.get('msg', '')}".strip() for e in self.build_errors[:3]]
-                summary = " | ".join(err_msgs) or f"код выхода {rc}"
-                self._autopilot_fail_step(f"Ошибка сборки проекта ({err_cnt} ош.): {summary}")
+                summary = self._format_short_errors_summary(rc)
+                self._autopilot_send_verify_errors_to_ai("сборке проекта", summary, rc=rc)
                 return
             self.log_write("✅ [АВТОПИЛОТ] Сборка прошла без ошибок!\n", "log_ok")
             if mode_lbl == "Только сборка":
@@ -3810,11 +5189,11 @@ class AIBridgeApp(tk.Tk):
                 return
             self._autopilot_cancel_verify_timer()
             if self.build_errors:
-                err_msgs = [f"{e.get('code', '')} {e.get('msg', '')}".strip() for e in self.build_errors[:2]]
+                summary = self._format_short_errors_summary()
                 self._autopilot_stop_by_verify = True
                 self.stop_project(silent=True)
+                self._autopilot_send_verify_errors_to_ai("запуске проекта", summary)
                 self._autopilot_stop_by_verify = False
-                self._autopilot_fail_step(f"Ошибка при запуске проекта: {' | '.join(err_msgs)}")
                 return
             self.log_write(f"✅ [АВТОПИЛОТ] {note} — останавливаю проект и перехожу дальше.\n", "log_ok")
             self._autopilot_stop_by_verify = True
@@ -3835,9 +5214,8 @@ class AIBridgeApp(tk.Tk):
             if rc == 0 and err_cnt == 0:
                 finish_run_success("Проект успешно запустился и корректно завершился (код 0)")
             else:
-                err_msgs = [f"{e.get('code', '')} {e.get('msg', '')}".strip() for e in self.build_errors[:3]]
-                summary = " | ".join(err_msgs) or f"процесс аварийно завершился с кодом {rc}"
-                self._autopilot_fail_step(f"Ошибка запуска проекта: {summary}")
+                summary = self._format_short_errors_summary(rc)
+                self._autopilot_send_verify_errors_to_ai("запуске проекта", summary, rc=rc)
 
         if kind == "dotnet":
             exe_name = os.path.splitext(os.path.basename(target))[0] + ".exe"
@@ -4018,11 +5396,11 @@ class AIBridgeApp(tk.Tk):
         style = ttk.Style(self)
         self._ttk_style = style
         style.theme_use("clam")
-        base = max(8, min(18, int(getattr(self, "ui_font_size_var", None).get() if hasattr(self, "ui_font_size_var") else 11)))
-        ui_sz = max(8, base - 1)
-        style.configure("Treeview", background="#1f1f22", foreground="#dcdcdc", fieldbackground="#1f1f22", rowheight=max(24, int(ui_sz * 2.5)), borderwidth=0, font=("Segoe UI", ui_sz))
+        base = max(10, min(20, int(getattr(self, "ui_font_size_var", None).get() if hasattr(self, "ui_font_size_var") else 11)))
+        ui_sz = max(10, base - 1)
+        style.configure("Treeview", background="#1f1f22", foreground="#dcdcdc", fieldbackground="#1f1f22", rowheight=max(26, int(ui_sz * 2.5)), borderwidth=0, font=("Segoe UI", ui_sz))
         style.map("Treeview", background=[("selected", "#264f78")], foreground=[("selected", "#ffffff")])
-        style.configure("Search.Treeview", background="#252526", foreground="#e0e0e0", fieldbackground="#252526", rowheight=max(26, int(ui_sz * 2.7)), borderwidth=0, font=("Consolas", ui_sz))
+        style.configure("Search.Treeview", background="#252526", foreground="#e0e0e0", fieldbackground="#252526", rowheight=max(28, int(ui_sz * 2.7)), borderwidth=0, font=("Consolas", ui_sz))
         style.map("Search.Treeview", background=[("selected", "#094771")], foreground=[("selected", "#ffffff")])
 
     def _change_font_size(self, delta: int):
@@ -4040,9 +5418,9 @@ class AIBridgeApp(tk.Tk):
     def _apply_font_scale(self):
         if not hasattr(self, "ui_font_size_var"):
             self.ui_font_size_var = tk.IntVar(value=11)
-        sz = max(8, min(18, int(self.ui_font_size_var.get())))
-        ui_sz = max(8, sz - 1)
-        small_sz = max(8, sz - 2)
+        sz = max(9, min(20, int(self.ui_font_size_var.get())))
+        ui_sz = max(10, sz - 1)
+        small_sz = max(9, sz - 1)
         hdr_sz = sz + 1
 
         if hasattr(self, "font_size_lbl"):
@@ -4050,8 +5428,8 @@ class AIBridgeApp(tk.Tk):
 
         style = getattr(self, "_ttk_style", None)
         if style is not None:
-            style.configure("Treeview", font=("Segoe UI", ui_sz), rowheight=max(24, int(ui_sz * 2.5)))
-            style.configure("Search.Treeview", font=("Consolas", ui_sz), rowheight=max(26, int(ui_sz * 2.7)))
+            style.configure("Treeview", font=("Segoe UI", ui_sz), rowheight=max(26, int(ui_sz * 2.5)))
+            style.configure("Search.Treeview", font=("Consolas", ui_sz), rowheight=max(28, int(ui_sz * 2.7)))
 
         if hasattr(self, "editor"):
             self.editor.config(font=("Consolas", sz))
@@ -4076,10 +5454,21 @@ class AIBridgeApp(tk.Tk):
             self.editor.tag_configure("step_ed_sep", font=("Consolas", ui_sz))
             self.editor.tag_configure("step_ed_div", font=("Consolas", small_sz))
 
-        if hasattr(self, "log_box"):
+        log_boxes = getattr(self, "_log_boxes", None)
+        if isinstance(log_boxes, dict) and log_boxes:
+            for _box in log_boxes.values():
+                _box.config(font=("Consolas", ui_sz))
+                _box.tag_configure("log_head", font=("Consolas", ui_sz, "bold"))
+                _box.tag_configure("log_err", font=("Consolas", ui_sz, "bold"))
+        elif hasattr(self, "log_box"):
             self.log_box.config(font=("Consolas", ui_sz))
             self.log_box.tag_configure("log_head", font=("Consolas", ui_sz, "bold"))
             self.log_box.tag_configure("log_err", font=("Consolas", ui_sz, "bold"))
+
+        tab_btns = getattr(self, "_log_tab_btns", None)
+        if isinstance(tab_btns, dict):
+            for _btn in tab_btns.values():
+                _btn.config(font=("Segoe UI", small_sz, "bold"))
 
         if hasattr(self, "err_box"):
             self.err_box.config(font=("Consolas", ui_sz))
@@ -4116,15 +5505,29 @@ class AIBridgeApp(tk.Tk):
         if hasattr(self, "search_entry"):
             self.search_entry.config(font=("Segoe UI", sz))
         if hasattr(self, "view_mode_lbl"):
-            self.view_mode_lbl.config(font=("Segoe UI", small_sz, "bold"))
+            self.view_mode_lbl.config(font=("Segoe UI", ui_sz, "bold"))
         if hasattr(self, "sticky_btn"):
-            self.sticky_btn.config(font=("Consolas", small_sz, "bold"))
+            self.sticky_btn.config(font=("Consolas", ui_sz, "bold"))
         if hasattr(self, "steps_title_lbl"):
-            self.steps_title_lbl.config(font=("Segoe UI", small_sz, "bold"))
+            self.steps_title_lbl.config(font=("Segoe UI", ui_sz, "bold"))
+        if hasattr(self, "steps_stats_lbl"):
+            self.steps_stats_lbl.config(font=("Segoe UI", small_sz, "bold"))
+        if hasattr(self, "bridge_status_lbl"):
+            self.bridge_status_lbl.config(font=("Segoe UI", small_sz, "bold"))
         if hasattr(self, "project_time_lbl"):
             self.project_time_lbl.config(font=("Segoe UI", small_sz, "bold"))
+        if hasattr(self, "ai_token_warn_lbl"):
+            self.ai_token_warn_lbl.config(font=("Segoe UI", small_sz, "bold"))
+        if hasattr(self, "ai_tokens_lbl"):
+            self.ai_tokens_lbl.config(font=("Consolas", small_sz, "bold"))
+        if hasattr(self, "code_push_counter_lbl"):
+            self.code_push_counter_lbl.config(font=("Segoe UI", ui_sz, "bold"))
+        if hasattr(self, "err_title_lbl"):
+            self.err_title_lbl.config(font=("Segoe UI", ui_sz, "bold"))
+        if hasattr(self, "search_count_lbl"):
+            self.search_count_lbl.config(font=("Segoe UI", small_sz))
         if hasattr(self, "push_queue_title_lbl"):
-            self.push_queue_title_lbl.config(font=("Segoe UI", small_sz, "bold"))
+            self.push_queue_title_lbl.config(font=("Segoe UI", ui_sz, "bold"))
         if hasattr(self, "status_lbl"):
             self.status_lbl.config(font=("Segoe UI", ui_sz))
 
@@ -4230,7 +5633,7 @@ class AIBridgeApp(tk.Tk):
         self.top_menu_btn = tk.Button(
             top_frame, text="☰ Меню ▾", bg="#2b2e36", fg="#e6edf3",
             activebackground="#3a3f4a", activeforeground="#ffffff",
-            relief=tk.FLAT, font=("Segoe UI", 9, "bold"),
+            relief=tk.FLAT, font=("Segoe UI", 10, "bold"),
             padx=10, pady=4, command=_open_top_menu, cursor="hand2"
         )
         self.top_menu_btn.pack(side=tk.RIGHT, padx=(4, 8), pady=4)
@@ -4239,13 +5642,13 @@ class AIBridgeApp(tk.Tk):
         mode_sw.pack(side=tk.RIGHT, padx=4, pady=4)
         self.mode_code_btn = tk.Button(
             mode_sw, text="💻 Код", bg="#0e639c", fg="#ffffff", activebackground="#1177bb",
-            relief=tk.FLAT, font=("Segoe UI", 9, "bold"), padx=10, pady=3,
+            relief=tk.FLAT, font=("Segoe UI", 10, "bold"), padx=10, pady=3,
             command=self.show_code_view, cursor="hand2"
         )
         self.mode_code_btn.pack(side=tk.LEFT)
         self.mode_git_btn = tk.Button(
             mode_sw, text="🌿 Git / Ветки", bg="#22252c", fg="#b0b8c4", activebackground="#343946",
-            relief=tk.FLAT, font=("Segoe UI", 9, "bold"), padx=10, pady=3,
+            relief=tk.FLAT, font=("Segoe UI", 10, "bold"), padx=10, pady=3,
             command=self.show_git_fork_view, cursor="hand2"
         )
         self.mode_git_btn.pack(side=tk.LEFT)
@@ -4275,10 +5678,10 @@ class AIBridgeApp(tk.Tk):
 
         card_bg = "#24272e"
         btn_sec = {"bg": "#30343e", "fg": "#e6edf3", "activebackground": "#3e4350", "activeforeground": "#ffffff"}
-        bs = {"relief": tk.FLAT, "font": ("Segoe UI", 8, "bold"), "padx": 7, "pady": 3, "cursor": "hand2"}
+        bs = {"relief": tk.FLAT, "font": ("Segoe UI", 9, "bold"), "padx": 8, "pady": 3, "cursor": "hand2"}
         cb_st = {
             "bg": card_bg, "selectcolor": "#16181d", "activebackground": card_bg,
-            "activeforeground": "#ffffff", "font": ("Segoe UI", 8, "bold"), "cursor": "hand2",
+            "activeforeground": "#ffffff", "font": ("Segoe UI", 9, "bold"), "cursor": "hand2",
         }
 
         def make_ribbon_group(title: str, accent: str, mode: str = "code"):
@@ -4291,7 +5694,7 @@ class AIBridgeApp(tk.Tk):
             r1.pack(side=tk.TOP, fill=tk.X, pady=(0, 3))
             r2 = tk.Frame(body, bg=card_bg)
             r2.pack(side=tk.TOP, fill=tk.X)
-            tk.Label(card, text=title, bg="#1f2228", fg="#8b949e", font=("Segoe UI", 7, "bold"), pady=1).pack(side=tk.BOTTOM, fill=tk.X)
+            tk.Label(card, text=title, bg="#1f2228", fg="#9aa5b1", font=("Segoe UI", 9, "bold"), pady=2).pack(side=tk.BOTTOM, fill=tk.X)
             return r1, r2
 
         # Блок 1 (режим Код): ИИ-МОСТ
@@ -4316,6 +5719,19 @@ class AIBridgeApp(tk.Tk):
         tk.Button(g4_r1, text="⏹ Стоп", bg="#8c2323", fg="#ffffff", activebackground="#b02c2c", command=self.stop_project, **bs).pack(side=tk.LEFT)
         tk.Button(g4_r2, text="🔄 Обновить файлы", command=self.reload_project, **btn_sec, **bs).pack(side=tk.LEFT, fill=tk.X, expand=True)
 
+        # Блок 3.5 (режим Код): AI STUDIO ЧАТ И БРАУЗЕР
+        b_labels = [row[0] for row in self._get_browser_specs()]
+        g5_r1, g5_r2 = make_ribbon_group("AI STUDIO ЧАТ", "#1f6f54", mode="code")
+        self.open_chat_btn = tk.Button(g5_r1, text="🔗 Чат", command=self.open_project_chat_url, **btn_sec, **bs)
+        self.open_chat_btn.pack(side=tk.LEFT, padx=(0, 4))
+        self.open_chat_btn.bind("<Button-3>", self._on_open_chat_right_click)
+        tk.Button(g5_r1, text="🆕 Новый чат", bg="#1f6f54", fg="white", activebackground="#29916e", command=self.start_new_ai_dialog, **bs).pack(side=tk.LEFT, padx=(0, 4))
+        self.ai_tokens_lbl = tk.Label(g5_r1, text="🪙 — ток.", bg="#24272e", fg="#8b949e", font=("Consolas", 9, "bold"), padx=6, pady=2)
+        self.ai_tokens_lbl.pack(side=tk.RIGHT)
+        self.browser_cb = ttk.Combobox(g5_r2, textvariable=self.selected_browser_var, values=b_labels, state="readonly", width=18, font=("Segoe UI", 9))
+        self.browser_cb.pack(side=tk.LEFT, padx=(0, 6))
+        tk.Checkbutton(g5_r2, text="Автозапуск", variable=self.auto_launch_browser_var, fg="#9cdcfe", **cb_st).pack(side=tk.LEFT)
+
         # Блок 4 (режим Git / Ветки): GIT И GITHUB (FORK)
         g3_r1, g3_r2 = make_ribbon_group("GIT И GITHUB (FORK)", "#8957e5", mode="git")
         self.ribbon_git_view_btn = tk.Button(g3_r1, text="💻 Вернуться к коду", bg="#4f3d8a", fg="white", activebackground="#634dab", command=self.toggle_git_fork_view, **bs)
@@ -4331,14 +5747,14 @@ class AIBridgeApp(tk.Tk):
 
         # 2.5 ПАНЕЛЬ EF CORE МИГРАЦИЙ (видна только для C# проектов с DbContext)
         self.ef_bar = tk.Frame(self, bg="#1d242d", pady=5, padx=10)
-        tk.Label(self.ef_bar, text="🗄️ EF Core Контекст:", bg="#1d242d", fg="#4ec9b0", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT, padx=(0, 6))
+        tk.Label(self.ef_bar, text="🗄️ EF Core Контекст:", bg="#1d242d", fg="#4ec9b0", font=("Segoe UI", 10, "bold")).pack(side=tk.LEFT, padx=(0, 6))
         self.ef_radios_frame = tk.Frame(self.ef_bar, bg="#1d242d")
         self.ef_radios_frame.pack(side=tk.LEFT, padx=(0, 10))
 
-        tk.Label(self.ef_bar, text="Имя миграции (опц.):", bg="#1d242d", fg="#aaaaaa", font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=(6, 4))
-        tk.Entry(self.ef_bar, textvariable=self.mig_name_var, bg="#2d333b", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Consolas", 9), width=20).pack(side=tk.LEFT, ipady=3, padx=(0, 8))
+        tk.Label(self.ef_bar, text="Имя миграции (опц.):", bg="#1d242d", fg="#cccccc", font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(6, 4))
+        tk.Entry(self.ef_bar, textvariable=self.mig_name_var, bg="#2d333b", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Consolas", 10), width=20).pack(side=tk.LEFT, ipady=3, padx=(0, 8))
 
-        ef_bs = {"relief": tk.FLAT, "font": ("Segoe UI", 8, "bold"), "padx": 10, "pady": 4, "cursor": "hand2"}
+        ef_bs = {"relief": tk.FLAT, "font": ("Segoe UI", 9, "bold"), "padx": 10, "pady": 4, "cursor": "hand2"}
         tk.Button(self.ef_bar, text="🗄️ Миграция + Update DB", bg="#1b6e78", fg="white", activebackground="#238c99", command=self.run_ef_migrate_and_update, **ef_bs).pack(side=tk.LEFT, padx=3)
         tk.Button(self.ef_bar, text="⬆️ Только Update DB", bg="#33557a", fg="white", activebackground="#416c9c", command=self.run_ef_update_only, **ef_bs).pack(side=tk.LEFT, padx=3)
 
@@ -4361,45 +5777,70 @@ class AIBridgeApp(tk.Tk):
 
         st_hdr = tk.Frame(steps_pane, bg="#252730")
         st_hdr.pack(side=tk.TOP, fill=tk.X)
-        self.steps_title_lbl = tk.Label(st_hdr, text="🤖 АВТО-ШАГИ (0/0)", bg="#252730", fg="#4ec9b0", font=("Segoe UI", 8, "bold"), anchor="w", padx=8, pady=5)
+        self.steps_title_lbl = tk.Label(st_hdr, text="🤖 АВТО-ШАГИ (0/0)", bg="#252730", fg="#4ec9b0", font=("Segoe UI", 10, "bold"), anchor="w", padx=8, pady=5)
         self.steps_title_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self.bridge_status_lbl = tk.Label(st_hdr, text="⚪ Нет моста", bg="#252730", fg="#8b949e", font=("Segoe UI", 7, "bold"), padx=6)
+        self.bridge_status_lbl = tk.Label(st_hdr, text="⚪ Нет моста", bg="#252730", fg="#8b949e", font=("Segoe UI", 9, "bold"), padx=6)
         self.bridge_status_lbl.pack(side=tk.RIGHT)
+
+        st_stats_bar = tk.Frame(steps_pane, bg="#1d222b", padx=8, pady=3)
+        st_stats_bar.pack(side=tk.TOP, fill=tk.X)
+        self.steps_stats_lbl = tk.Label(
+            st_stats_bar,
+            text="🟢 Выполнено: 0  |  ⬜ Ожидает: 0",
+            bg="#1d222b",
+            fg="#d8dee9",
+            font=("Segoe UI", 9, "bold"),
+            anchor="w",
+        )
+        self.steps_stats_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         st_bar1 = tk.Frame(steps_pane, bg="#1f2127", padx=4, pady=3)
         st_bar1.pack(side=tk.TOP, fill=tk.X)
-        s_bs = {"relief": tk.FLAT, "font": ("Segoe UI", 8, "bold"), "padx": 6, "pady": 2, "cursor": "hand2"}
+        s_bs = {"relief": tk.FLAT, "font": ("Segoe UI", 9, "bold"), "padx": 7, "pady": 3, "cursor": "hand2"}
         tk.Button(st_bar1, text="▶ Старт", bg="#1e6f3d", fg="white", activebackground="#278f4f", command=self.start_autopilot, **s_bs).pack(side=tk.LEFT, padx=(0, 3))
         tk.Button(st_bar1, text="⏹ Стоп", bg="#8c2323", fg="white", activebackground="#b02c2c", command=self.stop_autopilot, **s_bs).pack(side=tk.LEFT, padx=(0, 3))
         tk.Button(st_bar1, text="📥 Буфер", bg="#0f7474", fg="white", activebackground="#159191", command=self.import_steps_from_clipboard, **s_bs).pack(side=tk.LEFT, padx=(0, 3))
         tk.Button(st_bar1, text="📝 План", bg="#433866", fg="white", activebackground="#554780", command=self.copy_plan_prompt, **s_bs).pack(side=tk.LEFT)
 
-        st_bar2 = tk.Frame(steps_pane, bg="#1f2127", padx=4, pady=2)
+        st_bar2 = tk.Frame(steps_pane, bg="#1f2127", padx=4, pady=3)
         st_bar2.pack(side=tk.TOP, fill=tk.X)
-        tk.Label(st_bar2, text="Тест:", bg="#1f2127", fg="#aaaaaa", font=("Segoe UI", 7, "bold")).pack(side=tk.LEFT, padx=(0, 3))
+        tk.Label(st_bar2, text="Тест:", bg="#1f2127", fg="#cccccc", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT, padx=(2, 4))
         verify_cb = ttk.Combobox(
             st_bar2,
             textvariable=self.step_verify_mode_var,
             values=("Сборка + запуск", "Только сборка", "Без проверки"),
             state="readonly",
             width=15,
-            font=("Segoe UI", 8),
+            font=("Segoe UI", 9),
         )
         verify_cb.pack(side=tk.LEFT, padx=(0, 4))
         tk.Button(st_bar2, text="🗑", bg="#30343e", fg="#ffaaaa", activebackground="#4b2929", command=self._clear_all_steps, **s_bs).pack(side=tk.RIGHT)
         tk.Button(st_bar2, text="➕", bg="#30343e", fg="#e6edf3", activebackground="#3e4350", command=self._add_step_dialog, **s_bs).pack(side=tk.RIGHT, padx=(0, 3))
 
-        st_bar3 = tk.Frame(steps_pane, bg="#181a20", padx=6, pady=3)
+        st_bar3 = tk.Frame(steps_pane, bg="#181a20", padx=8, pady=4)
         st_bar3.pack(side=tk.TOP, fill=tk.X)
         self.project_time_lbl = tk.Label(
             st_bar3,
             text="⏱ Проект: 0с  |  Шаги: 0с",
             bg="#181a20",
             fg="#ffd166",
-            font=("Segoe UI", 7, "bold"),
+            font=("Segoe UI", 9, "bold"),
             anchor="w",
         )
         self.project_time_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        self.ai_token_warn_lbl = tk.Label(
+            steps_pane,
+            text="",
+            bg="#5c1f1f",
+            fg="#ffd6d2",
+            font=("Segoe UI", 9, "bold"),
+            anchor="w",
+            padx=8,
+            pady=5,
+            wraplength=300,
+            justify=tk.LEFT,
+        )
 
         st_scroll = ttk.Scrollbar(steps_pane)
         st_scroll.pack(side=tk.RIGHT, fill=tk.Y)
@@ -4436,7 +5877,7 @@ class AIBridgeApp(tk.Tk):
             text="📦 Накоплено пушей: 0",
             bg="#1b2421",
             fg="#7ee787",
-            font=("Segoe UI", 8, "bold"),
+            font=("Segoe UI", 10, "bold"),
             anchor="w",
         )
         self.code_push_counter_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
@@ -4532,29 +5973,72 @@ class AIBridgeApp(tk.Tk):
         self.bottom_paned = bottom_paned
         center_paned.add(bottom_paned, minsize=120, height=220, stretch="never")
 
-        # --- Слева снизу: Лог изменений и вывод консоли ---
+        # --- Слева снизу: Вкладки Лог / Сборка / Запуск ---
         log_frame = tk.Frame(bottom_paned, bg="#181818")
         bottom_paned.add(log_frame, minsize=220, width=420, stretch="always")
 
-        log_top = tk.Frame(log_frame, bg="#2d2d2d")
+        log_top = tk.Frame(log_frame, bg="#252526")
         log_top.pack(side=tk.TOP, fill=tk.X)
-        tk.Label(log_top, text="📊 ЛОГ И КОНСОЛЬ", bg="#2d2d2d", fg="#e0e0e0", font=("Segoe UI", 9, "bold"), padx=8,
-                 pady=4).pack(side=tk.LEFT)
-        tk.Button(log_top, text="🧹", bg="#3a3d41", fg="#cccccc", relief=tk.FLAT, font=("Segoe UI", 8), padx=6, pady=2,
-                  command=self.clear_log, cursor="hand2").pack(side=tk.RIGHT, padx=4, pady=2)
 
-        log_scroll = ttk.Scrollbar(log_frame)
-        log_scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        self.log_box = tk.Text(log_frame, bg="#181818", fg="#cccccc", font=("Consolas", 9), relief=tk.FLAT, padx=8,
-                               pady=6, yscrollcommand=log_scroll.set, wrap=tk.WORD)
-        self.log_box.pack(fill=tk.BOTH, expand=True)
-        log_scroll.config(command=self.log_box.yview)
+        self._active_log_tab = "log"
+        self._log_tab_btns = {}
+        tab_defs = (
+            ("log", "📊 Лог"),
+            ("build", "🔨 Сборка"),
+            ("run", "▶️ Запуск"),
+        )
+        for tab_key, tab_lbl in tab_defs:
+            tb = tk.Button(
+                log_top,
+                text=tab_lbl,
+                bg="#23252a",
+                fg="#9aa5b1",
+                activebackground="#343844",
+                activeforeground="#ffffff",
+                relief=tk.FLAT,
+                font=("Segoe UI", 8, "bold"),
+                padx=7,
+                pady=3,
+                cursor="hand2",
+                command=lambda k=tab_key: self._switch_log_tab(k),
+            )
+            tb.pack(side=tk.LEFT, padx=(0, 1))
+            self._log_tab_btns[tab_key] = tb
 
-        self.log_box.tag_configure("log_head", foreground="#569cd6", font=("Consolas", 9, "bold"))
-        self.log_box.tag_configure("log_ok", foreground="#4ec9b0")
-        self.log_box.tag_configure("log_info", foreground="#9cdcfe")
-        self.log_box.tag_configure("log_err", foreground="#f48771", font=("Consolas", 9, "bold"))
-        self.log_box.tag_configure("log_reason", foreground="#dcdcaa")
+        tk.Button(
+            log_top, text="🧹", bg="#3a3d41", fg="#cccccc", relief=tk.FLAT,
+            font=("Segoe UI", 9), padx=6, pady=2, command=self.clear_log, cursor="hand2"
+        ).pack(side=tk.RIGHT, padx=4, pady=2)
+
+        log_body = tk.Frame(log_frame, bg="#181818")
+        log_body.pack(fill=tk.BOTH, expand=True)
+
+        self._log_panes = {}
+        self._log_boxes = {}
+
+        def _make_log_pane(tab_key: str, bg_color: str) -> tk.Text:
+            pane = tk.Frame(log_body, bg=bg_color)
+            sc = ttk.Scrollbar(pane)
+            sc.pack(side=tk.RIGHT, fill=tk.Y)
+            txt = tk.Text(
+                pane, bg=bg_color, fg="#cccccc", font=("Consolas", 9),
+                relief=tk.FLAT, padx=8, pady=6, yscrollcommand=sc.set, wrap=tk.WORD
+            )
+            txt.pack(fill=tk.BOTH, expand=True)
+            sc.config(command=txt.yview)
+            txt.tag_configure("log_head", foreground="#569cd6", font=("Consolas", 9, "bold"))
+            txt.tag_configure("log_ok", foreground="#4ec9b0")
+            txt.tag_configure("log_info", foreground="#9cdcfe")
+            txt.tag_configure("log_err", foreground="#f48771", font=("Consolas", 9, "bold"))
+            txt.tag_configure("log_reason", foreground="#dcdcaa")
+            self._log_panes[tab_key] = pane
+            self._log_boxes[tab_key] = txt
+            return txt
+
+        self.log_box = _make_log_pane("log", "#181818")
+        self.build_log_box = _make_log_pane("build", "#191915")
+        self.run_log_box = _make_log_pane("run", "#151918")
+        self._switch_log_tab("log")
 
         # --- Справа снизу: Ошибки сборки/запуска (с полным описанием и копированием для ИИ) ---
         err_frame = tk.Frame(bottom_paned, bg="#1a1414")
@@ -4563,12 +6047,12 @@ class AIBridgeApp(tk.Tk):
         err_top = tk.Frame(err_frame, bg="#3a1d1d")
         err_top.pack(side=tk.TOP, fill=tk.X)
         self.err_title_lbl = tk.Label(err_top, text="🔴 ОШИБКИ (0)", bg="#3a1d1d", fg="#ffb3a7",
-                                      font=("Segoe UI", 9, "bold"), padx=8, pady=4)
+                                      font=("Segoe UI", 10, "bold"), padx=8, pady=4)
         self.err_title_lbl.pack(side=tk.LEFT)
-        tk.Button(err_top, text="🧹", bg="#4f2929", fg="#ffcccc", relief=tk.FLAT, font=("Segoe UI", 8), padx=6, pady=2,
+        tk.Button(err_top, text="🧹", bg="#4f2929", fg="#ffcccc", relief=tk.FLAT, font=("Segoe UI", 9), padx=6, pady=2,
                   command=self.clear_errors, cursor="hand2").pack(side=tk.RIGHT, padx=(2, 4), pady=2)
         tk.Button(err_top, text="📋 Для ИИ", bg="#9c2b2b", fg="white",
-                  activebackground="#bd3535", relief=tk.FLAT, font=("Segoe UI", 8, "bold"), padx=7, pady=2,
+                  activebackground="#bd3535", relief=tk.FLAT, font=("Segoe UI", 9, "bold"), padx=8, pady=2,
                   command=self.copy_all_errors_for_ai, cursor="hand2").pack(side=tk.RIGHT, padx=4, pady=2)
 
         err_scroll = ttk.Scrollbar(err_frame)
@@ -4595,29 +6079,29 @@ class AIBridgeApp(tk.Tk):
         search_pane = tk.Frame(self.right_paned, bg="#252526")
         self.right_paned.add(search_pane, minsize=160, height=310, stretch="never")
 
-        tk.Label(search_pane, text="🔍 ПОИСК ПО КЛАССАМ", bg="#2d2d30", fg="#4ec9b0", font=("Segoe UI", 9, "bold"), anchor="w", padx=10, pady=6).pack(side=tk.TOP, fill=tk.X)
+        tk.Label(search_pane, text="🔍 ПОИСК ПО КЛАССАМ", bg="#2d2d30", fg="#4ec9b0", font=("Segoe UI", 10, "bold"), anchor="w", padx=10, pady=6).pack(side=tk.TOP, fill=tk.X)
 
         s_box = tk.Frame(search_pane, bg="#252526", padx=8, pady=6)
         s_box.pack(side=tk.TOP, fill=tk.X)
 
-        self.search_entry = tk.Entry(s_box, textvariable=self.search_var, bg="#333337", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Segoe UI", 10))
+        self.search_entry = tk.Entry(s_box, textvariable=self.search_var, bg="#333337", fg="#ffffff", insertbackground="white", relief=tk.FLAT, font=("Segoe UI", 11))
         self.search_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=4, padx=(0, 4))
         self.search_var.trace_add("write", lambda *_: self.schedule_class_search())
 
-        tk.Button(s_box, text="✕", bg="#3e3e42", fg="white", relief=tk.FLAT, font=("Segoe UI", 9), padx=7, pady=3, command=lambda: self.search_var.set(""), cursor="hand2").pack(side=tk.RIGHT)
+        tk.Button(s_box, text="✕", bg="#3e3e42", fg="white", relief=tk.FLAT, font=("Segoe UI", 10), padx=7, pady=3, command=lambda: self.search_var.set(""), cursor="hand2").pack(side=tk.RIGHT)
 
         opt_frame = tk.Frame(search_pane, bg="#252526", padx=6, pady=2)
         opt_frame.pack(side=tk.TOP, fill=tk.X)
-        cb_st_r = {"bg": "#252526", "selectcolor": "#1e1e1e", "activebackground": "#252526", "font": ("Segoe UI", 8, "bold"), "cursor": "hand2"}
+        cb_st_r = {"bg": "#252526", "selectcolor": "#1e1e1e", "activebackground": "#252526", "font": ("Segoe UI", 9, "bold"), "cursor": "hand2"}
 
         tk.Checkbutton(opt_frame, text="Aa", variable=self.search_case_var, fg="#9cdcfe", activeforeground="#ffffff", command=self.on_search_options_changed, **cb_st_r).pack(side=tk.LEFT, padx=(0, 4))
         tk.Checkbutton(opt_frame, text="Целиком", variable=self.search_whole_var, fg="#dcdcaa", activeforeground="#ffffff", command=self.on_search_options_changed, **cb_st_r).pack(side=tk.LEFT, padx=4)
         tk.Checkbutton(opt_frame, text="✨ Умный", variable=self.smart_search_var, fg="#4ec9b0", activeforeground="#7ee787", **cb_st_r).pack(side=tk.LEFT, padx=4)
 
-        self.search_count_lbl = tk.Label(search_pane, text="Введите слово или 2x клик по слову в коде", bg="#252526", fg="#999999", font=("Segoe UI", 8), anchor="w", padx=10)
+        self.search_count_lbl = tk.Label(search_pane, text="Введите слово или 2x клик по слову в коде", bg="#252526", fg="#bbbbbb", font=("Segoe UI", 9), anchor="w", padx=10)
         self.search_count_lbl.pack(side=tk.TOP, fill=tk.X, pady=(2, 4))
 
-        tk.Button(search_pane, text="📋 Копировать выбранный класс (для ИИ)", bg="#0e639c", fg="white", activebackground="#1177bb", relief=tk.FLAT, font=("Segoe UI", 8, "bold"), pady=5, command=self.copy_selected_search_class, cursor="hand2").pack(side=tk.BOTTOM, fill=tk.X, padx=8, pady=6)
+        tk.Button(search_pane, text="📋 Копировать выбранный класс (для ИИ)", bg="#0e639c", fg="white", activebackground="#1177bb", relief=tk.FLAT, font=("Segoe UI", 9, "bold"), pady=5, command=self.copy_selected_search_class, cursor="hand2").pack(side=tk.BOTTOM, fill=tk.X, padx=8, pady=6)
 
         s_scroll = ttk.Scrollbar(search_pane)
         s_scroll.pack(side=tk.RIGHT, fill=tk.Y)
@@ -4636,7 +6120,7 @@ class AIBridgeApp(tk.Tk):
         tree_pane = tk.Frame(self.right_paned, bg="#1f1f22")
         self.right_paned.add(tree_pane, minsize=160, height=370, stretch="always")
 
-        tk.Label(tree_pane, text="Обозреватель решений", bg="#2d2d30", fg="#dcdcdc", font=("Segoe UI", 9, "bold"), anchor="w", padx=10, pady=6).pack(side=tk.TOP, fill=tk.X)
+        tk.Label(tree_pane, text="Обозреватель решений", bg="#2d2d30", fg="#dcdcdc", font=("Segoe UI", 10, "bold"), anchor="w", padx=10, pady=6).pack(side=tk.TOP, fill=tk.X)
 
         tree_scroll = ttk.Scrollbar(tree_pane)
         tree_scroll.pack(side=tk.RIGHT, fill=tk.Y)
@@ -4677,6 +6161,8 @@ class AIBridgeApp(tk.Tk):
     def reload_project(self):
         self.files_cache.clear()
         self.struct_cache.clear()
+        self._skeleton_cache.clear()
+        self._skeleton_cache.clear()
         self._skeleton_cache.clear()
         self._skeleton_cache.clear()
         if self.active_project and os.path.isdir(self.active_project):
@@ -5093,13 +6579,147 @@ class AIBridgeApp(tk.Tk):
         self.after(20, self._update_sticky_line)
 
     # ================= ЧИСТОЕ КОПИРОВАНИЕ ВЫДЕЛЕНИЯ И STICKY-СТРОКА =================
-    def on_editor_ctrl_key(self, event):
-        # Работает и на английской, и на русской раскладке! (keycode 67 = C/С, 65 = A/Ф)
-        if event.keycode == 67:
-            return self.copy_editor_selection()
-        if event.keycode == 65:
-            self.editor.tag_add("sel", "1.0", "end-1c")
+    def _detect_ctrl_action(self, event) -> str:
+        ks = (getattr(event, "keysym", "") or "").lower()
+        kc = getattr(event, "keycode", 0)
+        if os.name == "nt":
+            kc_map = {67: "copy", 86: "paste", 88: "cut", 65: "select_all", 90: "undo", 89: "redo"}
+            if kc in kc_map:
+                return kc_map[kc]
+        ks_map = {
+            "c": "copy", "cyrillic_es": "copy", "с": "copy",
+            "v": "paste", "cyrillic_em": "paste", "м": "paste",
+            "x": "cut", "cyrillic_che": "cut", "ч": "cut",
+            "a": "select_all", "cyrillic_ef": "select_all", "ф": "select_all",
+            "z": "undo", "cyrillic_ya": "undo", "я": "undo",
+            "y": "redo", "cyrillic_en": "redo", "н": "redo",
+        }
+        return ks_map.get(ks, "")
+
+    def _is_widget_readonly_or_disabled(self, w) -> bool:
+        try:
+            if hasattr(w, "instate"):
+                return bool(w.instate(["disabled"]) or w.instate(["readonly"]))
+            return str(w.cget("state")).lower() in ("disabled", "readonly")
+        except Exception:
+            return False
+
+    def _apply_widget_ctrl_action(self, w, action: str):
+        if action == "copy":
+            if w is self.editor:
+                return self.copy_editor_selection()
+            try:
+                if isinstance(w, tk.Text):
+                    txt = w.get("sel.first", "sel.last")
+                    if txt:
+                        self.set_clipboard(txt)
+                elif isinstance(w, (tk.Entry, ttk.Entry)):
+                    if w.selection_present():
+                        first = w.index("sel.first")
+                        last = w.index("sel.last")
+                        self.set_clipboard(w.get()[first:last])
+                else:
+                    w.event_generate("<<Copy>>")
+            except tk.TclError:
+                pass
             return "break"
+
+        if action == "select_all":
+            try:
+                if isinstance(w, tk.Text):
+                    w.tag_add("sel", "1.0", "end-1c")
+                    w.mark_set("insert", "end-1c")
+                    w.see("insert")
+                elif isinstance(w, (tk.Entry, ttk.Entry)):
+                    w.selection_range(0, tk.END)
+                    w.icursor(tk.END)
+            except tk.TclError:
+                pass
+            return "break"
+
+        if self._is_widget_readonly_or_disabled(w):
+            return "break"
+
+        if action == "paste":
+            clip = self.get_clipboard()
+            if not clip:
+                return "break"
+            try:
+                if isinstance(w, tk.Text):
+                    try:
+                        w.delete("sel.first", "sel.last")
+                    except tk.TclError:
+                        pass
+                    w.insert("insert", clip)
+                    w.see("insert")
+                elif isinstance(w, (tk.Entry, ttk.Entry)):
+                    if w.selection_present():
+                        w.delete("sel.first", "sel.last")
+                    w.insert("insert", clip)
+            except tk.TclError:
+                pass
+            return "break"
+
+        if action == "cut":
+            try:
+                if isinstance(w, tk.Text):
+                    txt = w.get("sel.first", "sel.last")
+                    if txt:
+                        self.set_clipboard(txt)
+                        w.delete("sel.first", "sel.last")
+                elif isinstance(w, (tk.Entry, ttk.Entry)):
+                    if w.selection_present():
+                        first = w.index("sel.first")
+                        last = w.index("sel.last")
+                        self.set_clipboard(w.get()[first:last])
+                        w.delete(first, last)
+            except tk.TclError:
+                pass
+            return "break"
+
+        if action == "undo":
+            try:
+                w.event_generate("<<Undo>>")
+            except tk.TclError:
+                pass
+            return "break"
+
+        if action == "redo":
+            try:
+                w.event_generate("<<Redo>>")
+            except tk.TclError:
+                pass
+            return "break"
+
+        return None
+
+    def _on_global_ctrl_key(self, event):
+        w = getattr(event, "widget", None)
+        if not w or w is self.editor or not isinstance(w, (tk.Text, tk.Entry, ttk.Entry)):
+            return None
+        if (event.state & 0x0001) or (os.name == "nt" and (event.state & 0x20000)):
+            return None
+        action = self._detect_ctrl_action(event)
+        if not action:
+            return None
+        ks = (getattr(event, "keysym", "") or "").lower()
+        # На английской раскладке штатные привязки Tk уже отработали c/v/x/z/y до bind_all
+        if action != "select_all" and ks in ("c", "v", "x", "z", "y"):
+            return None
+        return self._apply_widget_ctrl_action(w, action)
+
+    def on_editor_ctrl_key(self, event):
+        if (event.state & 0x0001) or (os.name == "nt" and (event.state & 0x20000)):
+            return None
+        action = self._detect_ctrl_action(event)
+        if not action:
+            return None
+        ks = (getattr(event, "keysym", "") or "").lower()
+        if action in ("copy", "select_all"):
+            return self._apply_widget_ctrl_action(self.editor, action)
+        if ks in ("v", "x", "z", "y"):
+            return None
+        return self._apply_widget_ctrl_action(self.editor, action)
 
     def copy_editor_selection(self, event=None):
         try:
@@ -5351,6 +6971,23 @@ class AIBridgeApp(tk.Tk):
                         self.active_project = d.get("active")
                         self.auto_apply_var.set(d.get("auto_apply", True))
                         self.apply_ctx_filter_to_all_var.set(d.get("apply_ctx_filter_to_all", True))
+                        self.plan_only_heavy_var.set(bool(d.get("plan_only_heavy", True)))
+                        saved_ht = re.sub(r'\D', '', str(d.get("plan_heavy_thresh", "600")))
+                        if saved_ht and int(saved_ht) >= 1:
+                            self.plan_heavy_thresh_var.set(saved_ht)
+                        raw_chat_urls = d.get("project_chat_urls", {})
+                        if isinstance(raw_chat_urls, dict):
+                            self._project_chat_urls = {
+                                self._norm_proj_key(k): str(v).strip()
+                                for k, v in raw_chat_urls.items()
+                                if isinstance(v, str) and str(v).strip().startswith("http")
+                            }
+                        saved_browser = str(d.get("selected_browser", "Авто (по умолчанию)")).strip()
+                        valid_browsers = {row[0] for row in self._get_browser_specs()}
+                        self.selected_browser_var.set(saved_browser if saved_browser in valid_browsers else "Авто (по умолчанию)")
+                        self.auto_launch_browser_var.set(bool(d.get("auto_launch_browser", True)))
+                        self.apply_ctx_filter_to_all_var.set(d.get("apply_ctx_filter_to_all", True))
+                        self.apply_ctx_filter_to_all_var.set(d.get("apply_ctx_filter_to_all", True))
                         self.apply_ctx_filter_to_all_var.set(d.get("apply_ctx_filter_to_all", True))
                         legacy_push = bool(d.get("auto_git_push", False))
                         legacy_pull = bool(d.get("auto_git_pull", True))
@@ -5382,6 +7019,24 @@ class AIBridgeApp(tk.Tk):
                                 for k, v in raw_pushes.items()
                                 if isinstance(v, list)
                             }
+                        raw_plan_excl = d.get("project_plan_excluded", {})
+                        if isinstance(raw_plan_excl, dict):
+                            self._project_plan_excluded = {}
+                            for k, v in raw_plan_excl.items():
+                                if isinstance(v, dict):
+                                    self._project_plan_excluded[self._norm_proj_key(k)] = {
+                                        "files": [str(x) for x in v.get("files", []) if isinstance(x, str) and x],
+                                        "dirs": [str(x) for x in v.get("dirs", []) if isinstance(x, str)],
+                                    }
+                        raw_plan_excl = d.get("project_plan_excluded", {})
+                        if isinstance(raw_plan_excl, dict):
+                            self._project_plan_excluded = {}
+                            for k, v in raw_plan_excl.items():
+                                if isinstance(v, dict):
+                                    self._project_plan_excluded[self._norm_proj_key(k)] = {
+                                        "files": [str(x) for x in v.get("files", []) if x],
+                                        "dirs": [str(x) for x in v.get("dirs", []) if x],
+                                    }
                         raw_plan_excl = d.get("project_plan_excluded", {})
                         if isinstance(raw_plan_excl, dict):
                             self._project_plan_excluded = {}
@@ -5458,6 +7113,7 @@ class AIBridgeApp(tk.Tk):
         self.reload_project()
         self._refresh_steps_tree()
         self._refresh_pending_pushes_tree()
+        self._refresh_project_chat_ui()
         self.after(120, self._restore_sashes)
         self.after(400, self._restore_sashes)
         self.after(200, lambda: self._reflow_ribbon(force=True))
@@ -5562,6 +7218,12 @@ class AIBridgeApp(tk.Tk):
                 "project_pending_pushes": self._project_pending_pushes,
                 "project_plan_excluded": self._project_plan_excluded,
                 "apply_ctx_filter_to_all": self.apply_ctx_filter_to_all_var.get(),
+                "plan_only_heavy": self.plan_only_heavy_var.get(),
+                "plan_heavy_thresh": (re.sub(r'\D', '', self.plan_heavy_thresh_var.get() or "") or "600"),
+                "project_plan_excluded": self._project_plan_excluded,
+                "apply_ctx_filter_to_all": self.apply_ctx_filter_to_all_var.get(),
+                "project_plan_excluded": self._project_plan_excluded,
+                "apply_ctx_filter_to_all": self.apply_ctx_filter_to_all_var.get(),
                 "project_plan_excluded": self._project_plan_excluded,
                 "apply_ctx_filter_to_all": self.apply_ctx_filter_to_all_var.get(),
                 "project_total_time_sec": self._get_project_total_time_map(),
@@ -5571,6 +7233,9 @@ class AIBridgeApp(tk.Tk):
                 "search_whole": self.search_whole_var.get(),
                 "smart_search": self.smart_search_var.get(),
                 "selected_contexts": self._saved_contexts,
+                "project_chat_urls": self._project_chat_urls,
+                "selected_browser": self.selected_browser_var.get(),
+                "auto_launch_browser": self.auto_launch_browser_var.get(),
                 "github_auth_mode": self.github_auth_mode,
                 "github_token": self.github_token,
                 "github_user": self.github_user,
@@ -5720,34 +7385,35 @@ class AIBridgeApp(tk.Tk):
         clean = line.rstrip("\r\n")
         if not clean.strip():
             return
+        log_target = "run" if is_run else "build"
 
         m_cs = re.match(r'^\s*(.+?)\((\d+)(?:,(\d+))?\)\s*:\s*(error)\s+([A-Z0-9]+)\s*:\s*(.+?)(?:\s+\[[^\]]+\.csproj\])?$', clean, re.IGNORECASE)
         if m_cs:
             fpath, ln, col, _, code, msg = m_cs.groups()
             rel_f = self._resolve_abs_to_rel(fpath, base_dir)
             self._add_build_error(code.upper(), rel_f, int(ln), int(col or 0), msg.strip())
-            self.log_write(clean + "\n", "log_err")
+            self.log_write(clean + "\n", "log_err", target=log_target)
             return
 
         m_msb = re.match(r'^\s*([^:]+)\s*:\s*error\s+([A-Z0-9]+)\s*:\s*(.+)$', clean, re.IGNORECASE)
         if m_msb:
             _, code, msg = m_msb.groups()
             self._add_build_error(code.upper(), "", 0, 0, msg.strip())
-            self.log_write(clean + "\n", "log_err")
+            self.log_write(clean + "\n", "log_err", target=log_target)
             return
 
         m_rt = re.search(r'\bin\s+(.+?\.(?:cs|cshtml)):line\s+(\d+)', clean)
         if m_rt:
             rel_f = self._resolve_abs_to_rel(m_rt.group(1), base_dir)
             self._add_build_error("RUNTIME", rel_f, int(m_rt.group(2)), 0, clean.strip())
-            self.log_write(clean + "\n", "log_err")
+            self.log_write(clean + "\n", "log_err", target=log_target)
             return
 
         m_py = re.match(r'^\s*File\s+"([^"]+)",\s+line\s+(\d+)', clean)
         if m_py:
             rel_f = self._resolve_abs_to_rel(m_py.group(1), base_dir)
             self._add_build_error("PYTHON", rel_f, int(m_py.group(2)), 0, clean.strip())
-            self.log_write(clean + "\n", "log_err")
+            self.log_write(clean + "\n", "log_err", target=log_target)
             return
 
         if re.search(
@@ -5758,7 +7424,7 @@ class AIBridgeApp(tk.Tk):
             low_c = clean.lower()
             if any(k in low_c for k in ("fail:", "crit:", "unhandled exception", "syntaxerror", "indentationerror", "importerror", "modulenotfounderror", "nameerror", "attributeerror", "typeerror", "valueerror", "runtimeerror", "tclerror")):
                 self._add_build_error("EXCEPTION", "", 0, 0, clean.strip())
-                self.log_write(clean + "\n", "log_err")
+                self.log_write(clean + "\n", "log_err", target=log_target)
                 return
 
         if is_run and not self._opened_run_url:
@@ -5766,7 +7432,7 @@ class AIBridgeApp(tk.Tk):
             if m_url:
                 url = m_url.group(1).strip()
                 self._opened_run_url = True
-                self.log_write(f"🌐 Сервер запущен! {url}\n", "log_ok")
+                self.log_write(f"🌐 Сервер запущен! {url}\n", "log_ok", target=log_target)
                 self.status_var.set(f"▶️ Сервер работает: {url} (для остановки нажмите ⏹ Стоп)")
                 if open_browser:
                     webbrowser.open(url)
@@ -5779,7 +7445,7 @@ class AIBridgeApp(tk.Tk):
                 return
 
         tag = "log_ok" if ("Build succeeded" in clean or "Сборка успешно завершена" in clean) else ""
-        self.log_write(clean + "\n", tag)
+        self.log_write(clean + "\n", tag, target=log_target)
 
     def _run_background_cmd(
         self,
@@ -5796,10 +7462,14 @@ class AIBridgeApp(tk.Tk):
         self.clear_errors()
         self._opened_run_url = False
 
+        log_target = "run" if is_run else "build"
+        self._switch_log_tab(log_target)
+        target_box = self._get_log_box(log_target)
+
         now_t = datetime.now().strftime("%H:%M:%S")
-        if self.log_box.get("1.0", tk.END).strip():
-            self.log_write("\n" + "═" * 60 + "\n", "log_head")
-        self.log_write(f"🕒 [{now_t}] {title}\n$ {' '.join(cmd)}\n", "log_head")
+        if target_box.get("1.0", tk.END).strip():
+            self.log_write("\n" + "═" * 60 + "\n", "log_head", target=log_target)
+        self.log_write(f"🕒 [{now_t}] {title}\n$ {' '.join(cmd)}\n", "log_head", target=log_target)
         self.status_var.set(f"⏳ {title}...")
 
         def worker():
@@ -5823,10 +7493,10 @@ class AIBridgeApp(tk.Tk):
                     was_verify_stop = self._autopilot_stop_by_verify
                     if rc == 0 and not self.build_errors:
                         self.err_box.insert(tk.END, "✅ Ошибок нет! Сборка прошла успешно.\n", "err_ok")
-                        self.log_write("✅ Готово (код выхода: 0)\n", "log_ok")
+                        self.log_write("✅ Готово (код выхода: 0)\n", "log_ok", target=log_target)
                         self.status_var.set(f"✅ {title} — успешно! Ошибок: 0")
                     elif not was_verify_stop:
-                        self.log_write(f"⛔ Завершено с кодом: {rc} (Ошибок: {len(self.build_errors)})\n", "log_err")
+                        self.log_write(f"⛔ Завершено с кодом: {rc} (Ошибок: {len(self.build_errors)})\n", "log_err", target=log_target)
                         self.status_var.set(f"🔴 {title} — найдено ошибок: {len(self.build_errors)} (можно скопировать для ИИ)")
                     if on_finished:
                         on_finished(rc, len(self.build_errors))
@@ -5835,13 +7505,16 @@ class AIBridgeApp(tk.Tk):
                 self.after(0, on_done)
             except FileNotFoundError:
                 def on_fnf():
-                    self._add_build_error("ENV", "", 0, 0, f"Не найдена команда '{cmd[0]}'. Убедитесь, что .NET SDK / Python установлен в PATH.")
+                    msg = f"Не найдена команда '{cmd[0]}'. Убедитесь, что .NET SDK / Python установлен в PATH."
+                    self._add_build_error("ENV", "", 0, 0, msg)
+                    self.log_write(f"❌ {msg}\n", "log_err", target=log_target)
                     if on_finished:
                         on_finished(-1, len(self.build_errors))
                 self.after(0, on_fnf)
             except Exception as ex:
                 def on_ex(e=str(ex)):
                     self._add_build_error("RUN", "", 0, 0, e)
+                    self.log_write(f"❌ {e}\n", "log_err", target=log_target)
                     if on_finished:
                         on_finished(-2, len(self.build_errors))
                 self.after(0, on_ex)
@@ -5911,40 +7584,104 @@ class AIBridgeApp(tk.Tk):
         for item in self.struct_cache.get(rel_file, []):
             for sub in item.get('children', []):
                 if sub['start'] <= line_no <= sub['end']:
-                    if (sub['end'] - sub['start']) <= 160:
-                        code = "\n".join(f_lines[sub['start'] - 1:sub['end']])
-                        return f"Метод {item['raw_name']}.{sub['raw_name']}() (стр. {sub['start']}-{sub['end']})", code
+                    end_ln = min(int(sub['end']), len(f_lines))
+                    if (end_ln - sub['start']) <= 160:
+                        real_s = max(1, int(sub['start']))
+                        while real_s > 1:
+                            prev = f_lines[real_s - 2].strip()
+                            if prev.startswith('@') or (prev.startswith('[') and prev.endswith(']')):
+                                real_s -= 1
+                            else:
+                                break
+                        code = "\n".join(f_lines[real_s - 1:end_ln])
+                        return f"Метод {item['raw_name']}.{sub['raw_name']}() (стр. {real_s}-{end_ln})", code
             if item['kind'] == 'func' and item['start'] <= line_no <= item['end']:
-                if (item['end'] - item['start']) <= 160:
-                    code = "\n".join(f_lines[item['start'] - 1:item['end']])
-                    return f"Функция {item['raw_name']}() (стр. {item['start']}-{item['end']})", code
+                end_ln = min(int(item['end']), len(f_lines))
+                if (end_ln - item['start']) <= 160:
+                    real_s = max(1, int(item['start']))
+                    while real_s > 1:
+                        prev = f_lines[real_s - 2].strip()
+                        if prev.startswith('@') or (prev.startswith('[') and prev.endswith(']')):
+                            real_s -= 1
+                        else:
+                            break
+                    code = "\n".join(f_lines[real_s - 1:end_ln])
+                    return f"Функция {item['raw_name']}() (стр. {real_s}-{end_ln})", code
 
         s_i = max(0, line_no - 19)
         e_i = min(len(f_lines), line_no + 18)
         code = "\n".join(f_lines[s_i:e_i])
         return f"Фрагмент файла (стр. {s_i + 1}-{e_i})", code
 
+    def _build_errors_prompt_for_ai(
+        self,
+        stage_label: str = "сборке/запуске",
+        step_info: str = "",
+        attempt_num: int = 0,
+        max_attempts: int = 0,
+        fallback_summary: str = "",
+        include_reply_rules: bool = False,
+    ) -> str:
+        err_cnt = len(self.build_errors)
+        if step_info:
+            header = f"При {stage_label} после выполнения шага ({step_info}) возникло ошибок: {err_cnt} шт."
+        else:
+            header = f"При {stage_label} проекта возникло ошибок: {err_cnt} шт."
+        if attempt_num > 0 and max_attempts > 0:
+            header += f" (авто-попытка исправления {attempt_num}/{max_attempts})."
+
+        lines_out = [header + " Исправь их через блоки SEARCH/REPLACE:\n"]
+        if self.build_errors:
+            seen_snippets = set()
+            for i, err in enumerate(self.build_errors, 1):
+                rel_f = err.get('file') or ""
+                line_no = int(err.get('line') or 0)
+                col_no = int(err.get('col') or 0)
+                code = err.get('code') or "ERR"
+                msg = err.get('message') or err.get('msg') or ""
+                loc = f"{rel_f} (стр. {line_no}, кол. {col_no})" if rel_f else "(без файла)"
+                lines_out.append(f"{i}) [{code}] {loc}:\n   {msg}")
+                if rel_f and line_no > 0 and rel_f in self.files_cache:
+                    f_lines = self.files_cache[rel_f].split('\n')
+                    if 1 <= line_no <= len(f_lines):
+                        lines_out.append(f"   Ошибочная строка #{line_no}: {f_lines[line_no - 1].strip()}")
+                    label, method_code = self._get_enclosing_method_for_error(rel_f, line_no)
+                    snip_key = (rel_f, label)
+                    if method_code and snip_key not in seen_snippets:
+                        seen_snippets.add(snip_key)
+                        lang = self._guess_code_lang(rel_f)
+                        lines_out.append(f"   FILE: {rel_f} — {label}:\n```{lang}\n{method_code}\n```")
+                lines_out.append("")
+        else:
+            if fallback_summary:
+                lines_out.append(f"Детали сбоя: {fallback_summary}")
+            try:
+                log_txt = self.log_box.get("1.0", "end-1c")
+                tail_lines = [ln for ln in log_txt.split("\n") if ln.strip()][-30:]
+                if tail_lines:
+                    lines_out.append("\nПоследние строки консоли:\n```text\n" + "\n".join(tail_lines) + "\n```")
+            except Exception:
+                pass
+            lines_out.append("")
+
+        if include_reply_rules:
+            if self._wants_commit_block():
+                lines_out.append(
+                    "Ответь ТОЛЬКО коротким блоком COMMIT_TITLE / COMMIT_DESC (1–2 предложения) "
+                    "и блоками кода с FILE: и SEARCH/REPLACE (либо NEED_METHODS / NEED_FILES, если не хватает кода, без лишнего текста)."
+                )
+            else:
+                lines_out.append(
+                    "Ответь ТОЛЬКО блоками кода с FILE: и SEARCH/REPLACE "
+                    "(либо NEED_METHODS / NEED_FILES, если не хватает кода, без объяснений)."
+                )
+        return "\n".join(lines_out).rstrip() + "\n"
+
     def copy_all_errors_for_ai(self):
         if not self.build_errors:
             messagebox.showinfo("Нет ошибок", "Список ошибок пуст!")
             return
-        lines_out = [
-            f"При сборке/запуске проекта возникло ошибок: {len(self.build_errors)} шт. Исправь их через блоки SEARCH/REPLACE:\n"]
-        seen_snippets = set()
-        for i, err in enumerate(self.build_errors, 1):
-            loc = f"{err['file']} (стр. {err['line']}, кол. {err['col']})" if err['file'] else "(без файла)"
-            lines_out.append(f"{i}) [{err['code']}] {loc}:\n   {err['message']}")
-            if err['file'] and err['line'] > 0 and err['file'] in self.files_cache:
-                f_lines = self.files_cache[err['file']].split('\n')
-                if 1 <= err['line'] <= len(f_lines):
-                    lines_out.append(f"   Ошибочная строка #{err['line']}: {f_lines[err['line'] - 1].strip()}")
-                label, method_code = self._get_enclosing_method_for_error(err['file'], err['line'])
-                snip_key = (err['file'], label)
-                if method_code and snip_key not in seen_snippets:
-                    seen_snippets.add(snip_key)
-                    lines_out.append(f"   FILE: {err['file']} — {label}:\n```\n{method_code}\n```")
-            lines_out.append("")
-        self.set_clipboard("\n".join(lines_out))
+        self.set_clipboard(self._build_errors_prompt_for_ai(stage_label="сборке/запуске", include_reply_rules=False))
         self.status_var.set(
             f"📋 Все ошибки ({len(self.build_errors)} шт.) + полные методы с ошибками скопированы для AI Studio!")
 
@@ -5996,11 +7733,13 @@ class AIBridgeApp(tk.Tk):
     def _run_ef_sequence(self, steps: list[tuple[str, list[str]]], cwd: str):
         self.stop_project(silent=True)
         self.clear_errors()
+        self._switch_log_tab("build")
+        target_box = self._get_log_box("build")
 
         now_t = datetime.now().strftime("%H:%M:%S")
-        if self.log_box.get("1.0", tk.END).strip():
-            self.log_write("\n" + "═" * 60 + "\n", "log_head")
-        self.log_write(f"🕒 [{now_t}] 🗄️ ЗАПУСК EF CORE МИГРАЦИИ ({len(steps)} шаг.)\n", "log_head")
+        if target_box.get("1.0", tk.END).strip():
+            self.log_write("\n" + "═" * 60 + "\n", "log_head", target="build")
+        self.log_write(f"🕒 [{now_t}] 🗄️ ЗАПУСК EF CORE МИГРАЦИИ ({len(steps)} шаг.)\n", "log_head", target="build")
 
         def worker():
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -6009,7 +7748,7 @@ class AIBridgeApp(tk.Tk):
             all_ok = True
             for step_title, cmd in steps:
                 self.after(0, lambda t=step_title, c=cmd: (
-                    self.log_write(f"\n▶ {t}\n$ {' '.join(c)}\n", "log_info"),
+                    self.log_write(f"\n▶ {t}\n$ {' '.join(c)}\n", "log_info", target="build"),
                     self.status_var.set(f"⏳ {t}...")
                 ))
                 try:
@@ -6052,11 +7791,11 @@ class AIBridgeApp(tk.Tk):
                                 pass
                     self.reload_project()
                     self.err_box.insert(tk.END, "✅ Миграция и обновление БД успешно выполнены!\n", "err_ok")
-                    self.log_write("✅ EF Core: все шаги завершены успешно!\n", "log_ok")
+                    self.log_write("✅ EF Core: все шаги завершены успешно!\n", "log_ok", target="build")
                     self.status_var.set("✅ EF Core: база данных успешно обновлена!")
                     self.bell()
                 else:
-                    self.log_write(f"⛔ EF Core: ошибка выполнения (Ошибок: {len(self.build_errors)})\n", "log_err")
+                    self.log_write(f"⛔ EF Core: ошибка выполнения (Ошибок: {len(self.build_errors)})\n", "log_err", target="build")
                     self.status_var.set("🔴 EF Core: ошибка! Подробности в панели ошибок справа.")
 
             self.after(0, on_done)
@@ -6113,9 +7852,9 @@ class AIBridgeApp(tk.Tk):
             tf.pack(side=tk.LEFT, padx=2)
             if active:
                 tk.Frame(tf, bg="#007acc", height=3).pack(side=tk.TOP, fill=tk.X)
-            tk.Button(tf, text=f"📁 {name}", bg=bg, fg=fg, activebackground="#333337", relief=tk.FLAT, font=("Segoe UI", 9, "bold" if active else "normal"), padx=10, pady=4, cursor="hand2", command=lambda x=p: self.switch_project(x)).pack(side=tk.LEFT)
+            tk.Button(tf, text=f"📁 {name}", bg=bg, fg=fg, activebackground="#333337", relief=tk.FLAT, font=("Segoe UI", 10, "bold" if active else "normal"), padx=10, pady=4, cursor="hand2", command=lambda x=p: self.switch_project(x)).pack(side=tk.LEFT)
             if len(self.projects) > 1:
-                tk.Button(tf, text="✕", bg=bg, fg="#777777", activebackground="#c42b1c", activeforeground="white", relief=tk.FLAT, font=("Segoe UI", 8), padx=4, pady=4, cursor="hand2", command=lambda x=p: self.close_project_tab(x)).pack(side=tk.RIGHT)
+                tk.Button(tf, text="✕", bg=bg, fg="#999999", activebackground="#c42b1c", activeforeground="white", relief=tk.FLAT, font=("Segoe UI", 9), padx=5, pady=4, cursor="hand2", command=lambda x=p: self.close_project_tab(x)).pack(side=tk.RIGHT)
 
     def add_project_dialog(self):
         folder = filedialog.askdirectory(title="Выберите папку проекта")
@@ -6257,9 +7996,12 @@ class AIBridgeApp(tk.Tk):
         self.reload_project()
         self._refresh_steps_tree()
         self._refresh_pending_pushes_tree()
+        self._refresh_project_chat_ui()
         if self.active_view_mode == "git":
             self.refresh_git_fork_view()
-        self.status_var.set(f"Активный проект: {proj_path}")
+        saved_u = self._get_active_project_chat_url()
+        u_note = " | 🔗 Чат сохранён" if saved_u else ""
+        self.status_var.set(f"Активный проект: {proj_path}{u_note}")
         if self.auto_git_pull_var.get():
             self.after(400, lambda: self._git_sync_pull_async(is_auto=True, silent_auth=True))
 
@@ -6757,36 +8499,57 @@ class AIBridgeApp(tk.Tk):
         )
         dir_rx = re.compile(r'(?<![A-Za-z0-9_./\\])([A-Za-z0-9_.-]+(?:[/\\][A-Za-z0-9_.-]+)+[/\\]?)(?![A-Za-z0-9_.-])')
 
+        has_need_files = bool(re.search(r'^\s*(?:[*#`>\s]*)?NEED_FILES\s*:', raw_text, re.IGNORECASE | re.MULTILINE))
         parse_text = raw_text
-        if re.search(r'^\s*NEED_FILES\s*:', raw_text, re.IGNORECASE | re.MULTILINE):
+        if has_need_files:
             nf_lines = []
             in_nf = False
             for ln in raw_text.split('\n'):
                 s = ln.strip()
-                if re.match(r'^NEED_FILES\s*:', s, re.IGNORECASE):
+                if re.match(r'^(?:[*#`>\s]*)?NEED_FILES\s*:', s, re.IGNORECASE):
                     in_nf = True
-                    after = re.sub(r'^NEED_FILES\s*:', '', s, flags=re.IGNORECASE).strip()
-                    if after:
+                    after = re.sub(r'^(?:[*#`>\s]*)?NEED_FILES\s*:', '', s, flags=re.IGNORECASE).strip()
+                    if after and not after.startswith('```'):
                         nf_lines.append(after)
                     continue
                 if in_nf:
-                    if s.startswith('```') or re.match(r'^(?:NEED_METHODS|COMMIT_TITLE|COMMIT_DESC)\s*:', s, re.IGNORECASE):
+                    if s.startswith('```'):
+                        if nf_lines:
+                            in_nf = False
+                        continue
+                    if re.match(r'^(?:[*#`>\s]*)?(?:NEED_METHODS|COMMIT_TITLE|COMMIT_DESC|PLAN_STEPS)\s*:', s, re.IGNORECASE):
                         in_nf = False
                         continue
-                    nf_lines.append(ln)
+                    if s:
+                        nf_lines.append(ln)
             if nf_lines:
                 parse_text = '\n'.join(nf_lines)
+
+        stem_map: dict[str, list[str]] = {}
+        for k in files_keys:
+            st = os.path.splitext(os.path.basename(k))[0].casefold()
+            stem_map.setdefault(st, []).append(k)
+
+        class_map: dict[str, list[str]] = {}
+        if struct_map:
+            for rel_p, items in struct_map.items():
+                for it in items:
+                    if it.get('kind') == 'class':
+                        class_map.setdefault(it['raw_name'].casefold(), []).append(rel_p)
 
         found, seen_found = [], set()
         missing, seen_missing = [], set()
         last_dir = None
 
         for line in parse_text.split('\n'):
-            line_tokens = {w.casefold() for w in re.findall(r'[A-Za-z0-9_]{2,}', line)}
+            clean_line = re.sub(r'^\s*(?:[-*•–—]|\d+[.)])\s+', '', line).strip()
+            if not clean_line or clean_line.startswith('```'):
+                continue
+            line_tokens = {w.casefold() for w in re.findall(r'[A-Za-z0-9_]{2,}', clean_line)}
             line_dir = None
 
-            for dm in dir_rx.finditer(line):
-                before_d = line[max(0, dm.start() - 8):dm.start()].lower()
+            for dm in dir_rx.finditer(clean_line):
+                before_d = clean_line[max(0, dm.start() - 8):dm.start()].lower()
                 if before_d.endswith(('http://', 'https://')):
                     continue
                 matched_d = self._match_dir_hint(dm.group(1), all_dirs)
@@ -6796,13 +8559,32 @@ class AIBridgeApp(tk.Tk):
                     break
 
             raw_matches = []
-            for m in mention_rx.finditer(line):
-                before = line[max(0, m.start() - 8):m.start()].lower()
+            for m in mention_rx.finditer(clean_line):
+                before = clean_line[max(0, m.start() - 8):m.start()].lower()
                 if before.endswith(('http://', 'https://')) or '://' in m.group(1):
                     continue
                 raw_matches.append(m.group(1))
 
             if not raw_matches:
+                if has_need_files:
+                    stem_cands = re.findall(r'\b([A-Za-z_][A-Za-z0-9_]{2,})\b', clean_line)
+                    matched_stem = False
+                    for tok in stem_cands:
+                        tl = tok.casefold()
+                        if tl in ('file', 'files', 'need_files', 'text', 'code', 'none', 'нет'):
+                            continue
+                        hits = stem_map.get(tl) or class_map.get(tl) or []
+                        for h in hits:
+                            if h not in seen_found:
+                                seen_found.add(h)
+                                found.append(h)
+                            matched_stem = True
+                    if not matched_stem:
+                        plain_f = clean_line.strip(' `*"\',;')
+                        if plain_f and re.search(r'[A-Za-z_]', plain_f) and plain_f.lower() not in ('file', 'files', 'none', 'нет'):
+                            if plain_f.casefold() not in seen_missing:
+                                seen_missing.add(plain_f.casefold())
+                                missing.append(plain_f)
                 continue
 
             # Если на строке есть полный путь, используем его папку как контекст даже если короткое имя стоит раньше
@@ -6836,18 +8618,6 @@ class AIBridgeApp(tk.Tk):
 
         # Запасной режим (только если в тексте вообще не было имен с расширениями): ищем по именам файлов/классов в `...` или **...**
         if not found and not missing:
-            stem_map: dict[str, list[str]] = {}
-            for k in files_keys:
-                st = os.path.splitext(os.path.basename(k))[0].casefold()
-                stem_map.setdefault(st, []).append(k)
-
-            class_map: dict[str, list[str]] = {}
-            if struct_map:
-                for rel_p, items in struct_map.items():
-                    for it in items:
-                        if it.get('kind') == 'class':
-                            class_map.setdefault(it['raw_name'].casefold(), []).append(rel_p)
-
             toks = re.findall(r'`([A-Za-z_][A-Za-z0-9_]{2,})`|\*\*([A-Za-z_][A-Za-z0-9_]{2,})\*\*', raw_text)
             candidates = [a or b for a, b in toks]
             if not candidates:
@@ -7023,6 +8793,7 @@ class AIBridgeApp(tk.Tk):
         proj_name = os.path.basename(proj_path.rstrip('/\\')).casefold() if proj_path else ""
 
         by_name: dict[str, list[dict]] = {}
+        by_file_class: dict[tuple[str, str], dict] = {}
         class_names_set: set[str] = set()
         for rel_p, items in struct_map.items():
             for it in items:
@@ -7043,6 +8814,7 @@ class AIBridgeApp(tk.Tk):
                         'label': rname,
                     }
                     by_name.setdefault(rname.casefold(), []).append(cls_entry)
+                    by_file_class[(rel_p.casefold(), rname.casefold())] = cls_entry
                     for sub in it.get('children', []):
                         sname = sub.get('raw_name', '')
                         if not sname:
@@ -7080,20 +8852,92 @@ class AIBridgeApp(tk.Tk):
             re.IGNORECASE,
         )
         explicit_pair_rx = re.compile(
-            rf'(?<![A-Za-z0-9_./\\])([A-Za-z0-9_./\\-]+\.(?:{ext_pat}))\s*(?:::|->|→)\s*([A-Za-z_~][A-Za-z0-9_.]*(?:\s*\([^)]*\))?)',
+            rf'(?<![A-Za-z0-9_./\\])([A-Za-z0-9_./\\-]+\.(?:{ext_pat}))\s*(?:::|->|→|:(?=\s+[A-Za-z_~]))\s*'
+            rf'([A-Za-z_~][A-Za-z0-9_.]*(?:<[^>\n]*>)?(?:\.+[A-Za-z_~][A-Za-z0-9_.]*(?:<[^>\n]*>)?)*(?:\s*\([^)\n]*\))?)',
             re.IGNORECASE,
         )
         dotted_rx = re.compile(
-            r'(?<![A-Za-z0-9_./\\])([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_~][A-Za-z0-9_]*)(\s*\([^)]*\))?(?![A-Za-z0-9_])'
+            r'(?<![A-Za-z0-9_./\\])([A-Za-z_][A-Za-z0-9_]*)(?:<[^>\n]*>)?\.+([A-Za-z_~][A-Za-z0-9_]*)(?:<[^>\n]*>)?(\s*\([^)\n]*\))?(?![A-Za-z0-9_])'
         )
-        call_rx = re.compile(r'(?<![A-Za-z0-9_.])([A-Za-z_~][A-Za-z0-9_]*)\s*\(')
+        call_rx = re.compile(r'(?<![A-Za-z0-9_.])([A-Za-z_~][A-Za-z0-9_]*)(?:<[^>\n]*>)?\s*\(')
         stop_words = {
-            'file', 'method', 'methods', 'class', 'def', 'async', 'return', 'self', 'this',
+            'file', 'files', 'method', 'methods', 'class', 'def', 'async', 'return', 'self', 'this',
             'true', 'false', 'none', 'null', 'void', 'string', 'int', 'bool', 'var', 'public',
             'private', 'protected', 'internal', 'static', 'override', 'virtual', 'text', 'code',
             'search', 'replace', 'need_methods', 'need_files', 'commit_title', 'commit_desc',
-            'http', 'https', 'json', 'csharp', 'python', 'html', 'css', 'sql',
+            'http', 'https', 'json', 'csharp', 'python', 'html', 'css', 'sql', 'plan_steps',
         }
+
+        def find_symbol_in_file_fallback(rel_p: str, sym_name: str, class_hint: str | None = None) -> list[dict]:
+            content = files_map.get(rel_p)
+            if not content or not sym_name:
+                return []
+            lines = content.split('\n')
+            ext = os.path.splitext(rel_p)[1].lower()
+            esc = re.escape(sym_name)
+            if ext == '.py':
+                pat = re.compile(rf'^\s*(?:async\s+)?(?:def|class)\s+{esc}\b')
+            else:
+                pat = re.compile(
+                    rf'^\s*(?:\[[^\]]*\]\s*)*'
+                    rf'(?:(?:public|private|protected|internal|static|virtual|override|async|sealed|new|extern|unsafe|partial|abstract|readonly|export|default)\s+)*'
+                    rf'(?:(?:(?:record\s+(?:class|struct)|class|struct|interface|record|enum)\s+{esc}\b)|'
+                    rf'(?:(?:\([^)]*\)|[A-Za-z_][A-Za-z0-9_<>,\.\[\]\?\*\s]*?)\s+)?(?:[A-Za-z_][A-Za-z0-9_]*\.)?{esc}(?:<[^>()]+>)?\s*\()'
+                )
+            skip_head = {'if', 'for', 'foreach', 'while', 'switch', 'return', 'await', 'throw', 'var', 'new', 'yield', 'else', 'catch', 'lock', 'using'}
+            hits = []
+            for i, ln in enumerate(lines):
+                if sym_name not in ln:
+                    continue
+                stripped = ln.strip()
+                if not stripped or stripped.startswith(('//', '#', '/*', '*')):
+                    continue
+                if not pat.match(ln):
+                    continue
+                is_cls = bool(re.search(rf'\b(?:class|struct|interface|record|enum)\s+{esc}\b', ln))
+                if ext != '.py' and not is_cls:
+                    before_sym = ln.split(sym_name, 1)[0].strip()
+                    first_tok = before_sym.split()[0] if before_sym else ''
+                    if first_tok in skip_head:
+                        continue
+                    if '=' in before_sym and 'operator' not in before_sym:
+                        continue
+                    joined = ' '.join(lines[i:min(i + 6, len(lines))])
+                    sym_pos = joined.find(sym_name)
+                    p_open = joined.find('(', sym_pos) if sym_pos != -1 else -1
+                    if p_open != -1:
+                        p_depth, p_close = 0, -1
+                        for k in range(p_open, len(joined)):
+                            if joined[k] == '(':
+                                p_depth += 1
+                            elif joined[k] == ')':
+                                p_depth -= 1
+                                if p_depth == 0:
+                                    p_close = k
+                                    break
+                        if p_close == -1:
+                            continue
+                        after = joined[p_close + 1:].lstrip()
+                        is_decl = (
+                            after.startswith(('{', '=>', ':'))
+                            or after.startswith('where ')
+                            or (after.startswith(';') and bool(re.search(r'\b(?:abstract|extern|partial)\b', before_sym)))
+                        )
+                        if not is_decl:
+                            continue
+                end_ln = find_indent_block_end(lines, i) if ext == '.py' else find_brace_block_end(lines, i)
+                lbl = f"{class_hint}.{sym_name}" if (class_hint and not is_cls) else sym_name
+                hits.append({
+                    'rel_path': rel_p,
+                    'class_name': class_hint or '',
+                    'method_name': '' if is_cls else sym_name,
+                    'raw_name': sym_name,
+                    'kind': 'class' if is_cls else 'func',
+                    'start': i + 1,
+                    'end': end_ln,
+                    'label': lbl,
+                })
+            return hits[:8]
 
         def resolve_symbol(
             sym_name: str,
@@ -7103,7 +8947,7 @@ class AIBridgeApp(tk.Tk):
             prefer_func: bool = True,
             allow_class: bool = True,
         ) -> list[dict]:
-            clean_s = sym_name.strip().rstrip('()').strip()
+            clean_s = re.sub(r'<[^>]*>', '', sym_name.strip().rstrip('()')).strip()
             if not clean_s or clean_s.lower() in stop_words:
                 return []
             cands = list(by_name.get(clean_s.casefold(), []))
@@ -7124,7 +8968,7 @@ class AIBridgeApp(tk.Tk):
                 if ctx_hits:
                     cands = ctx_hits
             if class_hint:
-                ch_low = class_hint.casefold()
+                ch_low = re.sub(r'<[^>]*>', '', class_hint).strip().casefold()
                 cl_hits = [c for c in cands if c['class_name'].casefold() == ch_low and c['kind'] != 'class']
                 if cl_hits:
                     cands = cl_hits
@@ -7137,7 +8981,52 @@ class AIBridgeApp(tk.Tk):
                 fn_only = [c for c in cands if c['kind'] != 'class']
                 if fn_only:
                     cands = fn_only
-            return cands[:5]
+            else:
+                cls_only = [c for c in cands if c['kind'] == 'class']
+                if cls_only:
+                    cands = cls_only
+            return cands[:8]
+
+        def resolve_pair_smart(f_res: str | None, sym_raw: str, ctx_fallback: str | None = None) -> list[dict]:
+            had_parens = '(' in sym_raw
+            sym_clean = re.sub(r'\s*\([^)]*\)\s*$', '', sym_raw).strip()
+            sym_no_gen = re.sub(r'<[^>]*>', '', sym_clean).strip()
+            if not sym_no_gen:
+                return []
+
+            if '.' in sym_no_gen:
+                cls_part, m_name = sym_no_gen.rsplit('.', 1)
+                cls_h = cls_part.rstrip('.').rsplit('.', 1)[-1]
+                is_ctor = m_name.lower() in ('ctor', 'constructor') or (bool(cls_h) and m_name.casefold() == cls_h.casefold())
+                if m_name.lower() in ('ctor', 'constructor') and cls_h:
+                    m_name = '__init__' if (f_res and f_res.lower().endswith('.py')) else cls_h
+
+                hits = []
+                if f_res:
+                    hits = resolve_symbol(m_name, explicit_file=f_res, class_hint=cls_h, prefer_func=True, allow_class=False)
+                    if not hits:
+                        hits = resolve_symbol(m_name, explicit_file=f_res, class_hint=None, prefer_func=True, allow_class=is_ctor)
+                    if not hits:
+                        hits = find_symbol_in_file_fallback(f_res, m_name, class_hint=cls_h)
+                    if not hits and is_ctor and cls_h:
+                        hits = resolve_symbol(cls_h, explicit_file=f_res, prefer_func=False, allow_class=True)
+                if not hits:
+                    hits = resolve_symbol(m_name, ctx_file=f_res or ctx_fallback, class_hint=cls_h, prefer_func=True, allow_class=False)
+                if not hits and is_ctor and cls_h:
+                    hits = resolve_symbol(cls_h, ctx_file=f_res or ctx_fallback, prefer_func=False, allow_class=True)
+                return hits
+
+            want_ctor = had_parens
+            hits = []
+            if f_res:
+                is_cls_in_file = (f_res.casefold(), sym_no_gen.casefold()) in by_file_class
+                pref_fn = want_ctor or not is_cls_in_file
+                hits = resolve_symbol(sym_no_gen, explicit_file=f_res, prefer_func=pref_fn, allow_class=not want_ctor)
+                if not hits:
+                    hits = find_symbol_in_file_fallback(f_res, sym_no_gen)
+            if not hits:
+                hits = resolve_symbol(sym_no_gen, ctx_file=f_res or ctx_fallback, prefer_func=True, allow_class=not want_ctor)
+            return hits
 
         def extract_name_from_token(tok: str) -> tuple[str | None, str | None, bool]:
             s = tok.strip()
@@ -7151,10 +9040,10 @@ class AIBridgeApp(tk.Tk):
             parts = s.split()
             if not parts:
                 return None, None, False
-            last = re.sub(r'<[^>]*>$', '', parts[-1].strip()).strip()
+            last = re.sub(r'<[^>]*>', '', parts[-1].strip()).strip()
             if '.' in last:
                 left, right = last.rsplit('.', 1)
-                left = left.rsplit('.', 1)[-1]
+                left = left.rstrip('.').rsplit('.', 1)[-1]
                 if ('.' + right.lower()) in ext_set:
                     return None, None, False
                 if left.lower() in ('self', 'this', 'base', 'super', 'cls'):
@@ -7186,20 +9075,24 @@ class AIBridgeApp(tk.Tk):
                 missing.append(norm)
 
         # Выделяем секцию NEED_METHODS:, если ИИ использовал структурированный формат
-        has_need_block = bool(re.search(r'^\s*NEED_METHODS\s*:', raw_text, re.IGNORECASE | re.MULTILINE))
+        has_need_block = bool(re.search(r'^\s*(?:[*#`>\s]*)?NEED_METHODS\s*:', raw_text, re.IGNORECASE | re.MULTILINE))
         target_lines = []
         if has_need_block:
             in_nm = False
             for ln in raw_text.split('\n'):
                 s = ln.strip()
-                if re.match(r'^NEED_METHODS\s*:', s, re.IGNORECASE):
+                if re.match(r'^(?:[*#`>\s]*)?NEED_METHODS\s*:', s, re.IGNORECASE):
                     in_nm = True
-                    after = re.sub(r'^NEED_METHODS\s*:', '', s, flags=re.IGNORECASE).strip()
-                    if after:
+                    after = re.sub(r'^(?:[*#`>\s]*)?NEED_METHODS\s*:', '', s, flags=re.IGNORECASE).strip()
+                    if after and not after.startswith('```'):
                         target_lines.append(after)
                     continue
                 if in_nm:
-                    if s.startswith('```') or re.match(r'^(?:NEED_FILES|COMMIT_TITLE|COMMIT_DESC)\s*:', s, re.IGNORECASE):
+                    if s.startswith('```'):
+                        if target_lines:
+                            in_nm = False
+                        continue
+                    if re.match(r'^(?:[*#`>\s]*)?(?:NEED_FILES|COMMIT_TITLE|COMMIT_DESC|PLAN_STEPS)\s*:', s, re.IGNORECASE):
                         in_nm = False
                         continue
                     if s:
@@ -7209,7 +9102,9 @@ class AIBridgeApp(tk.Tk):
         ctx_file = None
 
         for raw_line in lines_to_scan:
-            line = re.sub(r'^\s*(?:METHOD\s*:\s*)', '', raw_line, flags=re.IGNORECASE)
+            line = re.sub(r'^\s*(?:[*#`>\s]*)?(?:METHOD|FILE)\s*:\s*', '', raw_line, flags=re.IGNORECASE)
+            if not line.strip() or line.strip().startswith('```'):
+                continue
             line_tokens = {w.casefold() for w in re.findall(r'[A-Za-z0-9_]{2,}', line)}
 
             # Определяем файловый контекст строки
@@ -7218,7 +9113,10 @@ class AIBridgeApp(tk.Tk):
                 before = line[max(0, fm.start() - 8):fm.start()].lower()
                 if before.endswith(('http://', 'https://')):
                     continue
-                f_res = self._resolve_requested_file_in_keys(fm.group(1), files_keys, proj_name, None, None, line_tokens)
+                f_res = (
+                    self._resolve_requested_file_in_keys(fm.group(1), files_keys, proj_name, None, None, line_tokens)
+                    or self._try_resolve_on_disk(fm.group(1), proj_path, proj_name)
+                )
                 if f_res:
                     line_file = f_res
                     ctx_file = f_res
@@ -7231,14 +9129,12 @@ class AIBridgeApp(tk.Tk):
             def _handle_explicit(m):
                 nonlocal matched_on_line
                 f_raw, sym_raw = m.group(1), m.group(2)
-                f_res = self._resolve_requested_file_in_keys(f_raw, files_keys, proj_name, None, None, line_tokens)
+                f_res = (
+                    self._resolve_requested_file_in_keys(f_raw, files_keys, proj_name, None, None, line_tokens)
+                    or self._try_resolve_on_disk(f_raw, proj_path, proj_name)
+                )
                 sym_clean = re.sub(r'\s*\([^)]*\)\s*$', '', sym_raw).strip()
-                if '.' in sym_clean:
-                    cls_h, m_name = sym_clean.rsplit('.', 1)
-                    cls_h = cls_h.rsplit('.', 1)[-1]
-                    hits = resolve_symbol(m_name, explicit_file=f_res, class_hint=cls_h, prefer_func=True, allow_class=False) if f_res else []
-                else:
-                    hits = resolve_symbol(sym_clean, explicit_file=f_res, prefer_func=True, allow_class=True) if f_res else []
+                hits = resolve_pair_smart(f_res, sym_raw, ctx_fallback=line_file or ctx_file)
                 if hits:
                     add_found(hits)
                     matched_on_line = True
@@ -7255,14 +9151,14 @@ class AIBridgeApp(tk.Tk):
                 if ('.' + right.lower()) in ext_set:
                     return m.group(0)
                 if left.lower() in ('self', 'this', 'base', 'super', 'cls'):
-                    hits = resolve_symbol(right, ctx_file=line_file or ctx_file, prefer_func=True, allow_class=False)
+                    hits = resolve_pair_smart(line_file or ctx_file, right + (parens or ""), ctx_fallback=ctx_file)
                     if hits:
                         add_found(hits)
                         matched_on_line = True
                         return ' ' * (m.end() - m.start())
                     return m.group(0)
                 if left.casefold() in class_names_set:
-                    hits = resolve_symbol(right, ctx_file=line_file or ctx_file, class_hint=left, prefer_func=True, allow_class=False)
+                    hits = resolve_pair_smart(line_file or ctx_file, f"{left}.{right}{parens or ''}", ctx_fallback=ctx_file)
                     if hits:
                         add_found(hits)
                         matched_on_line = True
@@ -7280,18 +9176,15 @@ class AIBridgeApp(tk.Tk):
                 inner = m.group(1) or m.group(2) or ""
                 cls_h, sym_n, had_p = extract_name_from_token(inner)
                 if sym_n:
-                    hits = resolve_symbol(
-                        sym_n,
-                        ctx_file=line_file or ctx_file,
-                        class_hint=cls_h,
-                        prefer_func=True,
-                        allow_class=(not had_p and cls_h is None),
-                    )
+                    sym_expr = f"{cls_h}.{sym_n}" if cls_h else sym_n
+                    if had_p:
+                        sym_expr += "()"
+                    hits = resolve_pair_smart(line_file or ctx_file, sym_expr, ctx_fallback=ctx_file)
                     if hits:
                         add_found(hits)
                         matched_on_line = True
                         return ' ' * (m.end() - m.start())
-                    if has_need_block:
+                    if has_need_block and sym_n.lower() not in stop_words:
                         add_missing(f"{cls_h}.{sym_n}" if cls_h else sym_n)
                 return m.group(0)
 
@@ -7299,7 +9192,7 @@ class AIBridgeApp(tk.Tk):
 
             # 4. Вызовы/сигнатуры со скобками: MethodName()
             for cm in call_rx.finditer(line_rem):
-                hits = resolve_symbol(cm.group(1), ctx_file=line_file or ctx_file, prefer_func=True, allow_class=False)
+                hits = resolve_pair_smart(line_file or ctx_file, cm.group(1) + "()", ctx_fallback=ctx_file)
                 if hits:
                     add_found(hits)
                     matched_on_line = True
@@ -7314,12 +9207,15 @@ class AIBridgeApp(tk.Tk):
                     if tok.lower() in stop_words:
                         continue
                     hits = resolve_symbol(tok, ctx_file=line_file or ctx_file, prefer_func=True, allow_class=has_need_block)
+                    if not hits and (line_file or ctx_file):
+                        hits = find_symbol_in_file_fallback(line_file or ctx_file, tok)
                     if hits:
                         add_found(hits)
                         matched_on_line = True
                 if has_need_block and not matched_on_line:
-                    plain_cand = cleaned_list.strip(' ,;:`*')
-                    if plain_cand and re.search(r'[A-Za-z_]', plain_cand):
+                    meaningful_toks = [t for t in toks if t.lower() not in stop_words]
+                    plain_cand = cleaned_list.strip(' ,;:`*:-—–')
+                    if meaningful_toks and plain_cand:
                         add_missing(plain_cand)
 
         # 6. Запасной поиск по всему тексту, если ничего не нашлось в структурированных форматах
@@ -8204,10 +10100,20 @@ class AIBridgeApp(tk.Tk):
                         if os.path.isfile(abs_p) and os.path.getsize(abs_p) <= MAX_FILE_SIZE:
                             with open(abs_p, "r", encoding="utf-8", errors="replace") as f:
                                 txt = f.read()
-                            if "<<<<<<< " in txt and "\n=======\n" in txt.replace("\r\n", "\n") and ">>>>>>> " in txt:
-                                if rel_p not in seen:
-                                    seen.add(rel_p)
-                                    found.append((rel_p, "UU"))
+                            has_hunk = False
+                            if "<<<<<<<" in txt and "=======" in txt and ">>>>>>>" in txt:
+                                stage = 0
+                                for ln in txt.replace("\r\n", "\n").split("\n"):
+                                    if ln.startswith("<<<<<<< "):
+                                        stage = 1
+                                    elif stage == 1 and ln.rstrip() == "=======":
+                                        stage = 2
+                                    elif stage == 2 and ln.startswith(">>>>>>> "):
+                                        has_hunk = True
+                                        break
+                            if has_hunk and rel_p not in seen:
+                                seen.add(rel_p)
+                                found.append((rel_p, "UU"))
                     except Exception:
                         pass
         return found
@@ -10978,12 +12884,49 @@ class AIBridgeApp(tk.Tk):
         os.startfile(log_path)
 
     # ================= ПРИМЕНЕНИЕ ИЗМЕНЕНИЙ И ЛОГ =================
-    def clear_log(self):
-        self.log_box.delete("1.0", tk.END)
+    def _get_log_box(self, target: str | None = None):
+        boxes = getattr(self, "_log_boxes", None)
+        key = target or getattr(self, "_active_log_tab", "log")
+        if isinstance(boxes, dict):
+            return boxes.get(key, self.log_box)
+        return self.log_box
 
-    def log_write(self, msg: str, tag: str = ""):
-        self.log_box.insert(tk.END, msg, tag) if tag else self.log_box.insert(tk.END, msg)
-        self.log_box.see(tk.END)
+    def _switch_log_tab(self, tab: str):
+        panes = getattr(self, "_log_panes", None)
+        btns = getattr(self, "_log_tab_btns", None)
+        if not isinstance(panes, dict) or not panes:
+            return
+        if tab not in panes:
+            tab = "log"
+        self._active_log_tab = tab
+        for k, pane in panes.items():
+            if k == tab:
+                if not pane.winfo_ismapped():
+                    pane.pack(fill=tk.BOTH, expand=True)
+            else:
+                pane.pack_forget()
+        active_colors = {
+            "log": ("#0e639c", "#ffffff"),
+            "build": ("#5c5218", "#fff3b0"),
+            "run": ("#1e6f3d", "#ffffff"),
+        }
+        if isinstance(btns, dict):
+            for k, btn in btns.items():
+                if k == tab:
+                    bg_c, fg_c = active_colors.get(k, ("#0e639c", "#ffffff"))
+                    btn.config(bg=bg_c, fg=fg_c)
+                else:
+                    btn.config(bg="#23252a", fg="#9aa5b1")
+        box = self._get_log_box(tab)
+        box.see(tk.END)
+
+    def clear_log(self, tab: str | None = None):
+        self._get_log_box(tab).delete("1.0", tk.END)
+
+    def log_write(self, msg: str, tag: str = "", target: str = "log"):
+        box = self._get_log_box(target)
+        box.insert(tk.END, msg, tag) if tag else box.insert(tk.END, msg)
+        box.see(tk.END)
 
     def _diagnose_failure(self, hint: str | None, s_clean: str, r_clean: str, files_content: dict) -> str:
         s_preview = "\n      ".join(s_clean.split('\n')[:8])
@@ -11054,7 +12997,7 @@ class AIBridgeApp(tk.Tk):
 
         # Защита от оборванного ответа ИИ: проверяем наличие разделителей =======
         s_marks = re.findall(r'^[ \t]*<{5,12}(?:\s*SEARCH)?', raw_clip, re.MULTILINE | re.IGNORECASE)
-        m_marks = re.findall(r'^[ \t]*={5,12}', raw_clip, re.MULTILINE)
+        m_marks = re.findall(r'^[ \t]*={5,12}[ \t]*$', raw_clip, re.MULTILINE)
         r_marks = re.findall(r'^[ \t]*>{5,12}(?:\s*REPLACE)?', raw_clip, re.MULTILINE | re.IGNORECASE)
         
         if s_marks and len(s_marks) > len(m_marks):
@@ -11072,7 +13015,7 @@ class AIBridgeApp(tk.Tk):
         block_rx = re.compile(
             r'^[ \t]*<{5,12}(?:\s*SEARCH)?[^\n]*\n'
             r'(.*?)'
-            r'^[ \t]*={5,12}[^\n]*\n'
+            r'^[ \t]*={5,12}[ \t]*\n'
             r'(.*?)'
             r'(?:^[ \t]*>{5,12}(?:\s*REPLACE)?[^\n]*\n?|\n?[ \t]*```[ \t]*\n?(?=^[ \t]*<{5,12}|\Z)|(?=^[ \t]*<{5,12})|\Z)',
             re.DOTALL | re.MULTILINE | re.IGNORECASE
